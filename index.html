@@ -108,6 +108,300 @@
       </div>
     </section>
 
+    <!-- ANALISI AZIENDALE: SETUP -->
+    <section id="screen-analisi" class="screen hidden">
+      <div class="card">
+        <h2>🧭 Analisi Aziendale</h2>
+        <p class="hint">Prima diagnosi con la <strong>Matrice di Kairos</strong>: raccogli le criticità reali dell’azienda, una alla volta; classificale per impatto e prontezza organizzativa; ottieni il piano di intervento consigliato in un report pronto da inviare.</p>
+        <label>Azienda / contesto
+          <input id="analisi-company" type="text" placeholder="Es. Rossi Metallica Srl — reparto produzione">
+        </label>
+        <button id="btn-analisi-start" class="btn btn-primary">▶️ Inizia intervista</button>
+      </div>
+    </section>
+
+    <!-- ANALISI AZIENDALE: INTERVISTA -->
+    <section id="screen-analisi-quiz" class="screen hidden">
+      <div class="progress-wrap">
+        <div class="progress-bar"><div id="analisi-progress-fill"></div></div>
+        <span id="analisi-progress-text">1</span>
+      </div>
+      <div class="card">
+        <p id="analisi-q-type" class="q-type"></p>
+        <h2 id="analisi-q-label">Domanda</h2>
+        <p id="analisi-q-hint" class="hint"></p>
+        <div id="analisi-q-area"></div>
+        <div class="row space-between">
+          <button id="btn-analisi-back" class="btn btn-secondary">← Indietro</button>
+          <div id="analisi-nav" class="row"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ANALISI AZIENDALE: MATRICE + INVIO -->
+    <section id="screen-analisi-result" class="screen hidden">
+      <div class="card">
+        <h2>Matrice di Kairos</h2>
+        <p id="analisi-summary" class="hint"></p>
+        <div class="kairos-matrix">
+          <div class="kx-quadrant kx-prepara"><span class="kx-title">Prepara le condizioni</span><span class="kx-sub">Impatto alto · Prontezza bassa</span><div class="kx-chips" id="kx-prepara"></div></div>
+          <div class="kx-quadrant kx-kairos"><span class="kx-title">Kairós Autentico</span><span class="kx-sub">Impatto alto · Prontezza alta</span><div class="kx-chips" id="kx-kairos"></div></div>
+          <div class="kx-quadrant kx-nonprior"><span class="kx-title">Non prioritario</span><span class="kx-sub">Impatto basso · Prontezza bassa</span><div class="kx-chips" id="kx-nonprior"></div></div>
+          <div class="kx-quadrant kx-quickwin"><span class="kx-title">Quick Win</span><span class="kx-sub">Impatto basso · Prontezza alta</span><div class="kx-chips" id="kx-quickwin"></div></div>
+        </div>
+        <p class="hint kairos-caption">Prontezza → cresce verso destra · Impatto ↑ cresce verso l’alto</p>
+        <h2>Piano di intervento consigliato</h2>
+        <ol id="analisi-plan" class="analisi-plan"></ol>
+      </div>
+      <div class="card">
+        <h2>Report enterprise</h2>
+        <p class="hint">Il report PDF (design indaco/oro) viene generato, certificato su blockchain con OpenTimestamps e inviato via email, poi salvato nell’archivio.</p>
+        <label>Destinatario
+          <input id="analisi-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="analisi-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="analisi-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-analisi-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia report</button>
+        <button id="btn-analisi-download" class="btn btn-secondary btn-wide">⬇️ Scarica il report PDF</button>
+        <div id="analisi-status" class="status hidden"></div>
+      </div>
+    </section>
+
+    <!-- BUSINESS PLAN: SETUP -->
+    <section id="screen-bp" class="screen hidden">
+      <div class="card">
+        <h2>📈 Business Plan / Project Finance</h2>
+        <p class="hint">Piano finanziario <strong>super enterprise</strong>: inserisci investimenti, finanziamento, ricavi e costi; il piano calcola <strong>VAN, TIR, Payback e DSCR</strong> anno per anno, valuta la sostenibilità del debito e produce un report pronto da inviare (PDF indaco/oro, certificazione blockchain, email).</p>
+        <label>Azienda / progetto
+          <input id="bp-company" type="text" placeholder="Es. Rossi Metallica Srl — nuova linea produttiva">
+        </label>
+        <button id="btn-bp-start" class="btn btn-primary">▶️ Inizia il piano</button>
+      </div>
+    </section>
+
+    <!-- BUSINESS PLAN: WIZARD -->
+    <section id="screen-bp-quiz" class="screen hidden">
+      <div class="progress-wrap">
+        <div class="progress-bar"><div id="bp-progress-fill"></div></div>
+        <span id="bp-progress-text">1</span>
+      </div>
+      <div class="card">
+        <p id="bp-q-type" class="q-type"></p>
+        <h2 id="bp-q-label">Domanda</h2>
+        <p id="bp-q-hint" class="hint"></p>
+        <div id="bp-q-area"></div>
+        <div id="bp-status-quiz" class="status hidden"></div>
+        <div class="row space-between">
+          <button id="btn-bp-back" class="btn btn-secondary">← Indietro</button>
+          <div id="bp-nav" class="row"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BUSINESS PLAN: RISULTATI + INVIO -->
+    <section id="screen-bp-result" class="screen hidden">
+      <div class="card">
+        <h2 id="bp-verdict">Sostenibilità</h2>
+        <p id="bp-verdict-text" class="hint"></p>
+        <div id="bp-kpis" class="bp-kpis"></div>
+        <h2>Flussi annuali</h2>
+        <div class="bp-table-wrap">
+          <table class="bp-table" id="bp-table"></table>
+        </div>
+        <h2>Consigli del piano</h2>
+        <ul id="bp-advice" class="analisi-plan"></ul>
+      </div>
+      <div class="card">
+        <h2>Report enterprise</h2>
+        <p class="hint">Il report PDF (design indaco/oro) viene generato, certificato su blockchain con OpenTimestamps e inviato via email, poi salvato nell'archivio.</p>
+        <label>Destinatario
+          <input id="bp-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="bp-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="bp-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-bp-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia report</button>
+        <button id="btn-bp-download" class="btn btn-secondary btn-wide">⬇️ Scarica il report PDF</button>
+        <div id="bp-status" class="status hidden"></div>
+      </div>
+    </section>
+
+    <!-- CONTABILITA': GESTIONE -->
+    <section id="screen-contab" class="screen hidden">
+      <div class="card">
+        <h2>💰 Contabilità & Previsionale</h2>
+        <p class="hint">Prima nota in mobilità (entrate e uscite, anche offline) + <strong>previsionale a 12 mesi</strong>: budget, cash flow mensile, IVA a saldo e scenari. I dati restano sul dispositivo e i report sono pronti per l'invio e il collegamento futuro a Odoo.</p>
+        <label>Azienda
+          <input id="contab-company" type="text" placeholder="Es. Rossi Metallica Srl">
+        </label>
+      </div>
+      <div class="card">
+        <h2>Nuovo movimento</h2>
+        <div class="row">
+          <label>Data
+            <input id="contab-date" type="date">
+          </label>
+          <label>Tipo
+            <select id="contab-kind"><option value="in">Entrata</option><option value="out">Uscita</option></select>
+          </label>
+        </div>
+        <div class="row">
+          <label>Categoria
+            <select id="contab-cat"></select>
+          </label>
+          <label>Importo € (lordo)
+            <input id="contab-amount" type="text" inputmode="decimal" placeholder="Es. 1.500,00">
+          </label>
+        </div>
+        <div class="row">
+          <label>IVA %
+            <input id="contab-vat" type="text" inputmode="decimal" value="22">
+          </label>
+          <label>Descrizione
+            <input id="contab-desc" type="text" placeholder="Es. fattura n. 12 cliente Bianchi">
+          </label>
+        </div>
+        <div class="row">
+          <button id="btn-contab-photo" class="btn btn-secondary">📷 Fotografa scontrino</button>
+          <button id="btn-contab-file" class="btn btn-secondary">📎 Allega fattura/file</button>
+        </div>
+        <input id="contab-photo-input" type="file" accept="image/*" capture="environment" class="hidden">
+        <input id="contab-file-input" type="file" accept="image/*,application/pdf,.xml,.p7m" class="hidden">
+        <div id="contab-attach-preview" class="hidden"></div>
+        <button id="btn-contab-mov" class="btn btn-primary">＋ Registra movimento</button>
+        <div id="contab-status-mov" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>Movimenti registrati</h2>
+        <p id="contab-totals" class="hint"></p>
+        <div id="contab-list"></div>
+        <button id="btn-contab-forecast-go" class="btn btn-primary btn-wide">📊 Vai al previsionale a 12 mesi →</button>
+      </div>
+      <div class="card">
+        <h2>🧾 Import: fatture elettroniche ed estratto conto</h2>
+        <p class="hint">Importa <strong>FatturaPA XML</strong> (registra il movimento con fornitore, numero, data e totale) o il <strong>CSV dell'estratto conto bancario</strong> (con riconciliazione: le righe già registrate vengono riconosciute).</p>
+        <button id="btn-contab-import" class="btn btn-secondary btn-wide">📥 Importa XML / CSV</button>
+        <input id="contab-import-input" type="file" accept=".xml,.csv,text/csv,text/xml,application/xml" class="hidden">
+        <div id="contab-import-list"></div>
+        <button id="btn-contab-import-send" class="btn btn-primary btn-wide hidden">＋ Registra righe selezionate</button>
+      </div>
+      <div class="card">
+        <h2>🔔 Scadenze & calendario</h2>
+        <p class="hint">Le scadenze fiscali (IVA a saldo, acconti) vengono generate dal previsionale; aggiungi pure appuntamenti tuoi. Ogni scadenza si aggiunge a Google Calendar con un tocco, o tutte insieme con il file .ics.</p>
+        <div id="contab-events-list"></div>
+        <div class="row">
+          <input id="contab-ev-title" type="text" placeholder="Nuovo appuntamento (es. consegnare documenti)">
+          <input id="contab-ev-date" type="date">
+        </div>
+        <div class="row">
+          <button id="btn-contab-ev-add" class="btn btn-secondary">＋ Aggiungi appuntamento</button>
+          <button id="btn-contab-ics" class="btn btn-secondary">📅 Scarica tutte (.ics)</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>🧠 Consulente fiscale</h2>
+        <p class="hint">Classificazione delle spese secondo le regole di deducibilità della piattaforma V6 (IRES 24%): dove puoi massimizzare il vantaggio fiscale e cosa correggere.</p>
+        <p id="contab-fiscal-summary"></p>
+        <ul id="contab-fiscal-tips" class="analisi-plan"></ul>
+      </div>
+      <div class="card">
+        <h2>💼 Per il commercialista</h2>
+        <p class="hint">ZIP con tutti i giustificati organizzati per mese + prospetto CSV, e relazione spese PDF con classificazione fiscale.</p>
+        <button id="btn-contab-zip" class="btn btn-secondary btn-wide">🗜️ Export ZIP giustificativi</button>
+        <button id="btn-contab-relazione" class="btn btn-secondary btn-wide">📄 Relazione spese (PDF)</button>
+      </div>
+    </section>
+
+    <!-- CONTABILITA': PREVISIONALE -->
+    <section id="screen-contab-forecast" class="screen hidden">
+      <div class="card">
+        <h2>Budget e ipotesi</h2>
+        <p class="hint">Base mensile per il piano a 12 mesi. Lo storico recente della prima nota viene confrontato in automatico.</p>
+        <div class="row">
+          <label>Ricavi base mensili €
+            <input id="contab-rev-monthly" type="text" inputmode="decimal">
+          </label>
+          <label>Crescita mensile %
+            <input id="contab-rev-growth" type="text" inputmode="decimal" value="0">
+          </label>
+        </div>
+        <div class="row">
+          <label>Costi fissi mensili €
+            <input id="contab-fixed" type="text" inputmode="decimal">
+          </label>
+          <label>Costi variabili % ricavi
+            <input id="contab-var" type="text" inputmode="decimal" value="20">
+          </label>
+        </div>
+        <div class="row">
+          <label>IVA %
+            <input id="contab-vat-rate" type="text" inputmode="decimal" value="22">
+          </label>
+          <label>Deviazione scenari ±%
+            <input id="contab-scen" type="text" inputmode="decimal" value="10">
+          </label>
+        </div>
+        <div class="row">
+          <label>Ritardo incassi (mesi)
+            <select id="contab-collect"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+          </label>
+          <label>Ritardo pagamenti (mesi)
+            <select id="contab-pay"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+          </label>
+        </div>
+        <button id="btn-contab-calc" class="btn btn-primary">⚙️ Calcola il piano a 12 mesi</button>
+        <div id="contab-status-calc" class="status hidden"></div>
+      </div>
+      <div class="card hidden" id="card-contab-result">
+        <h2 id="contab-verdict">Cash flow</h2>
+        <p id="contab-verdict-text" class="hint"></p>
+        <div id="contab-kpis" class="bp-kpis"></div>
+        <h2>Cassa mese per mese</h2>
+        <div class="bp-table-wrap">
+          <table class="bp-table" id="contab-table"></table>
+        </div>
+        <h2>Scenari</h2>
+        <div id="contab-scen-cards" class="bp-kpis"></div>
+        <h2>Consigli del piano</h2>
+        <ul id="contab-advice" class="analisi-plan"></ul>
+      </div>
+      <div class="card hidden" id="card-contab-report">
+        <h2>Report enterprise</h2>
+        <p class="hint">Il report PDF (design indaco/oro) viene generato, certificato su blockchain con OpenTimestamps e inviato via email, poi salvato nell'archivio.</p>
+        <label>Destinatario
+          <input id="contab-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="contab-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="contab-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-contab-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia report</button>
+        <button id="btn-contab-download" class="btn btn-secondary btn-wide">⬇️ Scarica il report PDF</button>
+        <div id="contab-status" class="status hidden"></div>
+      </div>
+      <div class="card hidden" id="card-contab-series">
+        <h2>Serie per modelli previsionali (Timestral-ready)</h2>
+        <p class="hint">Esporta la serie mensile in formato pronto per Timestral o altri modelli di previsione (Fase 3: collegamento al motore probabilistico con banda dell'80%).</p>
+        <button id="btn-contab-csv" class="btn btn-secondary btn-wide">⬇️ Esporta serie CSV</button>
+        <button id="btn-contab-json" class="btn btn-secondary btn-wide">⬇️ Esporta serie JSON</button>
+        <label>Endpoint previsionale (opzionale)
+          <input id="contab-ts-url" type="url" placeholder="https://…/forecast">
+        </label>
+        <button id="btn-contab-ts" class="btn btn-secondary btn-wide">🔮 Richiedi previsione all'endpoint</button>
+        <div id="contab-ts-status" class="status hidden"></div>
+        <div id="contab-ts-result" class="hidden"></div>
+      </div>
+    </section>
+
     <!-- EMAIL + INVIO -->
     <section id="screen-email" class="screen hidden">
       <div class="card">
@@ -206,6 +500,14 @@
         <label>Firma (aggiunta in coda al messaggio)
           <textarea id="set-signature" rows="3"></textarea>
         </label>
+      </div>
+      <div class="card">
+        <h2>Backup &amp; ripristino dati</h2>
+        <p class="hint">Esporta tutti i dati dell'app (PDF compilati, archivio progetti, movimenti contabili, impostazioni) in un unico file JSON da conservare o spostare su un altro dispositivo. Il ripristino sostituisce i dati attuali.</p>
+        <button id="btn-backup-export" class="btn btn-secondary btn-wide">💾 Esporta backup (.json)</button>
+        <button id="btn-backup-import" class="btn btn-secondary btn-wide">♻️ Ripristina da backup</button>
+        <input id="backup-input" type="file" accept=".json,application/json" hidden>
+        <div id="backup-status" class="status hidden"></div>
       </div>
       <div class="row">
         <button id="btn-settings-back" class="btn btn-primary">← Torna indietro</button>

@@ -66,6 +66,64 @@ Se preferisci servire la PWA da un host statico separato (GitHub Pages, Netlify)
 
 La home mostra una **griglia di icone** (stile iOS) con i servizi attivi. In **Impostazioni → Servizi attivi** scegli quali icone mostrare. Il primo servizio è **PDF Compilatore** (tocca l'icona per andare ai moduli); altri servizi (firma remota, scansione, rubrica) sono già predisposti come "in arrivo" e verranno attivati uno alla volta.
 
+## Contabilità & Previsionale (12 mesi)
+
+Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaforma V6 (Odoo, `erpv6_accounting`):
+
+1. **Prima nota in mobilità**: entrate/uscite con data, categoria, importo lordo, IVA % e descrizione; salvate in IndexedDB (offline), eliminabili, con totali automatici.
+2. **📷 Scontrini fotografati**: scatta la foto dello scontrino; l'app la comprime, esegue **OCR (tesseract.js)** e legge **totale e data** in automatico, suggerendo anche la **categoria** (carburante, ristorazione, utenze…). Il resto si corregge a mano.
+3. **📎 Fatture e allegati**: qualsiasi file (PDF, XML FatturaPA, immagini fino a 15 MB) può essere allegato al movimento; thumbnail nella lista, download con un tocco, conteggio giustificativi nel report PDF.
+4. **Previsionale a 12 mesi**: ricavi base mensili + crescita, costi fissi e variabili (% ricavi), IVA a saldo, **ritardi di incasso e pagamento** (0–2 mesi).
+5. **Cash flow mese per mese**: ricavi, incassi, costi, pagamenti, IVA versata e saldo di cassa cumulato, con **cassa minima** e mese critico evidenziati.
+6. **Scenari** ottimista / base / prudente (± deviazione % sui ricavi): cassa minima e finale per ciascuno.
+7. **Giudizio e consigli automatici**: copertura necessaria se la cassa va sotto zero, allerte su EBITDA, riserva sottile, incassi posticipati, IVA rilevante.
+8. **Report PDF enterprise** (indaco/oro) con conteggio giustificativi + OpenTimestamps + invio email con `.ots` + archivio in `Contabilità {Azienda}`.
+9. **Serie Timestral-ready**: export CSV/JSON della serie mensile (schema `{ds, y}`, orizzonte 12) per modelli di previsione probabilistici; campo **endpoint previsionale opzionale** che invia la serie e mostra la banda dell'80% (mediana/Q10/Q90) quando collegato a un motore Timestral (Fase 3).
+10. **📥 Import FatturaPA ed estratto conto**: le fatture elettroniche XML vengono lette (cedente, numero, data, totale, aliquota IVA) e registrate automaticamente come uscita con XML allegato; gli estratti conto CSV (delimitatore rilevato, formati data italiani e inglesi) vengono **riconciliati** con i movimenti esistenti (stesso importo ±0,01 e data ±3 giorni) e le righe nuove si registrano con checkbox. Le fatture firmate `.p7m` vanno sbustate prima.
+11. **🗜️ Export ZIP commercialista**: uno ZIP con una cartella per mese (`AAAA-MM`) contenente tutti i giustificativi allegati e il prospetto riepilogativo CSV (data, tipo, categoria, importo, IVA, descrizione, giustificativo).
+12. **📄 Relazione giustificativa spese**: PDF enterprise con dettaglio di ogni spesa, presenza del giustificativo e **classe di deducibilità**, riepilogo per classe (interamente / parzialmente / non deducibile) e suggerimenti del consulente fiscale.
+13. **🔔 Scadenze & calendario**: versamenti IVA generati dal previsionale (16 del mese successivo), acconti IRES/IRAP (30 giugno e 30 novembre) e appuntamenti manuali; ogni scadenza ha un link **Google Calendar** e tutto l'elenco si esporta in **`.ics`**.
+14. **🧠 Consulente fiscale**: classifica ogni spesa secondo regole allineate alle regole di deduzione della piattaforma V6 (ufficio 100% max 5.000, formazione 100% max 10.000, pasti 75% max 4.000, carburante 20%, interessi 50%, imposte 0%…), evidenzia le spese senza giustificativo e suggerisce come registrare per massimizzare il vantaggio fiscale.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
+
+## Qualità e manutenzione
+
+- **Test**: `node tests/run-tests.js` esegue 57 test (sintassi dei file JS + funzionalità reali estratte da `app.js`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup). Nessuna dipendenza, gira con Node ≥ 18.
+- **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
+- **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
+
+## Business Plan / Project Finance
+
+Terzo servizio attivo nell'hub, ispirato a [v6impresa.it/project-finance](https://www.v6impresa.it/project-finance). Wizard guidato in 5 passi:
+
+1. **Investimenti (CAPEX)**: righe descrizione + importo, totale automatico
+2. **Orizzonte e finanziamento**: anni del piano, quota capitale proprio, tasso e durata del finanziamento
+3. **Ricavi**: ricavi anno 1, crescita annua, margine EBITDA
+4. **Parametri**: WACC e aliquota fiscale
+5. **Riepilogo** e calcolo
+
+Risultato: giudizio di sostenibilità (✅ robusto / 🟢 sostenibile / 🟡 sotto osservazione / 🔴 critico), **KPI** (VAN, TIR, Payback, DSCR minimo, struttura finanziaria), **tabella dei flussi annuali** e **consigli automatici** (es. DSCR < 1,2 → allungare le rate o aumentare l'equity). Report PDF enterprise (indaco/oro) generato nel browser, certificazione OpenTimestamps, invio email con prova `.ots` e archivio in `Business Plan {Progetto}`.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
+
+## Analisi Aziendale (Matrice di Kairos)
+
+Secondo servizio attivo nell'hub. Percorso completamente autonomo, ispirato alla metodologia di [v6impresa.it/analisi-aziendale](https://www.v6impresa.it/analisi-aziendale):
+
+1. **Intervista guidata**: si inserisce il nome dell'azienda e l'app pone le criticità **una domanda alla volta** (testo libero), poi per ciascuna chiede **impatto** (alto/basso) e **prontezza** (alta/bassa), con possibilità di tornare indietro.
+2. **Matrice di Kairos**: le criticità vengono classificate in una matrice 2×2 Impatto × Prontezza:
+   - 🟣 **Kairos** (alto impatto + alta prontezza) → agire subito
+   - 🟡 **Quick win** (basso impatto + alta prontezza) → facile, immediato
+   - 🔵 **Prepara** (alto impatto + bassa prontezza) → pianificare
+   - ⚪ **Non prioritario** (basso impatto + bassa prontezza) → monitorare
+3. **Piano di intervento**: elenco numerato ordinato per priorità (Kairos → Quick win → Prepara → Non prioritario).
+4. **Report PDF enterprise**: intestazione indaco + riga oro, matrice 2×2, piano d'azione, disclaimer; generato nel browser con pdf-lib.
+5. **Certificazione OpenTimestamps** dell'hash del report + **invio email automatico** con PDF e prova `.ots` allegati.
+6. **Archivio** nella cartella di progetto `Analisi {Azienda}`.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
+
 ## Archivio per progetto
 
 Ogni invio viene salvato in IndexedDB nella **cartella del progetto** scelto in home (es. "Cliente Rossi — 2025"). Dall'archivio puoi rivedere data/ora, stato di invio, scaricare o ricondividere i PDF e le prove `.ots`, oppure eliminare la sessione.

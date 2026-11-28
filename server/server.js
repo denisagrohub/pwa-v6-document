@@ -110,9 +110,9 @@ async function handleSend(req, res) {
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
 
   if (!validEmail(to)) return sendJson(res, 400, { error: 'Destinatario non valido' });
-  if (!attachments.length) return sendJson(res, 400, { error: 'Nessun PDF allegato' });
+  if (!attachments.length) return sendJson(res, 400, { error: 'Nessun allegato' });
   for (const a of attachments) {
-    if (!a || !/\.pdf$/i.test(String(a.filename || '')) || !/^[A-Za-z0-9+/=\r\n]+$/.test(String(a.content || ''))) {
+    if (!a || !/\.(pdf|ots)$/i.test(String(a.filename || '')) || !/^[A-Za-z0-9+/=\r\n]+$/.test(String(a.content || ''))) {
       return sendJson(res, 400, { error: 'Allegato non valido: ' + (a && a.filename) });
     }
   }
@@ -125,7 +125,7 @@ async function handleSend(req, res) {
     attachments: attachments.map((a) => ({
       filename: String(a.filename),
       content: Buffer.from(String(a.content), 'base64'),
-      contentType: 'application/pdf'
+      contentType: /\.ots$/i.test(String(a.filename)) ? 'application/octet-stream' : 'application/pdf'
     }))
   };
 

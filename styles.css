@@ -644,3 +644,268 @@ input[type="color"] {
   .services-grid { grid-template-columns: repeat(3, 1fr); }
   .service-icon { width: 54px; height: 54px; }
 }
+
+/* ---------- analisi aziendale: matrice di Kairos ---------- */
+
+.kairos-matrix {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.kx-quadrant {
+  border-radius: 12px;
+  padding: 12px 14px;
+  min-height: 128px;
+  border: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kx-quadrant .kx-title { font-weight: 700; font-size: 0.9rem; }
+.kx-quadrant .kx-sub { font-size: 0.68rem; color: var(--muted); margin-bottom: 6px; }
+.kx-chips { display: flex; flex-direction: column; gap: 5px; }
+
+.kx-chip {
+  font-size: 0.78rem;
+  line-height: 1.3;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.kx-kairos { background: #e9eafc; border-color: #4338ca; }
+.kx-kairos .kx-title { color: #4338ca; }
+.kx-prepara { background: #dfe1f2; border-color: #6467c9; }
+.kx-prepara .kx-title { color: #312e81; }
+.kx-quickwin { background: #f8f0da; border-color: #c9a227; }
+.kx-quickwin .kx-title { color: #8a6d14; }
+.kx-nonprior { background: #ebecf0; border-color: #9aa3bd; }
+.kx-nonprior .kx-title { color: #5a627a; }
+
+@media (prefers-color-scheme: dark) {
+  .kx-kairos { background: #232849; border-color: #6366f1; }
+  .kx-kairos .kx-title { color: #c7cbff; }
+  .kx-prepara { background: #1d2140; border-color: #4b5098; }
+  .kx-prepara .kx-title { color: #a5aaf5; }
+  .kx-quickwin { background: #332c14; border-color: #c9a227; }
+  .kx-quickwin .kx-title { color: #e2c25c; }
+  .kx-nonprior { background: #191d33; border-color: #3a4370; }
+  .kx-nonprior .kx-title { color: #9aa3bd; }
+  .kx-chip { background: rgba(0, 0, 0, 0.25); }
+}
+
+.kairos-caption { margin-top: 10px; font-size: 0.75rem; text-align: center; }
+
+.analisi-plan { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; }
+.analisi-plan > li { font-size: 0.88rem; }
+.analisi-plan > li > ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.analisi-plan > li > ul > li { font-size: 0.82rem; color: var(--text); }
+
+/* ---- Business Plan ---- */
+
+.bp-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border, rgba(67, 56, 202, 0.25));
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(67, 56, 202, 0.06), rgba(212, 175, 55, 0.07));
+}
+
+.kpi-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted, #667085);
+}
+
+.kpi-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--primary, #4338ca);
+}
+
+.bp-table-wrap {
+  overflow-x: auto;
+  margin: 10px 0 4px;
+  border: 1px solid var(--border, rgba(67, 56, 202, 0.2));
+  border-radius: 12px;
+}
+
+.bp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.bp-table th {
+  background: var(--primary, #4338ca);
+  color: #fff;
+  text-align: right;
+  padding: 8px 10px;
+  font-weight: 600;
+}
+
+.bp-table th:first-child { text-align: left; }
+
+.bp-table td {
+  padding: 7px 10px;
+  text-align: right;
+  border-top: 1px solid var(--border, rgba(67, 56, 202, 0.12));
+}
+
+.bp-table td:first-child { text-align: left; font-weight: 600; }
+
+.bp-table tbody tr:nth-child(odd) { background: rgba(67, 56, 202, 0.04); }
+
+.bp-capex-row { gap: 8px; margin-bottom: 8px; }
+
+.bp-capex-row .bp-capex-desc { flex: 2; min-width: 0; }
+.bp-capex-row .bp-capex-amount { flex: 1; min-width: 110px; }
+
+/* ---- Contabilità & Previsionale ---- */
+
+.mov-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border, rgba(67, 56, 202, 0.12));
+}
+
+.mov-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mov-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mov-sub {
+  font-size: 0.75rem;
+  color: var(--muted, #667085);
+}
+
+.mov-amount {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mov-in { color: #157a3e; }
+.mov-out { color: #b3261e; }
+
+.mov-del {
+  border: none;
+  background: none;
+  color: var(--muted, #667085);
+  font-size: 1rem;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.mov-attach {
+  border: 1px solid var(--border, rgba(67, 56, 202, 0.2));
+  border-radius: 10px;
+  padding: 0;
+  overflow: hidden;
+  width: 46px;
+  height: 46px;
+  flex: 0 0 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.3rem;
+  cursor: pointer;
+  background: none;
+}
+
+.mov-attach img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fiscal-badge {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+  background: rgba(67, 56, 202, 0.08);
+  color: #4338ca;
+}
+
+.fiscal-badge.fiscal-full {
+  background: rgba(21, 122, 62, 0.1);
+  border-color: rgba(21, 122, 62, 0.35);
+  color: #157a3e;
+}
+
+.fiscal-badge.fiscal-partial {
+  background: rgba(196, 145, 8, 0.12);
+  border-color: rgba(196, 145, 8, 0.4);
+  color: #8a6a06;
+}
+
+.fiscal-badge.fiscal-no {
+  background: rgba(179, 38, 30, 0.1);
+  border-color: rgba(179, 38, 30, 0.35);
+  color: #b3261e;
+}
+
+.fiscal-badge.fiscal-unknown {
+  background: rgba(103, 110, 130, 0.1);
+  border-color: rgba(103, 110, 130, 0.35);
+  color: #676e82;
+}
+
+.mov-gcal {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #4338ca;
+  text-decoration: none;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: rgba(67, 56, 202, 0.06);
+}
+
+.mov-gcal:hover {
+  background: rgba(67, 56, 202, 0.12);
+}
+
+#contab-import-list .mov-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  accent-color: #4338ca;
+  margin: 0 2px;
+}

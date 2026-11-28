@@ -1,0 +1,295 @@
+/*
+ * Suite di test della PWA (Node >= 18, nessuna dipendenza).
+ * Esegue:
+ *  1. `node --check` su tutti i file JS
+ *  2. test funzionali sulle funzioni reali estratte da app.js
+ *
+ * Uso: node tests/run-tests.js
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+let failures = 0;
+let passed = 0;
+
+function ok(cond, msg) {
+  if (cond) { passed++; console.log('  \u2713 ' + msg); }
+  else { failures++; console.error('  \u2717 ' + msg); }
+}
+
+/* ---------- 1. sintassi ---------- */
+
+console.log('\n[1] node --check sui file JS');
+for (const f of ['app.js', 'sw.js', 'server/server.js']) {
+  const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
+  ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
+}
+
+/* ---------- estrazione funzioni reali da app.js ---------- */
+
+const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+
+function extractFunction(name) {
+  const idx = appSrc.indexOf('function ' + name + '(');
+  if (idx === -1) throw new Error('funzione non trovata in app.js: ' + name);
+  let i = appSrc.indexOf('{', idx);
+  let depth = 0;
+  for (; i < appSrc.length; i++) {
+    if (appSrc[i] === '{') depth++;
+    else if (appSrc[i] === '}') { depth--; if (depth === 0) return appSrc.slice(idx, i + 1); }
+  }
+  throw new Error('parentesi non bilanciate in ' + name);
+}
+
+function extractConst(name) {
+  const idx = appSrc.indexOf('const ' + name + ' =');
+  if (idx === -1) throw new Error('const non trovata in app.js: ' + name);
+  const open = appSrc.search(new RegExp('const ' + name + ' = \\s*[{[]'));
+  const start = appSrc.indexOf('{', open) !== -1 && appSrc.indexOf('[', open) !== -1
+    ? Math.min(...[appSrc.indexOf('{', open), appSrc.indexOf('[', open)].filter((x) => x !== -1))
+    : appSrc.indexOf('{', open);
+  const pairs = { '{': '}', '[': ']' };
+  const closeChar = pairs[appSrc[start]];
+  let depth = 0;
+  for (let i = start; i < appSrc.length; i++) {
+    if (appSrc[i] === appSrc[start]) depth++;
+    else if (appSrc[i] === closeChar) { depth--; if (depth === 0) return appSrc.slice(idx, i + 1) + ';'; }
+  }
+  throw new Error('delimitatori non bilanciati in ' + name);
+}
+
+const defs = [
+  extractFunction('bpNum'),
+  extractFunction('fmtEur'),
+  extractFunction('fmtNum'),
+  extractFunction('parseReceipt'),
+  extractFunction('contabMonthRev'),
+  extractFunction('contabMonthCost'),
+  extractFunction('contabCompute'),
+  extractFunction('contabFiscalClass'),
+  extractFunction('parseFatturaPA'),
+  extractFunction('parseBankCsv'),
+  extractFunction('contabMonthLabel'),
+  extractFunction('contabDeadlines'),
+  extractFunction('contabGcalUrl'),
+  extractFunction('buildIcs'),
+  extractFunction('contabManualEvents'),
+  extractFunction('contabSettings'),
+  extractFunction('bytesToB64'),
+  extractFunction('b64ToBytes'),
+  extractFunction('backupEncode'),
+  extractFunction('backupDecode'),
+  extractFunction('annuityPayment'),
+  extractFunction('irrBisection'),
+  extractConst('CONTAB_CATEGORIES'),
+  extractConst('CONTAB_MONTHS'),
+  extractConst('CONTAB_FISCAL'),
+  extractConst('CONTAB_EVENTS_KEY'),
+  'const CONTAB_KEY = "contab-settings";',
+  'const state = { contab: null, settings: {} };'
+].join('\n\n');
+
+const prelude = `
+class FakeEl {
+  constructor(inner) { this._inner = inner; }
+  get textContent() { return this._inner.replace(/<[^>]*>/g, ''); }
+  getElementsByTagName(tag) {
+    const out = [];
+    const re = new RegExp('<' + tag + '(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)</' + tag + '>', 'g');
+    let m;
+    while ((m = re.exec(this._inner))) out.push(new FakeEl(m[1]));
+    return out;
+  }
+}
+class FakeParser {
+  parseFromString(xml) {
+    if (!/<FatturaElettronica/.test(xml)) {
+      return { getElementsByTagName: (t) => (t === 'parsererror' ? [{}] : []) };
+    }
+    return new FakeEl(xml);
+  }
+}
+const DOMParser = FakeParser;
+const localStorage = {
+  _s: {},
+  getItem(k) { return k in this._s ? this._s[k] : null; },
+  setItem(k, v) { this._s[k] = String(v); },
+  removeItem(k) { delete this._s[k]; }
+};
+const document = { createElement: () => ({ style: {}, appendChild() {}, addEventListener() {} }) };
+`;
+
+const exportsTail = `
+;Object.assign(globalThis, {
+  bpNum, fmtEur, fmtNum, parseReceipt, contabCompute, contabFiscalClass,
+  parseFatturaPA, parseBankCsv, contabDeadlines, contabGcalUrl, buildIcs,
+  bytesToB64, b64ToBytes, backupEncode, backupDecode, annuityPayment,
+  irrBisection, CONTAB_CATEGORIES, CONTAB_FISCAL, state
+});
+`;
+
+try {
+  // eslint-disable-next-line no-eval
+  eval(prelude + '\n' + defs + '\n' + exportsTail);
+} catch (err) {
+  console.error('Estrazione funzioni da app.js fallita: ' + err.message);
+  process.exit(1);
+}
+
+/* ---------- 2. parser scontrini (OCR) ---------- */
+
+console.log('\n[2] Parser scontrini');
+const r1 = parseReceipt('TOTALE \u20ac 45,20 01/03/2026 POMPA AGIP');
+ok(r1.amount === 45.2, 'totale italiano 45,20 \u2192 ' + r1.amount);
+ok(r1.date === '2026-03-01', 'data gg/mm/aaaa \u2192 ' + r1.date);
+ok(contabFiscalClass({ category: 'Carburante', kind: 'out' }).key, 'suggestion carburante');
+const r2 = parseReceipt('SUBTOTALE 10,00 TOTALE 1.250,00 15/02/26');
+ok(r2.amount === 1250, 'totale con migliaia 1.250,00 \u2192 ' + r2.amount);
+const r3 = parseReceipt('CAFFE 2,40');
+ok(r3.amount === null && r3.date === null, 'scontrino senza totale marcato \u2192 nessun dato forzato');
+
+/* ---------- 3. motore previsionale contabile ---------- */
+
+console.log('\n[3] Motore previsionale (contabCompute)');
+const b = { revMonthly: 10000, revGrowth: 0, fixedCost: 3000, variablePct: 10, vatRate: 22, collectDelay: 0, payDelay: 0 };
+const res = contabCompute(b);
+ok(res.ricavi12 === 120000, 'ricavi 12 mesi \u2192 ' + res.ricavi12);
+ok(res.costi12 === 48000, 'costi 12 mesi \u2192 ' + res.costi12);
+ok(res.ebitda === 72000, 'EBITDA \u2192 ' + res.ebitda);
+ok(res.iva12 === 15840, 'IVA a debito \u2192 ' + res.iva12);
+ok(res.months[0].saldo === 4680, 'saldo mese 1 \u2192 ' + res.months[0].saldo);
+ok(res.cashEnd === 56160, 'cassa finale \u2192 ' + res.cashEnd);
+ok(res.minCash.value === 4680 && res.minCash.month === 1, 'cassa minima al mese 1 \u2192 ' + JSON.stringify(res.minCash));
+const bNeg = Object.assign({}, b, { revMonthly: 2000 });
+const resNeg = contabCompute(bNeg);
+ok(resNeg.minCash.value < 0, 'scenario critico \u2192 cassa negativa (' + Math.round(resNeg.minCash.value) + ')');
+ok(contabCompute(Object.assign({}, b, { revMonthly: 8000 })).minCash.value < res.minCash.value, 'prudente < base');
+
+/* ---------- 4. motore finanziario Business Plan ---------- */
+
+console.log('\n[4] Motore finanziario (Business Plan)');
+const rate = annuityPayment(350000, 0.05, 5);
+ok(Math.abs(rate - 80841.66) < 1, 'annuit\u00e0 350k al 5% \u00d7 5 anni \u2192 ' + rate.toFixed(2));
+ok(annuityPayment(10000, 0, 5) === 2000, 'tasso 0 \u2192 quota capitale pura');
+const irr = irrBisection([-1000, 600, 600]);
+ok(irr > 0.12 && irr < 0.14, 'TIR di [-1000, 600, 600] \u2192 ' + (irr * 100).toFixed(2) + '%');
+ok(irrBisection([-1000, 100, 100]) === null || irrBisection([-1000, 100, 100]) <= 0, 'progetto senza ritorno \u2192 TIR non positiva');
+
+/* ---------- 5. FatturaPA ---------- */
+
+console.log('\n[5] Parser FatturaPA XML');
+const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<FatturaElettronica xmlns="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2">
+  <FatturaElettronicaHeader>
+    <CedentePrestatore><DatiAnagrafici><Anagrafica><Denominazione>Cartoleria Rossi SRL</Denominazione></Anagrafica></DatiAnagrafici></CedentePrestatore>
+  </FatturaElettronicaHeader>
+  <FatturaElettronicaBody>
+    <DatiGeneraliDocumento>
+      <TipoDocumento>TD01</TipoDocumento>
+      <Numero>142</Numero>
+      <Data>2026-02-15</Data>
+      <ImportoTotaleDocumento>1.220,00</ImportoTotaleDocumento>
+      <Causale>Forniture cancelleria ufficio</Causale>
+    </DatiGeneraliDocumento>
+    <DatiBeniServizi>
+      <DettaglioLinee><Descrizione>RisDi carta A4</Descrizione></DettaglioLinee>
+      <DatiRiepilogo><Aliquota>22.00</Aliquota><Imposta>220.00</Imposta></DatiRiepilogo>
+    </DatiBeniServizi>
+  </FatturaElettronicaBody>
+</FatturaElettronica>`;
+const inv = parseFatturaPA(xml);
+ok(inv.supplier === 'Cartoleria Rossi SRL', 'cedente \u2192 ' + inv.supplier);
+ok(inv.number === '142' && inv.date === '2026-02-15', 'numero e data \u2192 ' + inv.number + ' / ' + inv.date);
+ok(inv.total === 1220, 'ImportoTotaleDocumento formato italiano \u2192 ' + inv.total);
+ok(inv.vatPct === 22, 'aliquota da DatiRiepilogo \u2192 ' + inv.vatPct);
+const inv2 = parseFatturaPA(xml.replace('<Denominazione>Cartoleria Rossi SRL</Denominazione>', '<Nome>Maria</Nome><Cognome>Rossi</Cognome>').replace('ImportoTotaleDocumento>1.220,00<', 'ImportoTotaleDocumento>500<'));
+ok(inv2.supplier === 'Maria Rossi' && inv2.total === 500, 'persona fisica + totale intero \u2192 ' + inv2.supplier + ' / ' + inv2.total);
+let threw = false;
+try { parseFatturaPA('<root>boh</root>'); } catch (e) { threw = /non riconosciuta|non valido/.test(e.message); }
+ok(threw, 'XML non FatturaPA \u2192 errore segnalato');
+
+/* ---------- 6. estratto conto CSV + riconciliazione ---------- */
+
+console.log('\n[6] Estratto conto CSV e riconciliazione');
+const csv = 'Data operazione;Descrizione operazione;Importo;Conto\r\n' +
+  '05/03/2026;PAGAMENTO FORNITORE VERDE SRL;-150,00;IT60X0542811101\r\n' +
+  '12/03/2026;BONIFICO CLIENTE AZIENDA BLU SRL;2500,00;\r\n' +
+  '01/03/2026;CANONE AFFITTO LOCAZIONE;800,00;\r\n';
+const rows = parseBankCsv(csv);
+ok(rows.length === 3, '3 righe lette \u2192 ' + rows.length);
+ok(rows[0].date === '2026-03-05' && rows[0].amount === -150, 'data + importo negativo \u2192 ' + rows[0].date + ' / ' + rows[0].amount);
+ok(rows[1].amount === 2500, 'incasso positivo \u2192 ' + rows[1].amount);
+const rows2 = parseBankCsv('Date;Description;Amount\n2026-03-05;ACME PAYMENT;1234.56\n');
+ok(rows2.length === 1 && rows2[0].amount === 1234.56, 'formato inglese (virgola = decimali) \u2192 ' + rows2[0].amount);
+const moves = [{ date: '2026-03-04', amount: 150 }, { date: '2026-03-01', amount: 800 }];
+const isDup = (r) => moves.some((mv) => Math.abs(mv.amount - Math.abs(r.amount)) <= 0.01 && Math.abs(Date.parse(mv.date + 'T00:00:00') - Date.parse(r.date + 'T00:00:00')) <= 3 * 86400000);
+ok(isDup(rows[0]) === true, 'riconciliazione: spesa gi\u00e0 registrata (data \u00b13 giorni)');
+ok(isDup(rows[1]) === false, 'riconciliazione: movimento nuovo non duplicato');
+
+/* ---------- 7. consulente fiscale ---------- */
+
+console.log('\n[7] Consulente fiscale');
+ok(contabFiscalClass({ category: 'Forniture ufficio', kind: 'out' }).key === 'full', 'forniture \u2192 100%');
+ok(contabFiscalClass({ category: 'Ristorazione', kind: 'out' }).pct === 75, 'ristorazione \u2192 75%');
+ok(contabFiscalClass({ category: 'Tasse e contributi', kind: 'out' }).key === 'no', 'imposte \u2192 0%');
+ok(contabFiscalClass({ category: 'Rate finanziamenti', kind: 'out' }).pct === 50, 'rate finanziamento \u2192 50%');
+ok(contabFiscalClass({ category: 'Formazione', kind: 'out' }).key === 'full', 'formazione \u2192 100%');
+ok(contabFiscalClass({ category: 'Altri costi', kind: 'out' }).key === 'unknown', 'categoria generica \u2192 da verificare');
+const outs = [{ category: 'Carburante', amount: 100 }, { category: 'Consulenze', amount: 200 }, { category: 'Tasse e contributi', amount: 50 }];
+const t = { full: 0, partial: 0, no: 0 };
+for (const mv of outs) {
+  const cls = contabFiscalClass(mv);
+  if (cls.key === 'full') t.full += mv.amount;
+  else if (cls.key === 'partial') t.partial += mv.amount;
+  else if (cls.key === 'no') t.no += mv.amount;
+}
+ok(t.full === 200 && t.partial === 100 && t.no === 50, 'totali per classe \u2192 ' + JSON.stringify(t));
+ok(CONTAB_CATEGORIES.out.includes('Formazione'), 'categoria Formazione presente nel selettore');
+
+/* ---------- 8. scadenze, ICS, Google Calendar ---------- */
+
+console.log('\n[8] Scadenze, ICS e Google Calendar');
+const now = new Date();
+state.contab = { res: { months: [{ m: 1, ivaDebito: 500 }, { m: 2, ivaDebito: 0 }, { m: 3, ivaDebito: 700 }] } };
+const evs = contabDeadlines();
+const ivaEvs = evs.filter((e) => /Versamento IVA/.test(e.title));
+ok(ivaEvs.length === 2, 'versamenti IVA generati dal previsionale \u2192 ' + ivaEvs.length);
+ok(ivaEvs.every((e) => e.date.endsWith('-16')), 'scadenza IVA al 16 del mese successivo \u2192 ' + ivaEvs.map((e) => e.date).join(', '));
+ok(evs.some((e) => e.date === now.getFullYear() + '-06-30') && evs.some((e) => e.date === now.getFullYear() + '-11-30'), 'acconti IRES/IRAP 30/6 e 30/11');
+const manual = [{ date: '2026-04-10', title: 'Consegnare documenti', note: 'x' }];
+const all = contabDeadlines().concat(manual, [Object.assign({}, manual[0])]);
+const seen = {};
+const dedup = all.filter((e) => { const k = e.date + '|' + e.title; if (seen[k]) return false; seen[k] = true; return true; });
+ok(dedup.length === all.length - 1, 'duplicati eliminati per data+titolo');
+const ics = buildIcs(dedup);
+ok(ics.startsWith('BEGIN:VCALENDAR') && ics.endsWith('END:VCALENDAR\r\n'), 'struttura VCALENDAR');
+ok(ics.includes('DTSTART;VALUE=DATE:20260410'), 'DTSTART formato Google/Apple');
+ok(ics.includes('UID:contab-20260410-consegnare-documenti@pwa-v6'), 'UID deterministico (no doppie importazioni)');
+ok((ics.match(/BEGIN:VEVENT/g) || []).length === dedup.length, 'un VEVENT per scadenza');
+const gurl = contabGcalUrl(manual[0]);
+ok(gurl.startsWith('https://calendar.google.com/calendar/render?action=TEMPLATE'), 'link template Google Calendar');
+ok(gurl.includes('dates=20260410/20260411'), 'intervallo date evento giornaliero');
+ok(gurl.includes('text=' + encodeURIComponent('Consegnare documenti')), 'titolo encodato');
+
+/* ---------- 9. backup encode/decode roundtrip ---------- */
+
+console.log('\n[9] Backup: codifica e ripristino');
+const sample = { name: 'fatt.xml', mime: 'application/xml', bytes: new Uint8Array([0, 1, 2, 250, 255]), meta: { vat: 22, tags: ['a', 'b'] } };
+const encoded = backupEncode([sample]);
+ok(typeof encoded[0].bytes.__b64 === 'string', 'Uint8Array \u2192 base64 nel JSON');
+ok(!JSON.stringify(encoded).includes('"bytes":[0'), 'nessun array binario crudo nel JSON');
+const decoded = backupDecode(JSON.parse(JSON.stringify(encoded)));
+ok(Buffer.from(decoded[0].bytes).equals(Buffer.from(sample.bytes)), 'roundtrip byte identici');
+ok(decoded[0].meta.vat === 22 && decoded[0].meta.tags[1] === 'b', 'strutture annidate preservate');
+const b64rt = b64ToBytes(bytesToB64(sample.bytes));
+ok(Buffer.from(b64rt).equals(Buffer.from(sample.bytes)), 'bytesToB64/b64ToBytes roundtrip');
+
+/* ---------- esito ---------- */
+
+console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
+console.log(passed + ' test superati, ' + failures + ' falliti');
+process.exit(failures ? 1 : 0);
