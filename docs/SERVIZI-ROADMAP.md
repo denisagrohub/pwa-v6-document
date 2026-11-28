@@ -11,7 +11,8 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |
 | Business Plan / Project Finance | ✅ attivo | Wizard 5 passi (CAPEX, finanziamento, ricavi, parametri), VAN/TIR/Payback/DSCR, giudizio di sostenibilità, consigli automatici, report PDF enterprise, OpenTimestamps, email — vedi sotto |
 | Analisi aziendale | ✅ attivo | Intervista guidata una domanda alla volta, Matrice di Kairos (Impatto × Prontezza), report PDF enterprise, OpenTimestamps, email — vedi sotto |
-| Magazzino & DDT | ✅ attivo | Articoli, giacenze con scorta minima, movimenti carico/scarico/inventario con allegati, DDT in PDF ai sensi del D.P.R. 472/96, OpenTimestamps, email, collegamento prima nota; multi-magazzino, ubicazioni, carico automatico da fattura fornitore (FatturaPA), EAN-13 e etichette PDF — autonomo, allineato a stock.quant/stock.move Odoo |
+| Magazzino & DDT | ✅ attivo | Articoli, giacenze con scorta minima, movimenti carico/scarico/inventario con allegati, DDT in PDF ai sensi del D.P.R. 472/96, OpenTimestamps, email, collegamento prima nota; multi-magazzino, ubicazioni, carico automatico da fattura fornitore e scarico automatico da fattura in uscita (FatturaPA), EAN-13 e etichette PDF, riserve materiale da preventivo (disponibilità = giacenza − riservato), riordino automatico per fornitore con ordine PDF e email — autonomo, allineato a stock.quant/stock.move Odoo |
+| Telefonia IP (Linphone) | ✅ attivo | Deep-link `linphone://` dall'hub verso l'app open source Linphone, suggerimento di installazione se assente; nessun dato attraversa la nostra infrastruttura |
 
 Sito di riferimento: https://www.v6impresa.it (business-plan, analisi-aziendale, ricambio-generazionale, acquisto-tee, esg, team-building, formazione-aziendale, kaizen-lean, project-finance, partnership).
 

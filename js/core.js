@@ -47,7 +47,7 @@ const state = {
     theme: { primary: '#4338ca', accent: '#d4af37' },
     signEnabled: true,
     otsEnabled: true,
-    services: { pdf: true, analisi: true, bp: true, contab: true, magazzino: true }
+    services: { pdf: true, analisi: true, bp: true, contab: true, magazzino: true, telefonia: true }
   },
   signTargets: [],
   signQueue: [],
@@ -226,7 +226,7 @@ function loadSettings() {
     state.settings.theme = Object.assign({ primary: '#4338ca', accent: '#d4af37' }, state.settings.theme || {});
     if (state.settings.signEnabled === undefined) state.settings.signEnabled = true;
     if (state.settings.otsEnabled === undefined) state.settings.otsEnabled = true;
-    state.settings.services = Object.assign({ pdf: true, analisi: true, bp: true, contab: true, magazzino: true }, state.settings.services || {});
+    state.settings.services = Object.assign({ pdf: true, analisi: true, bp: true, contab: true, magazzino: true, telefonia: true }, state.settings.services || {});
   } catch (_) { /* ignore */ }
 }
 

@@ -102,8 +102,15 @@ Quinto servizio attivo nell'hub, autonomo e allineato ai concetti di `stock.quan
 9. **Ubicazioni**: ogni articolo ha ubicazione (scaffale/cella), mostrata in anagrafica, giacenze ed etichette.
 10. **📥 Carico automatico da fattura fornitore**: importa una FatturaPA XML e le righe di dettaglio diventano articoli (se nuovi, con costo, IVA e codice a barre automatici) e movimenti di carico con le quantità della fattura; registrazione opzionale in prima nota del totale.
 11. **🏷 Etichette & codici a barre**: EAN-13 automatico per articolo (intervallo interno 2xx con cifra di controllo ISO), etichette PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e barcode stampabile ([JsBarcode](https://github.com/lindell/JsBarcode), MIT).
+12. **📩 Riserva materiale da preventivo**: le righe di un preventivo/acquisizione riservano la quantità necessaria per un cliente (con riferimento e data); le giacenze mostrano *riservati → disponibili* e il badge di stato tiene conto della disponibilità reale (giacenza − riservato). Ogni riserva si evada con un tocco (scarico automatico) o si rilascia.
+13. **📤 Scarico automatico da fattura in uscita**: importando una FatturaPA di vendita, le righe registrano i movimenti di scarico degli articoli già presenti (quelli inesistenti vengono segnalati) e il totale può registrarsi in prima nota (entrata, vendite).
+14. **📉 Riordino automatico**: gli articoli sotto scorta *disponibile* (giacenza − riservato) vengono raggruppati per fornitore; per ogni fornitore il sistema genera un ordine in PDF enterprise (con formula di calcolo esplicita `min×2 − disponibile`, minimo `min`) e lo invia via email all'indirizzo del fornitore, con OpenTimestamps e archivio in `Magazzino Ordini {Azienda}`.
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi** (magazzino).
+
+## Telefonia IP (Linphone)
+
+Sesto servizio attivo nell'hub: un'icona ☎️ **Telefonia IP** che apre l'app open source [Linphone](https://www.linphone.org/) tramite deep-link `linphone://` (chiamate VoIP verso numeri di rete fissa/mobile e altri account SIP). Se l'app non è installata, dopo un attimo l'hub mostra un suggerimento per installarla. Nessun dato passa dalla nostra infrastruttura: la telefonata resta nell'app dedicata.
 
 ## Architettura
 
@@ -127,7 +134,7 @@ Il service worker precarica tutti i moduli, così l'app resta completamente offl
 
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 93 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13 e righe fattura). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 100 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13, righe fattura, riserve e riordino). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
 - **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili, articoli e movimenti di magazzino, DDT — con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 

@@ -5,7 +5,7 @@ import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
 import { parseFatturaPA } from './contab-extra.js';
 import { contabDownscaleImage, contabSettings, movAdd } from './contab.js';
-import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, smAdd, smAll, smDelete } from './db.js';
+import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, resAdd, resAll, resDelete, smAdd, smAll, smDelete } from './db.js';
 import { $, JSBARCODE_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 
 /* ---------- impostazioni ---------- */
@@ -113,13 +113,32 @@ function stockStatus(item, qty) {
   return { key: 'ok', label: '\ud83d\udfe2 Disponibile' };
 }
 
+function reservedQty(reservations, itemId) {
+  return reservations
+    .filter((r) => r.itemId === itemId && r.state !== 'evasa')
+    .reduce((acc, r) => acc + r.qty, 0);
+}
+
+function reorderList(items, moves, reservations, warehouse) {
+  return items
+    .map((it) => {
+      const qty = stockQty(moves, it.id, warehouse);
+      const reserved = reservedQty(reservations, it.id);
+      const available = qty - reserved;
+      const min = it.min || 0;
+      if (min <= 0 || available >= min) return null;
+      return { item: it, qty, reserved, available, order: Math.max(min * 2 - available, min) };
+    })
+    .filter(Boolean);
+}
+
 /* ---------- stato locale ---------- */
 
 let magRows = [];
 let magDdt = null;
 let magAttach = null;
 let magInvoice = null;
-let magCache = { items: [], moves: [], ddts: [] };
+let magCache = { items: [], moves: [], ddts: [], reservations: [] };
 
 /* ---------- articoli ---------- */
 
@@ -138,13 +157,15 @@ async function addMagItem() {
     vat: bpNum($('mag-item-vat').value) || 0,
     min: bpNum($('mag-item-min').value),
     loc: $('mag-item-loc').value.trim(),
+    supplier: $('mag-item-supplier').value.trim(),
+    supplierEmail: $('mag-item-supemail').value.trim(),
     warehouse: activeWarehouse()
   };
   const itemId = await itemAdd(rec);
   rec.id = itemId;
   rec.barcode = genEan13(itemId);
   await itemPut(rec);
-  ['mag-item-code', 'mag-item-name', 'mag-item-cat', 'mag-item-loc', 'mag-item-cost', 'mag-item-price', 'mag-item-min'].forEach((id) => { $(id).value = ''; });
+  ['mag-item-code', 'mag-item-name', 'mag-item-cat', 'mag-item-loc', 'mag-item-supplier', 'mag-item-supemail', 'mag-item-cost', 'mag-item-price', 'mag-item-min'].forEach((id) => { $(id).value = ''; });
   $('mag-item-vat').value = '22';
   status(st, '\u2705 Articolo inserito con codice a barre ' + rec.barcode + '.', 'ok');
   await renderMagazzino();
@@ -268,9 +289,10 @@ async function renderMagazzino() {
   $('mag-piva').value = s.piva || '';
   const whHint = $('mag-item-wh-hint');
   if (whHint) whHint.value = activeWarehouse();
-  const [items, moves, ddts] = await Promise.all([itemAll(), smAll(), ddtAll()]);
-  magCache = { items, moves, ddts };
+  const [items, moves, ddts, reservations] = await Promise.all([itemAll(), smAll(), ddtAll(), resAll()]);
+  magCache = { items, moves, ddts, reservations };
   fillItemSelects(items);
+  fillResSelect(items);
   renderMagItems(items);
   renderMagStock(items, moves);
   renderMagMoves(moves, items);
@@ -286,16 +308,18 @@ async function renderMagazzino() {
   renderMagWarehouses();
   fillMagLabelSelect(items);
   renderMagImportPreview();
+  renderMagReservations();
+  renderReorder();
 }
 
 function fillItemSelects(items) {
-  for (const id of ['mag-mov-item', 'mag-ddt-item']) {
+  for (const id of ['mag-mov-item', 'mag-ddt-item', 'mag-res-item']) {
     const sel = $(id);
     const prev = sel.value;
     sel.innerHTML = '';
     const empty = document.createElement('option');
     empty.value = '';
-    empty.textContent = id === 'mag-mov-item' ? '\u2014 seleziona articolo \u2014' : '\u2014 seleziona articolo da movimentare \u2014';
+    empty.textContent = id === 'mag-mov-item' ? '\u2014 seleziona articolo \u2014' : id === 'mag-res-item' ? '\u2014 seleziona articolo da riservare \u2014' : '\u2014 seleziona articolo da movimentare \u2014';
     sel.appendChild(empty);
     for (const it of items) {
       const opt = document.createElement('option');
@@ -324,7 +348,7 @@ function renderMagItems(items) {
     title.textContent = (it.code ? it.code + ' \u2014 ' : '') + it.name;
     const meta = document.createElement('div');
     meta.className = 'pdf-meta';
-    meta.textContent = [it.cat, it.uom, it.cost ? 'costo ' + fmtEur(it.cost) : '', it.price ? 'prezzo ' + fmtEur(it.price) : '', it.vat ? 'IVA ' + fmtNum(it.vat, 0) + '%' : '', it.min ? 'scorta min ' + fmtNum(it.min, 2) : '', it.warehouse ? it.warehouse + (it.loc ? ' \u00b7 ' + it.loc : '') : it.loc].filter(Boolean).join(' \u00b7 ');
+    meta.textContent = [it.cat, it.uom, it.cost ? 'costo ' + fmtEur(it.cost) : '', it.price ? 'prezzo ' + fmtEur(it.price) : '', it.vat ? 'IVA ' + fmtNum(it.vat, 0) + '%' : '', it.min ? 'scorta min ' + fmtNum(it.min, 2) : '', it.supplier ? 'forn. ' + it.supplier : '', it.warehouse ? it.warehouse + (it.loc ? ' \u00b7 ' + it.loc : '') : it.loc].filter(Boolean).join(' \u00b7 ');
     info.appendChild(title);
     info.appendChild(meta);
     if (it.barcode) {
@@ -364,7 +388,9 @@ function renderMagStock(items, moves) {
   const wh = activeWarehouse();
   for (const it of items) {
     const qty = stockQty(moves, it.id, wh);
-    const stt = stockStatus(it, qty);
+    const reserved = reservedQty(magCache.reservations, it.id);
+    const avail = qty - reserved;
+    const stt = stockStatus(it, avail);
     const li = document.createElement('li');
     li.className = 'mov-row';
     const info = document.createElement('div');
@@ -374,7 +400,7 @@ function renderMagStock(items, moves) {
     title.textContent = (it.code ? it.code + ' \u2014 ' : '') + it.name;
     const meta = document.createElement('div');
     meta.className = 'pdf-meta';
-    meta.textContent = [fmtNum(qty, 2) + ' ' + (it.uom || 'pz') + ' in giacenza', it.loc ? 'ubicazione: ' + it.loc : '', magWarehouses().length > 1 ? 'totale tutti i magazzini: ' + fmtNum(stockQty(moves, it.id), 2) : ''].filter(Boolean).join(' \u00b7 ');
+    meta.textContent = [fmtNum(qty, 2) + ' ' + (it.uom || 'pz') + ' in giacenza', reserved ? 'riservati ' + fmtNum(reserved, 2) + ' \u2192 disponibili ' + fmtNum(avail, 2) : '', it.loc ? 'ubicazione: ' + it.loc : '', magWarehouses().length > 1 ? 'totale tutti i magazzini: ' + fmtNum(stockQty(moves, it.id), 2) : ''].filter(Boolean).join(' \u00b7 ');
     info.appendChild(title);
     info.appendChild(meta);
     const badge = document.createElement('span');
@@ -890,40 +916,132 @@ function renderMagImportPreview() {
   $('btn-mag-import-register').classList.remove('hidden');
 }
 
+async function findOrCreateInvoiceItem(ln, wh) {
+  let it = magCache.items.find((i) => (ln.desc && i.name.toLowerCase() === ln.desc.toLowerCase()) || (i.code && i.code.toLowerCase() === ln.desc.toLowerCase()));
+  if (it) return { it, created: false };
+  const id = await itemAdd({ code: '', name: ln.desc || 'Articolo da fattura', cat: '', uom: 'pz', cost: ln.unitPrice || 0, price: 0, vat: ln.vat || magInvoice.vatPct || 22, min: 0, loc: '', supplier: magInvoice.supplier || '', supplierEmail: '', warehouse: wh });
+  it = { id, code: '', name: ln.desc || 'Articolo da fattura', uom: 'pz', cost: ln.unitPrice || 0, price: 0, vat: ln.vat || magInvoice.vatPct || 22, min: 0, loc: '', supplier: magInvoice.supplier || '', supplierEmail: '', warehouse: wh };
+  it.barcode = genEan13(id);
+  await itemPut(it);
+  return { it, created: true };
+}
+
 async function registerInvoiceLines() {
   const st = $('mag-status-import');
   if (!magInvoice) { status(st, 'Importa prima una fattura.', 'err'); return; }
+  const mode = $('mag-import-mode').value;
   const boxes = Array.from($('mag-import-list').querySelectorAll('input[type=checkbox][data-line]')).filter((c) => c.checked);
   if (!boxes.length) { status(st, 'Seleziona almeno una riga.', 'err'); return; }
   const wh = activeWarehouse();
   const date = magInvoice.date || new Date().toISOString().slice(0, 10);
-  showLoader('Registro il carico a magazzino\u2026');
+  showLoader(mode === 'riserva' ? 'Registro la riserva del materiale\u2026' : mode === 'scarico' ? 'Registro lo scarico da magazzino\u2026' : 'Registro il carico a magazzino\u2026');
   try {
-    let nNew = 0, nUpdated = 0;
+    let nNew = 0, nMissing = 0, nDone = 0;
     for (const cb of boxes) {
       const ln = magInvoice.lines[Number(cb.dataset.line)];
-      let it = magCache.items.find((i) => (ln.desc && i.name.toLowerCase() === ln.desc.toLowerCase()) || (i.code && i.code.toLowerCase() === ln.desc.toLowerCase()));
-      if (!it) {
-        const id = await itemAdd({ code: '', name: ln.desc || 'Articolo da fattura', cat: '', uom: 'pz', cost: ln.unitPrice || 0, price: 0, vat: ln.vat || magInvoice.vatPct || 22, min: 0, loc: '', warehouse: wh });
-        it = { id, code: '', name: ln.desc || 'Articolo da fattura', uom: 'pz', cost: ln.unitPrice || 0, price: 0, vat: ln.vat || magInvoice.vatPct || 22, min: 0, loc: '', warehouse: wh };
-        it.barcode = genEan13(id);
-        await itemPut(it);
-        nNew++;
+      if (mode === 'scarico') {
+        const it = magCache.items.find((i) => (ln.desc && i.name.toLowerCase() === ln.desc.toLowerCase()) || (i.code && i.code.toLowerCase() === ln.desc.toLowerCase()));
+        if (!it) { nMissing++; continue; }
+        await smAdd({ date, itemId: it.id, type: 'scarico', warehouse: wh, qty: ln.qty || 1, reason: 'Fattura in uscita n. ' + magInvoice.number, ref: magInvoice.supplier });
+        nDone++;
+      } else if (mode === 'riserva') {
+        const { it, created } = await findOrCreateInvoiceItem(ln, wh);
+        if (created) nNew++;
+        await resAdd({ itemId: it.id, qty: ln.qty || 1, customer: magInvoice.supplier || '', ref: 'Preventivo/fattura n. ' + magInvoice.number, date, warehouse: wh, state: 'attiva' });
+        nDone++;
       } else {
-        nUpdated++;
+        const { it, created } = await findOrCreateInvoiceItem(ln, wh);
+        if (created) nNew++;
+        await smAdd({ date, itemId: it.id, type: 'carico', warehouse: wh, qty: ln.qty || 1, unitCost: ln.unitPrice || it.cost || 0, reason: 'Fattura n. ' + magInvoice.number, ref: magInvoice.supplier });
+        nDone++;
       }
-      await smAdd({ date, itemId: it.id, type: 'carico', warehouse: wh, qty: ln.qty || 1, unitCost: ln.unitPrice || it.cost || 0, reason: 'Fattura n. ' + magInvoice.number, ref: magInvoice.supplier });
     }
-    if ($('mag-import-contab').checked) {
-      await movAdd({ date, kind: 'out', category: 'Materia prima', amount: magInvoice.total, vatPct: magInvoice.vatPct || 22, desc: 'Fattura n. ' + magInvoice.number + ' \u2014 ' + magInvoice.supplier });
+    if ($('mag-import-contab').checked && mode !== 'riserva') {
+      await movAdd({ date, kind: mode === 'scarico' ? 'in' : 'out', category: mode === 'scarico' ? 'Vendite' : 'Materia prima', amount: magInvoice.total, vatPct: magInvoice.vatPct || 22, desc: (mode === 'scarico' ? 'Fattura in uscita' : 'Fattura') + ' n. ' + magInvoice.number + ' \u2014 ' + magInvoice.supplier });
     }
     magInvoice = null;
     hideLoader();
-    status(st, '\u2705 Carico registrato (' + nNew + ' articoli nuovi, ' + nUpdated + ' esistenti) nel magazzino \u201c' + wh + '\u201d' + ($('mag-import-contab').checked ? ' e in prima nota.' : '.'), 'ok');
+    const label = mode === 'riserva' ? 'Riserve registrate' : mode === 'scarico' ? 'Scarico registrato' : 'Carico registrato';
+    const extra = mode === 'scarico' && nMissing ? ' \u2014 ' + nMissing + ' righe senza articolo corrispondente (crea l\u2019articolo e riprova)' : '';
+    status(st, '\u2705 ' + label + ' (' + (nNew ? nNew + ' articoli nuovi, ' : '') + nDone + ' righe) nel magazzino \u201c' + wh + '\u201d' + (mode !== 'riserva' && $('mag-import-contab').checked ? ' e in prima nota.' : '.') + extra, 'ok');
     await renderMagazzino();
   } catch (err) {
     hideLoader();
     status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+/* ---------- riserve (preventivi) ---------- */
+
+async function addMagReservation() {
+  const st = $('mag-status-res');
+  const itemId = Number($('mag-res-item').value);
+  const qty = bpNum($('mag-res-qty').value);
+  const customer = $('mag-res-customer').value.trim();
+  if (!itemId) { status(st, 'Seleziona un articolo.', 'err'); return; }
+  if (!qty || qty <= 0) { status(st, 'Indica una quantità valida.', 'err'); return; }
+  const it = magCache.items.find((i) => i.id === itemId);
+  const wh = activeWarehouse();
+  const avail = stockQty(magCache.moves, itemId, wh) - reservedQty(magCache.reservations, itemId);
+  if (qty > avail && !confirm('Disponibilità attuale ' + fmtNum(avail, 2) + ' ' + (it && it.uom || 'pz') + ': la riserva supera la disponibilità. Continuare?')) return;
+  await resAdd({ itemId, qty, customer, ref: $('mag-res-ref').value.trim(), date: new Date().toISOString().slice(0, 10), warehouse: wh, state: 'attiva' });
+  ['mag-res-qty', 'mag-res-customer', 'mag-res-ref'].forEach((id) => { $(id).value = ''; });
+  status(st, '\u2705 Riserva registrata per ' + (it ? it.name : 'articolo') + '.', 'ok');
+  await renderMagazzino();
+}
+
+async function fulfillReservation(id) {
+  const r = magCache.reservations.find((x) => x.id === id);
+  if (!r) return;
+  await smAdd({ date: new Date().toISOString().slice(0, 10), itemId: r.itemId, type: 'scarico', warehouse: r.warehouse || activeWarehouse(), qty: r.qty, reason: 'Evasione riserva' + (r.ref ? ' ' + r.ref : ''), ref: r.customer });
+  await resDelete(id);
+  await renderMagazzino();
+}
+
+async function releaseReservation(id) {
+  await resDelete(id);
+  await renderMagazzino();
+}
+
+function renderMagReservations() {
+  const wrap = $('mag-res-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const active = magCache.reservations.filter((r) => r.state !== 'evasa');
+  if (!active.length) {
+    wrap.innerHTML = '<span class="empty-note">Nessuna riserva attiva: registrala da qui o dall\u2019import preventivo.</span>';
+    return;
+  }
+  for (const r of active) {
+    const it = magCache.items.find((i) => i.id === r.itemId) || { name: '?' };
+    const li = document.createElement('li');
+    li.className = 'mov-row';
+    const info = document.createElement('div');
+    info.className = 'mov-info';
+    const title = document.createElement('div');
+    title.className = 'pdf-name';
+    title.textContent = '\ud83d\udd10 ' + it.name + ' \u00d7 ' + fmtNum(r.qty, 2) + ' ' + (it.uom || 'pz');
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    meta.textContent = [r.customer, r.ref, r.date, r.warehouse].filter(Boolean).join(' \u00b7 ');
+    info.appendChild(title);
+    info.appendChild(meta);
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    const ok = document.createElement('button');
+    ok.className = 'btn btn-secondary';
+    ok.textContent = '\u2705 Evadi (scarico)';
+    ok.addEventListener('click', () => fulfillReservation(r.id));
+    actions.appendChild(ok);
+    const del = document.createElement('button');
+    del.className = 'remove';
+    del.textContent = '\ud83d\uddd1';
+    del.setAttribute('aria-label', 'Rilascia riserva');
+    del.addEventListener('click', () => releaseReservation(r.id));
+    actions.appendChild(del);
+    li.appendChild(info);
+    li.appendChild(actions);
+    wrap.appendChild(li);
   }
 }
 
@@ -987,4 +1105,194 @@ async function generateLabelsPdf() {
   }
 }
 
-export { MAG_KEY, addMagDdtRow, addMagItem, addMagMovement, addMagWarehouse, assignBarcode, createDdt, ddtTotal, deleteMagDdt, deleteMagItem, deleteMagMove, downloadDdt, ean13CheckDigit, formatDdtNumber, genEan13, generateDdtPdf, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, magSettings, magWarehouses, activeWarehouse, registerInvoiceLines, renderMagAttachPreview, renderMagazzino, renderMagDdtRows, renderMagMovType, sendDdt, setMagWarehouse, stockQty, stockStatus };
+
+/* ---------- riordino automatico ---------- */
+
+function renderReorder() {
+  const wrap = $('mag-reorder-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const list = reorderList(magCache.items, magCache.moves, magCache.reservations, activeWarehouse());
+  if (!list.length) {
+    wrap.innerHTML = '<span class="empty-note">Tutte le disponibilit\u00e0 sono sopra la scorta minima: nessun riordino necessario.</span>';
+    return;
+  }
+  const groups = {};
+  for (const r of list) {
+    const key = r.item.supplier || 'Fornitore da definire';
+    (groups[key] = groups[key] || []).push(r);
+  }
+  for (const supplier of Object.keys(groups)) {
+    const rows = groups[supplier];
+    const head = document.createElement('li');
+    head.className = 'mov-row';
+    const info = document.createElement('div');
+    info.className = 'mov-info';
+    const title = document.createElement('div');
+    title.className = 'pdf-name';
+    title.textContent = '\ud83d\udce7 ' + supplier + ' (' + rows.length + ' articoli)';
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    const email = rows.map((r) => r.item.supplierEmail).filter(Boolean)[0] || '';
+    meta.textContent = email ? 'ordine via email a ' + email : 'email fornitore non impostata (valorizzala nella anagrafica articolo)';
+    info.appendChild(title);
+    info.appendChild(meta);
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    const btnSend = document.createElement('button');
+    btnSend.className = 'btn btn-primary';
+    btnSend.textContent = '\ud83d\udce4 Ordina via email';
+    btnSend.addEventListener('click', () => sendOrder(supplier));
+    actions.appendChild(btnSend);
+    const btnPdf = document.createElement('button');
+    btnPdf.className = 'btn btn-secondary';
+    btnPdf.textContent = '\u2b07\ufe0f PDF';
+    btnPdf.addEventListener('click', () => downloadOrder(supplier));
+    actions.appendChild(btnPdf);
+    head.appendChild(info);
+    head.appendChild(actions);
+    wrap.appendChild(head);
+    for (const r of rows) {
+      const li = document.createElement('li');
+      li.className = 'mov-row';
+      const rinfo = document.createElement('div');
+      rinfo.className = 'mov-info';
+      const rtitle = document.createElement('div');
+      rtitle.className = 'pdf-name';
+      rtitle.textContent = (r.item.code ? r.item.code + ' \u2014 ' : '') + r.item.name;
+      const rmeta = document.createElement('div');
+      rmeta.className = 'pdf-meta';
+      rmeta.textContent = 'disponibili ' + fmtNum(r.available, 2) + ' \u00b7 scorta min ' + fmtNum(r.item.min, 2) + ' \u00b7 da ordinare ' + fmtNum(r.order, 2) + ' ' + (r.item.uom || 'pz');
+      rinfo.appendChild(rtitle);
+      rinfo.appendChild(rmeta);
+      li.appendChild(rinfo);
+      wrap.appendChild(li);
+    }
+  }
+}
+
+function orderGroup(supplier) {
+  return reorderList(magCache.items, magCache.moves, magCache.reservations, activeWarehouse())
+    .filter((r) => (r.item.supplier || 'Fornitore da definire') === supplier);
+}
+
+async function generateOrderPdf(supplier) {
+  await loadPdfLib();
+  const lib = window.PDFLib;
+  const rows = orderGroup(supplier);
+  if (!rows.length) throw new Error('Nessun articolo da ordinare per ' + supplier);
+  const s = magSettings();
+  const W = 595.28, H = 841.89, M = 48;
+  const doc = await lib.PDFDocument.create();
+  const font = await doc.embedFont(lib.StandardFonts.Helvetica);
+  const bold = await doc.embedFont(lib.StandardFonts.HelveticaBold);
+  const indigoDark = lib.rgb(0.192, 0.18, 0.506);
+  const gold = lib.rgb(0.831, 0.686, 0.216);
+  const dark = lib.rgb(0.12, 0.12, 0.2);
+  const grey = lib.rgb(0.35, 0.37, 0.45);
+  const page = doc.addPage([W, H]);
+  const line = (text, x, yy, size, f, color) => page.drawText(text, { x, y: yy, size, font: f, color });
+  page.drawRectangle({ x: 0, y: H - 130, width: W, height: 130, color: indigoDark });
+  page.drawRectangle({ x: 0, y: H - 134, width: W, height: 4, color: gold });
+  line('ORDINE DI ACQUISTO', M, H - 62, 20, bold, lib.rgb(1, 1, 1));
+  line('Riordino automatico sotto scorta minima', M, H - 84, 12, font, lib.rgb(0.85, 0.86, 0.97));
+  line(sanitizePdfText('Fornitore: ' + supplier), M, H - 112, 14, bold, lib.rgb(0.831, 0.757, 0.42));
+  const dateStr = new Date().toLocaleDateString('it-IT', { day: '2-digit', month: 'long', year: 'numeric' });
+  line(dateStr, W - M - font.widthOfTextAtSize(dateStr, 10), H - 112, 10, font, lib.rgb(0.7, 0.72, 0.85));
+  let y = H - 170;
+  line(sanitizePdfText('Mittente: ' + (s.company || '') + (s.piva ? ' \u00b7 P.IVA ' + s.piva : '')), M, y, 9.5, font, grey);
+  y -= 22;
+  const cols = [
+    { h: 'Articolo', w: 150 }, { h: 'Codice', w: 70 }, { h: 'Ubicazione', w: 80 }, { h: 'Disp.', w: 55 }, { h: 'Scorta min', w: 60 }, { h: 'Da ordinare', w: 75 }
+  ];
+  const sum = cols.reduce((acc, c) => acc + c.w, 0);
+  cols.forEach((c) => { c.w = c.w * (W - M * 2) / sum; });
+  const cell = (c, text, yy, f, color, alignRight) => {
+    const tw = f.widthOfTextAtSize(text, 7.5);
+    line(text, alignRight ? c.x + c.w - 5 - tw : c.x + 5, yy, 7.5, f, color);
+  };
+  page.drawRectangle({ x: M, y: y - 15, width: W - M * 2, height: 15, color: indigoDark });
+  let cx = M;
+  for (const c of cols) { c.x = cx; cell(c, c.h, y - 10, bold, lib.rgb(1, 1, 1), c.h !== 'Articolo'); cx += c.w; }
+  y -= 15;
+  rows.forEach((r, i) => {
+    if (i % 2 === 0) page.drawRectangle({ x: M, y: y - 13, width: W - M * 2, height: 13, color: lib.rgb(0.95, 0.95, 0.98) });
+    const vals = [sanitizePdfText(r.item.name || ''), sanitizePdfText(r.item.code || ''), sanitizePdfText(r.item.loc || ''), fmtNum(r.available, 2), fmtNum(r.item.min, 2), fmtNum(r.order, 2) + ' ' + (r.item.uom || '')];
+    cols.forEach((c, j) => cell(c, vals[j], y - 9, j === 0 ? bold : font, dark, j >= 3));
+    y -= 13;
+  });
+  y -= 20;
+  page.drawRectangle({ x: M, y: y - 46, width: W - M * 2, height: 50, color: lib.rgb(0.97, 0.95, 0.88), borderColor: gold, borderWidth: 0.8 });
+  line('Nota di metodo', M + 10, y - 8, 9, bold, lib.rgb(0.6, 0.47, 0.09));
+  const disclaimer = wrapPdfText('Quantità da ordinare = (scorta minima × 2) − disponibilità (giacenza − riservato), minimo la scorta minima. Elaborato automaticamente dall\u2019app sul magazzino attivo (' + activeWarehouse() + ').', font, 8, W - M * 2 - 20);
+  let dy = y - 22;
+  for (const ln of disclaimer) { line(ln, M + 10, dy, 8, font, lib.rgb(0.35, 0.32, 0.2)); dy -= 11; }
+  const bytes = await doc.save();
+  const hash = await sha256Hex(bytes);
+  const name = 'Ordine-' + supplier.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 40) + '-' + new Date().toISOString().slice(0, 10) + '.pdf';
+  return { name, bytes, hash, rows, body: 'Ordine di acquisto automatico: ' + rows.length + ' articoli sotto scorta minima (disponibilità = giacenza − riservato). Dettaglio nel PDF allegato.' };
+}
+
+async function sendOrder(supplier) {
+  const st = $('mag-status-reorder');
+  const rows = orderGroup(supplier);
+  const to = rows.map((r) => r.item.supplierEmail).filter(Boolean)[0] || '';
+  if (!to) { status(st, 'Email del fornitore non impostata: valorizza \u201cfornitore\u201d e \u201cemail fornitore\u201d nell\u2019anagrafica articolo.', 'err'); return; }
+  if (!apiBase()) { status(st, 'Nessun server di invio configurato (vedi Impostazioni).', 'err'); return; }
+  showLoader('Genero l\u2019ordine di acquisto\u2026');
+  try {
+    const rep = await generateOrderPdf(supplier);
+    let ots = null;
+    if (state.settings.otsEnabled !== false) {
+      setLoaderText('Certificazione su blockchain (OpenTimestamps)\u2026');
+      ots = await otsStamp(rep.hash);
+    }
+    const runId = await archiveAdd({
+      project: 'Magazzino Ordini ' + (magSettings().company || ''),
+      date: new Date().toISOString(),
+      files: [{ name: rep.name, bytes: rep.bytes, ots: ots || null }],
+      sent: false
+    });
+    const attachments = [{ filename: rep.name, content: bytesToB64(rep.bytes) }];
+    if (ots) attachments.push({ filename: rep.name + '.ots', content: bytesToB64(ots) });
+    const payload = { to, subject: 'Ordine di acquisto — ' + (magSettings().company || ''), body: rep.body, attachments };
+    setLoaderText('Invio ordine a ' + to + '\u2026');
+    let r = await sendOnce(payload);
+    if (!r.ok && (r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504)) {
+      const woken = await wakeServer();
+      if (woken) r = await sendOnce(payload);
+    }
+    hideLoader();
+    if (r.ok) {
+      await archivePut({ id: runId, project: 'Magazzino Ordini ' + (magSettings().company || ''), date: new Date().toISOString(), files: [{ name: rep.name, bytes: rep.bytes }], sent: true });
+      status(st, '\u2705 Ordine inviato a ' + to + ' (' + rep.rows.length + ' articoli) e salvato nell\u2019archivio.', 'ok');
+      renderArchive();
+    } else {
+      throw new Error(r.data.error || (r.status ? 'Errore del server (' + r.status + ')' : 'Server non raggiungibile'));
+    }
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+async function downloadOrder(supplier) {
+  const st = $('mag-status-reorder');
+  showLoader('Genero l\u2019ordine di acquisto\u2026');
+  try {
+    const rep = await generateOrderPdf(supplier);
+    hideLoader();
+    const url = URL.createObjectURL(new Blob([rep.bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = rep.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    status(st, '\u2705 PDF ordine pronto: ' + rep.name, 'ok');
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+export { MAG_KEY, activeWarehouse, addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, assignBarcode, createDdt, ddtTotal, deleteMagDdt, deleteMagItem, deleteMagMove, downloadDdt, downloadOrder, ean13CheckDigit, formatDdtNumber, fulfillReservation, genEan13, generateDdtPdf, generateLabelsPdf, generateOrderPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, magSettings, magWarehouses, reorderList, registerInvoiceLines, releaseReservation, renderMagAttachPreview, renderMagazzino, renderMagDdtRows, renderMagMovType, renderReorder, reservedQty, sendDdt, sendOrder, setMagWarehouse, stockQty, stockStatus };

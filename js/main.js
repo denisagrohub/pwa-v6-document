@@ -6,7 +6,7 @@ import { bpBack, downloadBpReport, sendBp, startBp } from './bp.js';
 import { confirmSignature, downloadPdfs, nextQuestion, prevQuestion, sendEmail, sharePdfs, signPad, skipQuestion, skipSignature, startQuiz, updateFallback } from './compilatore.js';
 import { addContabEvent, contabRegisterImportRows, downloadContabIcs, downloadExpenseReport, exportAccountantZip, handleContabImport } from './contab-extra.js';
 import { addContabMovement, contabDownloadSeries, contabRequestForecast, contabSaveSettings, contabSeries, contabSettings, downloadContabReport, fillContabCats, handleContabFile, handleContabPhoto, renderContabForecast, sendContab } from './contab.js';
-import { addMagDdtRow, addMagItem, addMagMovement, addMagWarehouse, createDdt, downloadDdt, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, registerInvoiceLines, renderMagMovType, renderMagazzino, sendDdt, setMagWarehouse } from './magazzino.js';
+import { addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, createDdt, downloadDdt, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, registerInvoiceLines, renderMagMovType, renderMagazzino, sendDdt, setMagWarehouse } from './magazzino.js';
 import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
@@ -112,6 +112,7 @@ function bind() {
   });
   $('btn-mag-import-register').addEventListener('click', registerInvoiceLines);
   $('btn-mag-labels').addEventListener('click', generateLabelsPdf);
+  $('btn-mag-res-add').addEventListener('click', addMagReservation);
   $('btn-backup-export').addEventListener('click', exportBackup);
   $('btn-backup-import').addEventListener('click', () => $('backup-input').click());
   $('backup-input').addEventListener('change', (e) => {

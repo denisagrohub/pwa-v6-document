@@ -49,6 +49,7 @@ const SERVICES = [
     available: true,
     hint: 'Articoli, giacenze, movimenti e DDT in PDF'
   },
+    { id: 'telefonia', name: 'Telefonia IP', glyph: '\ud83d\udcde', gradient: 'svc-indigo', available: true, hint: 'Chiamate VoIP con Linphone (app open source)' },
   {
     id: 'cassetto-fiscale',
     name: 'Valutazione Cassetto Fiscale',
@@ -110,6 +111,16 @@ function openService(s) {
   if (s.id === 'magazzino') {
     show('magazzino');
     renderMagazzino();
+    return;
+  }
+  if (s.id === 'telefonia') {
+    const before = Date.now();
+    window.location.href = 'linphone://';
+    setTimeout(() => {
+      if (!document.hidden && Date.now() - before < 3000) {
+        status($('home-status'), '\ud83d\udcde Linphone non risulta installato: installalo gratuitamente dal Play Store / App Store (client SIP open source) e riprova.', 'err');
+      }
+    }, 1500);
     return;
   }
   if (s.id === 'pdf') {

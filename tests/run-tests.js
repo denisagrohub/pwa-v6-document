@@ -97,6 +97,8 @@ const defs = [
   extractFunction('stockStatus'),
   extractFunction('ean13CheckDigit'),
   extractFunction('genEan13'),
+  extractFunction('reservedQty'),
+  extractFunction('reorderList'),
   extractConst('CONTAB_CATEGORIES'),
   extractConst('CONTAB_MONTHS'),
   extractConst('CONTAB_FISCAL'),
@@ -140,7 +142,7 @@ const exportsTail = `
   bpNum, fmtEur, fmtNum, parseReceipt, contabCompute, contabFiscalClass,
   parseFatturaPA, parseBankCsv, contabDeadlines, contabGcalUrl, buildIcs,
   bytesToB64, b64ToBytes, backupEncode, backupDecode, annuityPayment,
-  irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus, ean13CheckDigit, genEan13,
+  irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus, ean13CheckDigit, genEan13, reservedQty, reorderList,
   CONTAB_CATEGORIES, CONTAB_FISCAL, state
 });
 `;
@@ -359,6 +361,34 @@ ok(fatt.lines.length === 2, 'righe fattura estratte \u2192 ' + fatt.lines.length
 ok(fatt.lines[0].desc === 'Lamiera zincata 2 mm' && fatt.lines[0].qty === 25 && fatt.lines[0].unitPrice === 10, 'riga 1: desc/qty/prezzo \u2192 ' + JSON.stringify(fatt.lines[0]));
 ok(fatt.lines[1].unitPrice === 0.5 && fatt.lines[1].vat === 22, 'riga 2: prezzo decimale e IVA \u2192 ' + fatt.lines[1].unitPrice + '/' + fatt.lines[1].vat);
 ok(fatt.supplier === 'Fornitore Verde SRL' && fatt.total === 1220, 'dati fattura invariati con righe');
+
+/* ---------- 12. riserve e riordino automatico ---------- */
+
+console.log('\n[12] Riserve e riordino');
+const rsv = [
+  { itemId: 1, qty: 7, state: 'attiva' },
+  { itemId: 1, qty: 3, state: 'evasa' },
+  { itemId: 2, qty: 20, state: 'attiva' }
+];
+ok(reservedQty(rsv, 1) === 7, 'riservato (solo attive) \u2192 ' + reservedQty(rsv, 1));
+ok(reservedQty([], 1) === 0, 'nessuna riserva \u2192 0');
+const its2 = [
+  { id: 1, name: 'Lamiera', min: 10, uom: 'pz', supplier: 'Fornitore A', supplierEmail: 'a@f.it' },
+  { id: 2, name: 'Viti', min: 5, uom: 'pz', supplier: 'Fornitore B' },
+  { id: 3, name: 'Chiodi', min: 0, uom: 'pz' }
+];
+const mvs2 = [
+  { itemId: 1, type: 'carico', qty: 15, warehouse: 'Centrale' },
+  { itemId: 2, type: 'carico', qty: 30, warehouse: 'Centrale' },
+  { itemId: 3, type: 'carico', qty: 4, warehouse: 'Centrale' }
+];
+const rl = reorderList(its2, mvs2, rsv, 'Centrale');
+ok(rl.length === 1, 'articoli sotto scorta (disponibile < min) \u2192 ' + rl.length);
+const lam = rl.find((r) => r.item.id === 1);
+ok(lam && lam.qty === 15 && lam.reserved === 7 && lam.available === 8, 'lamiera: 15 \u2212 7 riservati \u2192 disponibili 8');
+ok(lam && lam.order === 12, 'da ordinare (min\u00d72 \u2212 disponibile) \u2192 ' + (lam && lam.order));
+ok(!rl.find((r) => r.item.id === 2), 'viti: 30 disponibili sopra min 5 \u2192 escluso');
+ok(!rl.find((r) => r.item.id === 3), 'senza scorta minima \u2192 escluso');
 
 /* ---------- esito ---------- */
 

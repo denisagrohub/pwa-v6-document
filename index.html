@@ -468,6 +468,14 @@
           </label>
         </div>
         <div class="row">
+          <label>Fornitore
+            <input id="mag-item-supplier" type="text" placeholder="Es. Fornitore Verde SRL">
+          </label>
+          <label>Email fornitore
+            <input id="mag-item-supemail" type="email" inputmode="email" placeholder="ordini@fornitore.it">
+          </label>
+        </div>
+        <div class="row">
           <label>Costo unitario €
             <input id="mag-item-cost" type="text" inputmode="decimal" placeholder="Es. 12,50">
           </label>
@@ -553,8 +561,17 @@
       </div>
       <div class="card">
         <h2>📥 Carico automatico da fattura fornitore</h2>
-        <p class="hint">Importa una <strong>FatturaPA XML</strong>: le righe di dettaglio diventano articoli (se non esistono) con costo, IVA e codice a barre automatici, e vengono caricate a magazzino con le quantità della fattura. Opzionale: registrazione in prima nota del totale.</p>
-        <button id="btn-mag-import-inv" class="btn btn-secondary btn-wide">📄 Importa fattura fornitore (XML)</button>
+        <p class="hint">Importa un <strong>XML FatturaPA</strong> e le righe di dettaglio diventano movimenti di magazzino: <strong>Carico</strong> (fattura fornitore: articoli creati con costo, IVA e barcode se nuovi), <strong>Scarico</strong> (fattura in uscita: scarica le quantità dagli articoli corrispondenti) o <strong>Riserva</strong> (preventivo: il materiale viene riservato per il cliente, senza scarico). Registrazione in prima nota opzionale per carico e scarico.</p>
+        <div class="row">
+          <label>Tipo di documento
+            <select id="mag-import-mode">
+              <option value="carico">Carico — fattura fornitore</option>
+              <option value="scarico">Scarico — fattura in uscita</option>
+              <option value="riserva">Riserva — preventivo</option>
+            </select>
+          </label>
+        </div>
+        <button id="btn-mag-import-inv" class="btn btn-secondary btn-wide">📄 Importa fattura / preventivo (XML)</button>
         <input id="mag-import-inv-input" type="file" accept=".xml,application/xml,text/xml" class="hidden">
         <div id="mag-status-import" class="status hidden"></div>
         <ul id="mag-import-list" class="pdf-list"></ul>
@@ -562,7 +579,36 @@
           <input id="mag-import-contab" type="checkbox" checked>
           <span>💰 Registra il totale in prima nota (uscita, materia prima)</span>
         </label>
-        <button id="btn-mag-import-register" class="btn btn-primary btn-wide hidden">＋ Registra il carico a magazzino</button>
+        <button id="btn-mag-import-register" class="btn btn-primary btn-wide hidden">＋ Registra le righe selezionate</button>
+      </div>
+      <div class="card">
+        <h2>🔐 Riserve materiale (preventivi)</h2>
+        <p class="hint">Riserva materiale per un preventivo o un ordine cliente: la **disponibilità** in giacenza diventa giacenza − riservato, così il riordino automatico ne tiene conto. Quando confermi, “Evadi” scarica da magazzino; “Rilascia” annulla la riserva.</p>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-res-item"></select>
+          </label>
+          <label>Quantità
+            <input id="mag-res-qty" type="text" inputmode="decimal" placeholder="Es. 10">
+          </label>
+        </div>
+        <div class="row">
+          <label>Cliente
+            <input id="mag-res-customer" type="text" placeholder="Es. Cliente Bianchi Srl">
+          </label>
+          <label>Riferimento
+            <input id="mag-res-ref" type="text" placeholder="Es. preventivo PR-2026-014">
+          </label>
+        </div>
+        <button id="btn-mag-res-add" class="btn btn-primary">🔒 Riserva il materiale</button>
+        <div id="mag-status-res" class="status hidden"></div>
+        <ul id="mag-res-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>📉 Riordino automatico</h2>
+        <p class="hint">Articoli con <strong>disponibilità sotto scorta minima</strong> nel magazzino attivo, raggruppati per fornitore. Quantità da ordinare = (scorta minima × 2) − disponibile. L’ordine di acquisto parte via email al fornitore (PDF enterprise, OpenTimestamps, archivio).</p>
+        <ul id="mag-reorder-list" class="pdf-list"></ul>
+        <div id="mag-status-reorder" class="status hidden"></div>
       </div>
       <div class="card">
         <h2>🚚 Nuovo DDT</h2>
