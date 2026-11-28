@@ -1,7 +1,9 @@
-const CACHE = 'pdf-compilatore-v17';
+const CACHE = 'pdf-compilatore-v18';
 const PDFLIB_URL = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const SIGNPAD_URL = 'https://unpkg.com/signature_pad@5/dist/signature_pad.umd.min.js';
 const JSBARCODE_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.ean-upc.min.js';
+const JSBARCODE_ALL_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.all.min.js';
+const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
 const ASSETS = [
   './',
@@ -24,7 +26,9 @@ const ASSETS = [
   './icons/icon-maskable-512.png',
   PDFLIB_URL,
   SIGNPAD_URL,
-  JSBARCODE_URL
+  JSBARCODE_URL,
+  JSBARCODE_ALL_URL,
+  ZXING_URL
 ];
 
 self.addEventListener('install', (event) => {

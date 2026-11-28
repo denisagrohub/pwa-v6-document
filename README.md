@@ -105,6 +105,10 @@ Quinto servizio attivo nell'hub, autonomo e allineato ai concetti di `stock.quan
 12. **📩 Riserva materiale da preventivo**: le righe di un preventivo/acquisizione riservano la quantità necessaria per un cliente (con riferimento e data); le giacenze mostrano *riservati → disponibili* e il badge di stato tiene conto della disponibilità reale (giacenza − riservato). Ogni riserva si evada con un tocco (scarico automatico) o si rilascia.
 13. **📤 Scarico automatico da fattura in uscita**: importando una FatturaPA di vendita, le righe registrano i movimenti di scarico degli articoli già presenti (quelli inesistenti vengono segnalati) e il totale può registrarsi in prima nota (entrata, vendite).
 14. **📉 Riordino automatico**: gli articoli sotto scorta *disponibile* (giacenza − riservato) vengono raggruppati per fornitore; per ogni fornitore il sistema genera un ordine in PDF enterprise (con formula di calcolo esplicita `min×2 − disponibile`, minimo `min`) e lo invia via email all'indirizzo del fornitore, con OpenTimestamps e archivio in `Magazzino Ordini {Azienda}`.
+15. **📷 Scan da fotocamera**: movimentazione rapida inquadrando il codice a barre — scarico con evasione automatica della riserva attiva e **posizionamento** inquadra l'articolo poi l'etichetta dello scaffale (`LOC:` Code 128, etichette generabili dal selettore tipo). Motore: `BarcodeDetector` nativa (Chrome/Android) con fallback open source [@zxing/library](https://github.com/zxing-js/library) (Apache-2.0) su iOS/Safari. Funziona offline.
+16. **💹 Analisi prezzi & fornitori**: dallo storico dei carichi — costo ultimo/medio, min–max, trend; confronto tra fornitori con il migliore evidenziato e delta %; prezzo di mercato di riferimento per articolo con badge "sopra/in linea/sotto mercato". Il fornitore viene registrato su ogni carico (anagrafica o fattura FatturaPA).
+17. **📊 Analisi margini**: margine € e % per articolo e per categoria, badge 🔴 in perdita / 🟡 margine sottile (< 10%) / 🟢 sano; report PDF enterprise con "Nota di metodo", OpenTimestamps, invio email e archivio `Magazzino Analisi {Azienda}`.
+18. **🔮 Previsionale fabbisogno & costi**: consumo medio mensile dagli scarichi degli ultimi 6 mesi, fabbisogno e budget acquisti a 3/6/12 mesi al costo più recente, totale complessivo; export serie mensile **Timestral-ready** (CSV `mese;budget` e JSON `frequency/series/detail`) nello stesso formato del previsionale contabile.
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi** (magazzino).
 
@@ -134,7 +138,7 @@ Il service worker precarica tutti i moduli, così l'app resta completamente offl
 
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 100 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13, righe fattura, riserve e riordino). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 127 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13, righe fattura, riserve e riordino, prezzi/fornitori, margini, previsionale fabbisogno e serie Timestral). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
 - **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili, articoli e movimenti di magazzino, DDT — con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 

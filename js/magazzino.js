@@ -5,8 +5,8 @@ import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
 import { parseFatturaPA } from './contab-extra.js';
 import { contabDownscaleImage, contabSettings, movAdd } from './contab.js';
-import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, resAdd, resAll, resDelete, smAdd, smAll, smDelete } from './db.js';
-import { $, JSBARCODE_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
+import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, itemPut, resAdd, resAll, resDelete, smAdd, smAll, smDelete } from './db.js';
+import { $, JSBARCODE_ALL_URL, JSBARCODE_URL, ZXING_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 
 /* ---------- impostazioni ---------- */
 
@@ -130,6 +130,153 @@ function reorderList(items, moves, reservations, warehouse) {
       return { item: it, qty, reserved, available, order: Math.max(min * 2 - available, min) };
     })
     .filter(Boolean);
+}
+
+/* ---------- helper prezzi, margini e previsionale ---------- */
+
+function shelfBarcode(loc) {
+  return 'LOC:' + String(loc || '').trim();
+}
+
+function parseScannedCode(text, items) {
+  const v = String(text || '').trim();
+  if (!v) return { kind: 'empty' };
+  if (/^loc:/i.test(v)) return { kind: 'shelf', loc: v.slice(4).trim() };
+  const item = items.find((i) => i.barcode && i.barcode === v);
+  if (item) return { kind: 'item', item };
+  return { kind: 'unknown', value: v };
+}
+
+function priceHistory(moves, itemId) {
+  return moves
+    .filter((m) => m.itemId === itemId && m.type === 'carico' && m.unitCost > 0)
+    .map((m) => ({ date: m.date, unitCost: m.unitCost, supplier: m.supplier || '', ref: m.ref || '' }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+function priceStats(moves, itemId) {
+  const h = priceHistory(moves, itemId);
+  if (!h.length) return null;
+  const costs = h.map((p) => p.unitCost);
+  return {
+    history: h,
+    first: h[0].unitCost,
+    last: costs[costs.length - 1],
+    avg: costs.reduce((a, c) => a + c, 0) / costs.length,
+    min: Math.min.apply(null, costs),
+    max: Math.max.apply(null, costs),
+    count: h.length
+  };
+}
+
+function supplierPrices(moves, itemId) {
+  const bySup = {};
+  for (const p of priceHistory(moves, itemId)) {
+    const key = p.supplier || 'Fornitore non registrato';
+    (bySup[key] = bySup[key] || []).push(p.unitCost);
+  }
+  return Object.keys(bySup)
+    .map((supplier) => {
+      const costs = bySup[supplier];
+      return { supplier, avg: costs.reduce((a, c) => a + c, 0) / costs.length, last: costs[costs.length - 1], count: costs.length };
+    })
+    .sort((a, b) => a.avg - b.avg);
+}
+
+function marketGap(stats, marketPrice) {
+  if (!stats || !marketPrice || marketPrice <= 0) return null;
+  return (stats.avg - marketPrice) / marketPrice;
+}
+
+function marginStats(items) {
+  return items
+    .filter((i) => i.price > 0)
+    .map((i) => {
+      const cost = i.cost || 0;
+      const margin = i.price - cost;
+      const marginPct = i.price > 0 ? (margin / i.price) * 100 : 0;
+      const hint = margin < 0 ? 'loss' : marginPct < 10 ? 'thin' : 'ok';
+      return { item: i, cost, margin, marginPct, hint };
+    })
+    .sort((a, b) => a.marginPct - b.marginPct);
+}
+
+function categoryMargins(items) {
+  const cats = {};
+  for (const i of items) {
+    if (!(i.price > 0)) continue;
+    const key = i.cat || 'Senza categoria';
+    (cats[key] = cats[key] || { revenue: 0, cost: 0 });
+    cats[key].revenue += i.price;
+    cats[key].cost += i.cost || 0;
+  }
+  return Object.keys(cats)
+    .map((cat) => {
+      const revenue = cats[cat].revenue;
+      const cost = cats[cat].cost;
+      const margin = revenue - cost;
+      return { cat, revenue, cost, margin, marginPct: revenue ? (margin / revenue) * 100 : 0 };
+    })
+    .sort((a, b) => a.marginPct - b.marginPct);
+}
+
+function forecastNeeds(moves, items, months, reservations) {
+  const m = Math.max(1, Math.min(24, Math.floor(months) || 12));
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth() - 5, 1).toISOString().slice(0, 10);
+  const end = today.toISOString().slice(0, 10);
+  return items
+    .map((it) => {
+      const out = moves.filter((mv) => mv.itemId === it.id && mv.type === 'scarico' && mv.date >= start && mv.date <= end);
+      const consumed = out.reduce((a, mv) => a + (mv.qty || 0), 0);
+      const monthly = consumed / 6;
+      const stats = priceStats(moves, it.id);
+      const unitCost = stats ? stats.last : it.cost || 0;
+      const available = stockQty(moves, it.id) - reservedQty(reservations || [], it.id);
+      const projected = monthly * m;
+      const need = Math.max(0, projected - available);
+      return { item: it, monthly, projected, available, need, unitCost, budget: need * unitCost };
+    })
+    .filter((f) => f.projected > 0 || f.need > 0)
+    .sort((a, b) => b.budget - a.budget);
+}
+
+function forecastBudget(list) {
+  return list.reduce((a, f) => a + f.budget, 0);
+}
+
+function forecastMonthlySeries(list, months) {
+  const m = Math.max(1, Math.min(24, Math.floor(months) || 12));
+  const today = new Date();
+  const series = [];
+  for (let k = 1; k <= m; k++) {
+    const d = new Date(today.getFullYear(), today.getMonth() + k, 1);
+    series.push({ ds: d.toISOString().slice(0, 7), y: 0 });
+  }
+  const perMonth = {};
+  for (const f of list) {
+    const spread = f.projected > 0 ? f.budget / m : 0;
+    for (let k = 1; k <= m; k++) {
+      const d = new Date(today.getFullYear(), today.getMonth() + k, 1);
+      const key = d.toISOString().slice(0, 7);
+      perMonth[key] = (perMonth[key] || 0) + spread;
+    }
+  }
+  for (const s of series) s.y = Math.round((perMonth[s.ds] || 0) * 100) / 100;
+  return series;
+}
+
+function forecastCsv(list, months) {
+  const series = forecastMonthlySeries(list, months);
+  let csv = 'mese;budget_acquisti\n';
+  for (const s of series) csv += s.ds + ';' + s.y.toFixed(2) + '\n';
+  return csv;
+}
+
+function forecastTimestralJson(list, months, company) {
+  const series = forecastMonthlySeries(list, months);
+  const detail = list.map((f) => ({ item: f.item.name, code: f.item.code || '', uom: f.item.uom || 'pz', monthly: Math.round(f.monthly * 100) / 100, projected: Math.round(f.projected * 100) / 100, available: Math.round(f.available * 100) / 100, need: Math.round(f.need * 100) / 100, unitCost: Math.round(f.unitCost * 100) / 100, budget: Math.round(f.budget * 100) / 100 }));
+  return { name: (company || 'magazzino') + ' - budget acquisti', frequency: 'M', series, detail, horizon: series.length, quantiles: [0.2, 0.5, 0.8] };
 }
 
 /* ---------- stato locale ---------- */
@@ -260,6 +407,7 @@ async function addMagMovement() {
   if (type === 'carico') {
     const unitCost = bpNum($('mag-mov-unitcost').value);
     if (unitCost) rec.unitCost = unitCost;
+    if (item.supplier) rec.supplier = item.supplier;
   }
   if (magAttach) rec.attach = magAttach;
   await smAdd(rec);
@@ -310,6 +458,9 @@ async function renderMagazzino() {
   renderMagImportPreview();
   renderMagReservations();
   renderReorder();
+  renderMagPrices();
+  renderMagMargins();
+  renderMagForecast();
 }
 
 function fillItemSelects(items) {
@@ -854,15 +1005,167 @@ function renderMagMovType() {
 
 async function loadBarcode() {
   if (window.JsBarcode) return window.JsBarcode;
-  await loadScript(JSBARCODE_URL);
+  await loadScript(JSBARCODE_ALL_URL);
   return window.JsBarcode;
 }
 
-async function barcodePng(code) {
+async function barcodePng(code, format) {
   const JsBarcode = await loadBarcode();
   const canvas = document.createElement('canvas');
-  JsBarcode(canvas, code, { format: 'EAN13', width: 2, height: 50, displayValue: true, fontSize: 14, margin: 4 });
+  JsBarcode(canvas, code, { format: format || 'EAN13', width: 2, height: 50, displayValue: true, fontSize: 14, margin: 4 });
   return canvas.toDataURL('image/png');
+}
+
+/* ---------- scanner da fotocamera ---------- */
+
+let scanStream = null;
+let scanTimer = null;
+let scanReader = null;
+let scanBusy = false;
+let scanPending = null;
+
+async function startMagScan() {
+  const st = $('mag-status-scan');
+  const video = $('mag-scan-video');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status(st, '\u274c Fotocamera non disponibile su questo browser/dispositivo.', 'err'); return; }
+  if (scanStream) return;
+  try {
+    showLoader('Attivo la fotocamera\u2026');
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    video.srcObject = scanStream;
+    await video.play();
+    video.classList.remove('hidden');
+    $('btn-mag-scan-stop').classList.remove('hidden');
+    $('btn-mag-scan-start').classList.add('hidden');
+    hideLoader();
+    status(st, '\ud83d\udcf7 Fotocamera attiva: inquadra il codice a barre (EAN-13 articolo o LOC: scaffale).', 'ok');
+    if ('BarcodeDetector' in window) {
+      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'qr_code'] });
+      scanTimer = setInterval(async () => {
+        if (scanBusy) return;
+        try {
+          const codes = await det.detect(video);
+          if (codes.length) { scanBusy = true; await handleScannedValue(codes[0].rawValue); scanBusy = false; }
+        } catch (_) { scanBusy = false; }
+      }, 400);
+    } else {
+      await loadScript(ZXING_URL);
+      const ZX = window.ZXing;
+      scanReader = new ZX.BrowserMultiFormatReader();
+      scanReader.decodeFromVideoElement(video, (result) => {
+        if (result && !scanBusy) { scanBusy = true; handleScannedValue(result.getText()).then(() => { scanBusy = false; }).catch(() => { scanBusy = false; }); }
+      });
+    }
+  } catch (err) {
+    hideLoader();
+    stopMagScan();
+    status(st, '\u274c Impossibile accedere alla fotocamera: ' + err.message, 'err');
+  }
+}
+
+function stopMagScan() {
+  if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+  if (scanReader) { try { scanReader.reset(); } catch (_) {} scanReader = null; }
+  if (scanStream) { for (const t of scanStream.getTracks()) t.stop(); scanStream = null; }
+  const video = $('mag-scan-video');
+  if (video) { video.srcObject = null; video.classList.add('hidden'); }
+  const stop = $('btn-mag-scan-stop');
+  const start = $('btn-mag-scan-start');
+  if (stop) stop.classList.add('hidden');
+  if (start) start.classList.remove('hidden');
+}
+
+function showScanPending(text, meta) {
+  const wrap = $('mag-scan-result');
+  wrap.innerHTML = '';
+  const li = document.createElement('li');
+  li.className = 'mov-row';
+  const info = document.createElement('div');
+  info.className = 'mov-info';
+  const title = document.createElement('div');
+  title.className = 'pdf-name';
+  title.textContent = text;
+  const m = document.createElement('div');
+  m.className = 'pdf-meta';
+  m.textContent = meta;
+  info.appendChild(title);
+  info.appendChild(m);
+  li.appendChild(info);
+  wrap.appendChild(li);
+}
+
+async function handleScannedValue(value) {
+  const st = $('mag-status-scan');
+  const mode = $('mag-scan-mode').value;
+  const parsed = parseScannedCode(value, magCache.items);
+  if (parsed.kind === 'empty') return;
+  if (parsed.kind === 'unknown') {
+    showScanPending('Codice non riconosciuto: ' + parsed.value, 'Nessun articolo con questo codice a barre e non \u00e8 un\u2019etichetta scaffale (LOC:...).');
+    return;
+  }
+  if (mode === 'posiziona') {
+    if (!scanPending) {
+      if (parsed.kind === 'shelf') { status(st, 'Inquadra prima l\u2019etichetta dell\u2019articolo, poi quella dello scaffale.', 'err'); return; }
+      scanPending = { item: parsed.item };
+      showScanPending((parsed.item.code ? parsed.item.code + ' \u2014 ' : '') + parsed.item.name, 'Articolo riconosciuto \u00b7 ubicazione attuale: ' + (parsed.item.loc || 'non impostata') + ' \u00b7 ora inquadra l\u2019etichetta dello scaffale (LOC:...)');
+      status(st, '', 'ok');
+      return;
+    }
+    if (parsed.kind === 'item') {
+      scanPending = { item: parsed.item };
+      showScanPending((parsed.item.code ? parsed.item.code + ' \u2014 ' : '') + parsed.item.name, 'Articolo riconosciuto \u00b7 ubicazione attuale: ' + (parsed.item.loc || 'non impostata') + ' \u00b7 ora inquadra l\u2019etichetta dello scaffale (LOC:...)');
+      return;
+    }
+    const it = scanPending.item;
+    it.loc = parsed.loc;
+    await itemPut(it);
+    scanPending = null;
+    showScanPending('\ud83d\udccd ' + it.name + ' \u2192 ' + parsed.loc, 'Posizionamento aggiornato in magazzino ' + (it.warehouse || activeWarehouse()) + '.');
+    status(st, '\u2705 Ubicazione di ' + it.name + ' aggiornata a ' + parsed.loc + '.', 'ok');
+    await renderMagazzino();
+    return;
+  }
+  if (parsed.kind === 'shelf') { status(st, 'In modalit\u00e0 scarico serve il codice a barre dell\u2019articolo (la foto \u00e8 un\u2019etichetta scaffale).', 'err'); return; }
+  scanPending = { item: parsed.item };
+  const qty = stockQty(magCache.moves, parsed.item.id, activeWarehouse());
+  const avail = qty - reservedQty(magCache.reservations, parsed.item.id);
+  showScanPending((parsed.item.code ? parsed.item.code + ' \u2014 ' : '') + parsed.item.name, 'Articolo riconosciuto \u00b7 disponibili ' + fmtNum(Math.max(0, avail), 2) + ' ' + (parsed.item.uom || 'pz') + ' \u00b7 indica la quantit\u00e0 e registra lo scarico.');
+  const apply = $('btn-mag-scan-apply');
+  apply.classList.remove('hidden');
+  status(st, '', 'ok');
+}
+
+async function applyMagScan() {
+  const st = $('mag-status-scan');
+  if (!scanPending || !scanPending.item) { status(st, 'Inquadra prima il codice a barre di un articolo.', 'err'); return; }
+  const item = scanPending.item;
+  const qty = bpNum($('mag-scan-qty').value);
+  if (!qty || qty < 0) { status(st, 'Indica una quantit\u00e0 valida.', 'err'); return; }
+  const wh = activeWarehouse();
+  const date = new Date().toISOString().slice(0, 10);
+  const avail = stockQty(magCache.moves, item.id, wh) - reservedQty(magCache.reservations, item.id);
+  if (qty > avail && !confirm('La quantit\u00e0 supera la disponibilit\u00e0 (' + fmtNum(avail, 2) + ' ' + (item.uom || 'pz') + '). Registrare comunque lo scarico?')) return;
+  showLoader('Registro lo scarico da scan\u2026');
+  try {
+    const res = (magCache.reservations || []).filter((r) => r.itemId === item.id && r.state !== 'evasa').sort((a, b) => (a.date < b.date ? -1 : 1))[0];
+    if (res && res.qty <= qty) {
+      await smAdd({ date, itemId: item.id, type: 'scarico', warehouse: wh, qty: res.qty, reason: 'Scan fotocamera \u2014 evasione riserva' + (res.customer ? ' ' + res.customer : ''), ref: res.ref || '' });
+      await resDelete(res.id);
+      if (qty > res.qty) await smAdd({ date, itemId: item.id, type: 'scarico', warehouse: wh, qty: qty - res.qty, reason: 'Scan fotocamera', ref: '' });
+    } else {
+      await smAdd({ date, itemId: item.id, type: 'scarico', warehouse: wh, qty, reason: 'Scan fotocamera', ref: '' });
+    }
+    scanPending = null;
+    $('mag-scan-qty').value = '';
+    $('btn-mag-scan-apply').classList.add('hidden');
+    $('mag-scan-result').innerHTML = '';
+    hideLoader();
+    status(st, '\u2705 Scarico registrato: ' + fmtNum(qty, 2) + ' ' + (item.uom || 'pz') + ' di ' + item.name + ' da ' + wh + '.', 'ok');
+    await renderMagazzino();
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
 }
 
 /* ---------- import fattura fornitore ---------- */
@@ -952,7 +1255,7 @@ async function registerInvoiceLines() {
       } else {
         const { it, created } = await findOrCreateInvoiceItem(ln, wh);
         if (created) nNew++;
-        await smAdd({ date, itemId: it.id, type: 'carico', warehouse: wh, qty: ln.qty || 1, unitCost: ln.unitPrice || it.cost || 0, reason: 'Fattura n. ' + magInvoice.number, ref: magInvoice.supplier });
+        await smAdd({ date, itemId: it.id, type: 'carico', warehouse: wh, qty: ln.qty || 1, unitCost: ln.unitPrice || it.cost || 0, reason: 'Fattura n. ' + magInvoice.number, ref: magInvoice.supplier, supplier: magInvoice.supplier });
         nDone++;
       }
     }
@@ -1049,10 +1352,27 @@ function renderMagReservations() {
 
 async function generateLabelsPdf() {
   const st = $('mag-status-labels');
+  const kind = $('mag-label-kind').value;
   const sel = $('mag-label-item').value;
   const copies = Math.max(1, Math.min(200, bpNum($('mag-label-copies').value) || 1));
-  const targets = sel ? magCache.items.filter((i) => i.id === Number(sel) && i.barcode) : magCache.items.filter((i) => i.barcode);
-  if (!targets.length) { status(st, 'Nessun articolo con codice a barre.', 'err'); return; }
+  const labels = [];
+  if (kind === 'shelves') {
+    const seen = {};
+    for (const it of magCache.items) {
+      const loc = (it.loc || '').trim();
+      if (loc && !seen[loc]) {
+        seen[loc] = true;
+        labels.push({ title: loc, meta: 'Scaffale \u00b7 ' + (it.warehouse || activeWarehouse()), barcode: shelfBarcode(loc), format: 'CODE128', price: 0 });
+      }
+    }
+  } else {
+    const targets = sel ? magCache.items.filter((i) => i.id === Number(sel) && i.barcode) : magCache.items.filter((i) => i.barcode);
+    for (const it of targets) labels.push({ title: it.name || it.code, meta: [it.code || '', it.loc || ''].filter(Boolean).join(' \u00b7 '), barcode: it.barcode, format: 'EAN13', price: it.price || 0 });
+  }
+  if (!labels.length) {
+    status(st, kind === 'shelves' ? 'Nessuna ubicazione: imposta la posizione negli articoli.' : 'Nessun articolo con codice a barre.', 'err');
+    return;
+  }
   showLoader('Genero le etichette\u2026');
   try {
     await loadPdfLib();
@@ -1064,47 +1384,366 @@ async function generateLabelsPdf() {
     const dark = lib.rgb(0.12, 0.12, 0.2);
     const grey = lib.rgb(0.35, 0.37, 0.45);
     const pngs = {};
-    for (const it of targets) {
-      if (!pngs[it.barcode]) pngs[it.barcode] = await doc.embedPng(await barcodePng(it.barcode));
+    for (const lb of labels) {
+      if (!pngs[lb.barcode]) pngs[lb.barcode] = await doc.embedPng(await barcodePng(lb.barcode, lb.format));
     }
     const W = 595.28, H = 841.89;
     const cols = 3, rows = 8;
     const mx = 14, my = 14;
     const lw = (W - mx * 2) / cols, lh = (H - my * 2) / rows;
-    let page = null, idx = 0;
-    const total = targets.reduce((acc, it) => acc + copies, 0);
+    let page = null;
+    const total = labels.reduce((acc, lb) => acc + copies, 0);
     for (let n = 0; n < total; n++) {
       const pos = n % (cols * rows);
       if (pos === 0) {
         page = doc.addPage([W, H]);
         page.drawRectangle({ x: 0, y: H - 4, width: W, height: 4, color: lib.rgb(0.831, 0.686, 0.216) });
       }
-      const it = targets[Math.floor(n / copies) % targets.length];
+      const lb = labels[Math.floor(n / copies) % labels.length];
       const col = pos % cols, row = Math.floor(pos / cols);
       const x = mx + col * lw, yTop = H - my - row * lh;
       page.drawRectangle({ x: x + 4, y: yTop - lh + 4, width: lw - 8, height: lh - 8, borderColor: lib.rgb(0.88, 0.88, 0.92), borderWidth: 0.5 });
-      page.drawText(sanitizePdfText((it.name || '').slice(0, 38)), { x: x + 10, y: yTop - 20, size: 9, font: bold, color: indigoDark });
-      const meta = [it.code || '', it.loc || ''].filter(Boolean).join(' \u00b7 ');
-      if (meta) page.drawText(sanitizePdfText(meta), { x: x + 10, y: yTop - 32, size: 7.5, font: font, color: grey });
-      if (it.price) page.drawText(fmtEur(it.price), { x: x + lw - 52, y: yTop - 20, size: 9, font: bold, color: dark });
+      page.drawText(sanitizePdfText((lb.title || '').slice(0, 38)), { x: x + 10, y: yTop - 20, size: 9, font: bold, color: indigoDark });
+      if (lb.meta) page.drawText(sanitizePdfText(lb.meta).slice(0, 60), { x: x + 10, y: yTop - 32, size: 7.5, font: font, color: grey });
+      if (lb.price) page.drawText(fmtEur(lb.price), { x: x + lw - 52, y: yTop - 20, size: 9, font: bold, color: dark });
       const bw = 120, bh = 50;
-      page.drawImage(pngs[it.barcode], { x: x + (lw - bw) / 2, y: yTop - lh + 24, width: bw, height: bh });
+      page.drawImage(pngs[lb.barcode], { x: x + (lw - bw) / 2, y: yTop - lh + 24, width: bw, height: bh });
     }
     const bytes = await doc.save();
     hideLoader();
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'etichette-' + new Date().toISOString().slice(0, 10) + '.pdf';
+    a.download = 'etichette-' + kind + '-' + new Date().toISOString().slice(0, 10) + '.pdf';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    status(st, '\u2705 ' + total + ' etichette (' + targets.length + ' articoli) pronte in A4, 3 \u00d7 8 per foglio.', 'ok');
+    status(st, '\u2705 ' + total + ' etichette (' + labels.length + (kind === 'shelves' ? ' ubicazioni) pronte in A4, Code 128.' : ' articoli) pronte in A4, 3 \u00d7 8 per foglio.'), 'ok');
   } catch (err) {
     hideLoader();
     status(st, '\u274c ' + err.message, 'err');
   }
 }
 
+/* ---------- analisi prezzi & fornitori ---------- */
+
+function renderMagPrices() {
+  const wrap = $('mag-prices-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const rows = magCache.items
+    .map((it) => ({ it, stats: priceStats(magCache.moves, it.id), sups: supplierPrices(magCache.moves, it.id) }))
+    .filter((r) => r.stats);
+  if (!rows.length) {
+    wrap.innerHTML = '<span class="empty-note">Analisi disponibili quando registri carichi con costo unitario (manuali o da fattura fornitore).</span>';
+    return;
+  }
+  for (const r of rows) {
+    const s = r.stats;
+    const li = document.createElement('li');
+    li.className = 'mov-row';
+    const info = document.createElement('div');
+    info.className = 'mov-info';
+    const title = document.createElement('div');
+    title.className = 'pdf-name';
+    title.textContent = (r.it.code ? r.it.code + ' \u2014 ' : '') + r.it.name;
+    const trend = s.last > s.first ? '\ud83d\udd34 in aumento' : s.last < s.first ? '\ud83d\udfe2 in calo' : '\u26aa stabile';
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    meta.textContent = 'ultimo costo ' + fmtEur(s.last) + ' \u00b7 medio ' + fmtEur(s.avg) + ' \u00b7 min\u2013max ' + fmtEur(s.min) + '\u2013' + fmtEur(s.max) + ' (' + s.count + ' acquisti) \u00b7 ' + trend;
+    info.appendChild(title);
+    info.appendChild(meta);
+    if (r.sups.length > 1) {
+      const best = r.sups[0];
+      for (const sp of r.sups) {
+        const line = document.createElement('div');
+        line.className = 'pdf-meta';
+        const star = sp === best ? '\u2b50 ' : '';
+        const delta = sp !== best && best.avg ? ' (+' + fmtNum(((sp.avg - best.avg) / best.avg) * 100, 1) + '% vs migliore)' : '';
+        line.textContent = star + sp.supplier + ': medio ' + fmtEur(sp.avg) + ' \u00b7 ultimo ' + fmtEur(sp.last) + ' (' + sp.count + ' carichi)' + delta;
+        info.appendChild(line);
+      }
+    }
+    const row = document.createElement('div');
+    row.className = 'row';
+    const lbl = document.createElement('label');
+    lbl.textContent = 'Prezzo di mercato \u20ac ';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.inputMode = 'decimal';
+    inp.placeholder = 'Es. 9,90';
+    if (r.it.marketPrice) inp.value = fmtNum(r.it.marketPrice, 2);
+    inp.addEventListener('change', async () => {
+      const v = bpNum(inp.value);
+      r.it.marketPrice = v > 0 ? v : undefined;
+      await itemPut(r.it);
+      renderMagPrices();
+    });
+    lbl.appendChild(inp);
+    row.appendChild(lbl);
+    const gap = marketGap(s, r.it.marketPrice);
+    if (gap !== null) {
+      const badge = document.createElement('span');
+      badge.className = 'stock-badge ' + (gap > 0.02 ? 'stock-out' : gap < -0.02 ? 'stock-ok' : 'stock-low');
+      badge.textContent = gap > 0.02 ? '\ud83d\udd34 sopra mercato +' + fmtNum(gap * 100, 1) + '%' : gap < -0.02 ? '\ud83d\udfe2 sotto mercato ' + fmtNum(gap * 100, 1) + '%' : '\ud83d\udfe1 in linea col mercato';
+      row.appendChild(badge);
+    }
+    info.appendChild(row);
+    li.appendChild(info);
+    wrap.appendChild(li);
+  }
+}
+
+/* ---------- margini ---------- */
+
+function renderMagMargins() {
+  const wrap = $('mag-margins-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const rows = marginStats(magCache.items);
+  if (!rows.length) {
+    wrap.innerHTML = '<span class="empty-note">Servono articoli con prezzo di vendita per calcolare i margini.</span>';
+    return;
+  }
+  for (const cm of categoryMargins(magCache.items)) {
+    const li = document.createElement('li');
+    li.className = 'mov-row';
+    const info = document.createElement('div');
+    info.className = 'mov-info';
+    const title = document.createElement('div');
+    title.className = 'pdf-name';
+    title.textContent = '\ud83d\udcd8 ' + cm.cat + ' (categoria)';
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    meta.textContent = 'margine ' + fmtEur(cm.margin) + ' \u00b7 ' + fmtNum(cm.marginPct, 1) + '% su base listino';
+    info.appendChild(title);
+    info.appendChild(meta);
+    li.appendChild(info);
+    wrap.appendChild(li);
+  }
+  const badgeFor = { loss: ['stock-out', '\ud83d\udd34 in perdita'], thin: ['stock-low', '\ud83d\udfe1 margine sottile'], ok: ['stock-ok', '\ud83d\udfe2 margine sano'] };
+  for (const m of rows) {
+    const li = document.createElement('li');
+    li.className = 'mov-row';
+    const info = document.createElement('div');
+    info.className = 'mov-info';
+    const title = document.createElement('div');
+    title.className = 'pdf-name';
+    title.textContent = (m.item.code ? m.item.code + ' \u2014 ' : '') + m.item.name;
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    meta.textContent = 'costo ' + fmtEur(m.cost) + ' \u00b7 prezzo ' + fmtEur(m.item.price) + ' \u00b7 margine ' + fmtEur(m.margin) + ' (' + fmtNum(m.marginPct, 1) + '%)';
+    info.appendChild(title);
+    info.appendChild(meta);
+    li.appendChild(info);
+    const b = badgeFor[m.hint];
+    const badge = document.createElement('span');
+    badge.className = 'stock-badge ' + b[0];
+    badge.textContent = b[1];
+    li.appendChild(badge);
+    wrap.appendChild(li);
+  }
+}
+
+async function generateMarginsPdf() {
+  await loadPdfLib();
+  const lib = window.PDFLib;
+  const items = marginStats(magCache.items);
+  if (!items.length) throw new Error('Nessun articolo con prezzo di vendita: impossibile calcolare i margini.');
+  const cats = categoryMargins(magCache.items);
+  const s = magSettings();
+  const W = 595.28, H = 841.89, M = 48;
+  const doc = await lib.PDFDocument.create();
+  const font = await doc.embedFont(lib.StandardFonts.Helvetica);
+  const bold = await doc.embedFont(lib.StandardFonts.HelveticaBold);
+  const indigoDark = lib.rgb(0.192, 0.18, 0.506);
+  const gold = lib.rgb(0.831, 0.686, 0.216);
+  const dark = lib.rgb(0.12, 0.12, 0.2);
+  const grey = lib.rgb(0.35, 0.37, 0.45);
+  const page = doc.addPage([W, H]);
+  const line = (text, x, yy, size, f, color) => page.drawText(text, { x, y: yy, size, font: f, color });
+  page.drawRectangle({ x: 0, y: H - 110, width: W, height: 110, color: indigoDark });
+  page.drawRectangle({ x: 0, y: H - 114, width: W, height: 4, color: gold });
+  line('ANALISI MARGINI MATERIALE', M, H - 56, 20, bold, lib.rgb(1, 1, 1));
+  line('Margini per articolo e categoria \u00b7 magazzino ' + activeWarehouse(), M, H - 78, 11, font, lib.rgb(0.85, 0.86, 0.97));
+  const dateStr = new Date().toLocaleDateString('it-IT', { day: '2-digit', month: 'long', year: 'numeric' });
+  line(dateStr, W - M - font.widthOfTextAtSize(dateStr, 10), H - 96, 10, font, lib.rgb(0.7, 0.72, 0.85));
+  let y = H - 145;
+  line(sanitizePdfText(s.company ? s.company + (s.piva ? ' \u00b7 P.IVA ' + s.piva : '') : 'Azienda non impostata'), M, y, 9.5, font, grey);
+  y -= 26;
+  line('Margini per categoria', M, y, 12, bold, indigoDark);
+  y -= 14;
+  const drawTable = (head, cols, rows2, fmts) => {
+    const sum = cols.reduce((a, c) => a + c.w, 0);
+    cols.forEach((c) => { c.w = c.w * (W - M * 2) / sum; });
+    const cell = (c, text, yy, f, color, alignRight) => {
+      const tw = f.widthOfTextAtSize(text, 7.5);
+      line(text, alignRight ? c.x + c.w - 5 - tw : c.x + 5, yy, 7.5, f, color);
+    };
+    page.drawRectangle({ x: M, y: y - 15, width: W - M * 2, height: 15, color: indigoDark });
+    let cx = M;
+    for (const c of cols) { c.x = cx; cell(c, c.h, y - 10, bold, lib.rgb(1, 1, 1), c.h !== head[0]); cx += c.w; }
+    y -= 15;
+    for (let i = 0; i < rows2.length; i++) {
+      if (i % 2 === 0) page.drawRectangle({ x: M, y: y - 13, width: W - M * 2, height: 13, color: lib.rgb(0.95, 0.95, 0.98) });
+      cols.forEach((c, j) => cell(c, fmts[j](rows2[i]), y - 9, j === 0 ? bold : font, dark, j > 0));
+      y -= 13;
+    }
+  };
+  drawTable(
+    'Categoria',
+    [{ h: 'Categoria', w: 170 }, { h: 'Ricavo teorico', w: 85 }, { h: 'Costo', w: 80 }, { h: 'Margine', w: 85 }, { h: 'Margine %', w: 65 }],
+    cats,
+    [(r) => sanitizePdfText(r.cat), (r) => fmtEur(r.revenue), (r) => fmtEur(r.cost), (r) => fmtEur(r.margin), (r) => fmtNum(r.marginPct, 1) + '%']
+  );
+  y -= 24;
+  line('Articoli (dal margine pi\u00f9 basso)', M, y, 12, bold, indigoDark);
+  y -= 14;
+  drawTable(
+    'Articolo',
+    [{ h: 'Articolo', w: 165 }, { h: 'Costo', w: 70 }, { h: 'Prezzo', w: 70 }, { h: 'Margine', w: 85 }, { h: 'Margine %', w: 65 }, { h: 'Esito', w: 55 }],
+    items,
+    [(r) => sanitizePdfText((r.item.code ? r.item.code + ' ' : '') + (r.item.name || '')), (r) => fmtEur(r.cost), (r) => fmtEur(r.item.price), (r) => fmtEur(r.margin), (r) => fmtNum(r.marginPct, 1) + '%', (r) => r.hint === 'loss' ? 'PERDITA' : r.hint === 'thin' ? 'SOTTILE' : 'OK']
+  );
+  y -= 20;
+  page.drawRectangle({ x: M, y: y - 46, width: W - M * 2, height: 50, color: lib.rgb(0.97, 0.95, 0.88), borderColor: gold, borderWidth: 0.8 });
+  line('Nota di metodo', M + 10, y - 8, 9, bold, lib.rgb(0.6, 0.47, 0.09));
+  const note = wrapPdfText('Margine = prezzo di vendita \u2212 costo; margine % = margine / prezzo. Base listini anagrafici: gli articoli in perdita o con margine < 10% andrebbero riprezzati o rinegoziati col fornitore (vedi analisi prezzi).', font, 8, W - M * 2 - 20);
+  let dy = y - 22;
+  for (const ln of note) { line(ln, M + 10, dy, 8, font, lib.rgb(0.35, 0.32, 0.2)); dy -= 11; }
+  const bytes = await doc.save();
+  const hash = await sha256Hex(bytes);
+  const name = 'Analisi-Margini-' + new Date().toISOString().slice(0, 10) + '.pdf';
+  const totalMargin = items.reduce((a, m) => a + m.margin, 0);
+  return { name, bytes, hash, body: 'Analisi margini magazzino: ' + items.length + ' articoli, ' + cats.length + ' categorie, margine complessivo ' + fmtEur(totalMargin) + '. Dettaglio nel PDF allegato.' };
+}
+
+async function sendMargins() {
+  const st = $('mag-status-margins');
+  const to = $('mag-margins-to').value.trim() || state.settings.recipient || '';
+  if (!to) { status(st, 'Indica il destinatario del report (o imposta il destinatario predefinito nelle Impostazioni).', 'err'); return; }
+  if (!apiBase()) { status(st, 'Nessun server di invio configurato (vedi Impostazioni).', 'err'); return; }
+  showLoader('Genero l\u2019analisi margini\u2026');
+  try {
+    const rep = await generateMarginsPdf();
+    let ots = null;
+    if (state.settings.otsEnabled !== false) {
+      setLoaderText('Certificazione su blockchain (OpenTimestamps)\u2026');
+      ots = await otsStamp(rep.hash);
+    }
+    const project = 'Magazzino Analisi ' + (magSettings().company || '');
+    const runId = await archiveAdd({ project, date: new Date().toISOString(), files: [{ name: rep.name, bytes: rep.bytes, ots: ots || null }], sent: false });
+    const attachments = [{ filename: rep.name, content: bytesToB64(rep.bytes) }];
+    if (ots) attachments.push({ filename: rep.name + '.ots', content: bytesToB64(ots) });
+    const payload = { to, subject: 'Analisi margini magazzino \u2014 ' + (magSettings().company || ''), body: rep.body, attachments };
+    setLoaderText('Invio report a ' + to + '\u2026');
+    let r = await sendOnce(payload);
+    if (!r.ok && (r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504)) {
+      const woken = await wakeServer();
+      if (woken) r = await sendOnce(payload);
+    }
+    hideLoader();
+    if (r.ok) {
+      await archivePut({ id: runId, project, date: new Date().toISOString(), files: [{ name: rep.name, bytes: rep.bytes }], sent: true });
+      status(st, '\u2705 Analisi margini inviata a ' + to + ' e salvata nell\u2019archivio.', 'ok');
+      renderArchive();
+    } else {
+      throw new Error(r.data.error || (r.status ? 'Errore del server (' + r.status + ')' : 'Server non raggiungibile'));
+    }
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+async function downloadMargins() {
+  const st = $('mag-status-margins');
+  showLoader('Genero l\u2019analisi margini\u2026');
+  try {
+    const rep = await generateMarginsPdf();
+    hideLoader();
+    const url = URL.createObjectURL(new Blob([rep.bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = rep.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    status(st, '\u2705 PDF pronto: ' + rep.name, 'ok');
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+/* ---------- previsionale fabbisogno & costi ---------- */
+
+function renderMagForecast() {
+  const wrap = $('mag-fc-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const months = Number($('mag-fc-months').value) || 12;
+  const list = forecastNeeds(magCache.moves, magCache.items, months, magCache.reservations);
+  if (!list.length) {
+    wrap.innerHTML = '<span class="empty-note">Servono scarichi negli ultimi 6 mesi per stimare il fabbisogno.</span>';
+    return;
+  }
+  for (const f of list) {
+    const li = document.createElement('li');
+    li.className = 'mov-row';
+    const info = document.createElement('div');
+    info.className = 'mov-info';
+    const title = document.createElement('div');
+    title.className = 'pdf-name';
+    title.textContent = (f.item.code ? f.item.code + ' \u2014 ' : '') + f.item.name;
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    meta.textContent = 'consumo medio ' + fmtNum(f.monthly, 2) + '/mese \u00b7 fabbisogno ' + months + ' mesi: ' + fmtNum(f.projected, 2) + ' ' + (f.item.uom || 'pz') + ' \u00b7 disponibili ' + fmtNum(Math.max(0, f.available), 2) + ' \u00b7 da acquistare ' + fmtNum(f.need, 2) + ' a ' + fmtEur(f.unitCost) + (f.need ? ' \u2192 budget ' + fmtEur(f.budget) : '');
+    info.appendChild(title);
+    info.appendChild(meta);
+    li.appendChild(info);
+    if (f.need > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'stock-badge stock-low';
+      badge.textContent = '\ud83d\udcb0 ' + fmtEur(f.budget);
+      li.appendChild(badge);
+    }
+    wrap.appendChild(li);
+  }
+  const tot = document.createElement('li');
+  tot.className = 'mov-row';
+  const info = document.createElement('div');
+  info.className = 'mov-info';
+  const title = document.createElement('div');
+  title.className = 'pdf-name';
+  title.textContent = 'Budget acquisti totale (' + months + ' mesi): ' + fmtEur(forecastBudget(list));
+  info.appendChild(title);
+  tot.appendChild(info);
+  wrap.appendChild(tot);
+}
+
+function forecastList() {
+  return forecastNeeds(magCache.moves, magCache.items, Number($('mag-fc-months').value) || 12, magCache.reservations);
+}
+
+function downloadMagForecast(ext) {
+  const st = $('mag-status-fc');
+  const list = forecastList();
+  if (!list.length) { status(st, 'Nessun fabbisogno stimabile: servono scarichi negli ultimi 6 mesi.', 'err'); return; }
+  const months = Number($('mag-fc-months').value) || 12;
+  const company = (magSettings().company || 'magazzino').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  let blob;
+  if (ext === 'csv') {
+    blob = new Blob([forecastCsv(list, months)], { type: 'text/csv' });
+  } else {
+    blob = new Blob([JSON.stringify(forecastTimestralJson(list, months, magSettings().company), null, 2)], { type: 'application/json' });
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'serie-timestral-magazzino-' + company + '.' + ext;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  status(st, '\u2705 Serie Timestral-ready (' + months + ' mesi) esportata in ' + ext.toUpperCase() + '.', 'ok');
+}
 
 /* ---------- riordino automatico ---------- */
 
@@ -1295,4 +1934,4 @@ async function downloadOrder(supplier) {
   }
 }
 
-export { MAG_KEY, activeWarehouse, addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, assignBarcode, createDdt, ddtTotal, deleteMagDdt, deleteMagItem, deleteMagMove, downloadDdt, downloadOrder, ean13CheckDigit, formatDdtNumber, fulfillReservation, genEan13, generateDdtPdf, generateLabelsPdf, generateOrderPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, magSettings, magWarehouses, reorderList, registerInvoiceLines, releaseReservation, renderMagAttachPreview, renderMagazzino, renderMagDdtRows, renderMagMovType, renderReorder, reservedQty, sendDdt, sendOrder, setMagWarehouse, stockQty, stockStatus };
+export { MAG_KEY, activeWarehouse, addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, applyMagScan, assignBarcode, categoryMargins, createDdt, ddtTotal, deleteMagDdt, deleteMagItem, deleteMagMove, downloadDdt, downloadMagForecast, downloadMargins, downloadOrder, ean13CheckDigit, forecastBudget, forecastCsv, forecastNeeds, forecastTimestralJson, formatDdtNumber, fulfillReservation, genEan13, generateDdtPdf, generateLabelsPdf, generateMarginsPdf, generateOrderPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, magSettings, magWarehouses, marginStats, marketGap, parseScannedCode, priceHistory, priceStats, reorderList, registerInvoiceLines, releaseReservation, renderMagAttachPreview, renderMagDdtRows, renderMagForecast, renderMagMargins, renderMagMovType, renderMagPrices, renderMagazzino, renderReorder, reservedQty, sendDdt, sendMargins, sendOrder, setMagWarehouse, shelfBarcode, startMagScan, stockQty, stockStatus, stopMagScan, supplierPrices };

@@ -6,7 +6,7 @@ import { bpBack, downloadBpReport, sendBp, startBp } from './bp.js';
 import { confirmSignature, downloadPdfs, nextQuestion, prevQuestion, sendEmail, sharePdfs, signPad, skipQuestion, skipSignature, startQuiz, updateFallback } from './compilatore.js';
 import { addContabEvent, contabRegisterImportRows, downloadContabIcs, downloadExpenseReport, exportAccountantZip, handleContabImport } from './contab-extra.js';
 import { addContabMovement, contabDownloadSeries, contabRequestForecast, contabSaveSettings, contabSeries, contabSettings, downloadContabReport, fillContabCats, handleContabFile, handleContabPhoto, renderContabForecast, sendContab } from './contab.js';
-import { addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, createDdt, downloadDdt, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, registerInvoiceLines, renderMagMovType, renderMagazzino, sendDdt, setMagWarehouse } from './magazzino.js';
+import { addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, applyMagScan, createDdt, downloadDdt, downloadMagForecast, downloadMargins, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, registerInvoiceLines, renderMagForecast, renderMagMovType, renderMagazzino, sendDdt, sendMargins, setMagWarehouse, startMagScan, stopMagScan } from './magazzino.js';
 import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
@@ -113,6 +113,14 @@ function bind() {
   $('btn-mag-import-register').addEventListener('click', registerInvoiceLines);
   $('btn-mag-labels').addEventListener('click', generateLabelsPdf);
   $('btn-mag-res-add').addEventListener('click', addMagReservation);
+  $('btn-mag-scan-start').addEventListener('click', startMagScan);
+  $('btn-mag-scan-stop').addEventListener('click', stopMagScan);
+  $('btn-mag-scan-apply').addEventListener('click', applyMagScan);
+  $('btn-mag-margins-send').addEventListener('click', sendMargins);
+  $('btn-mag-margins-pdf').addEventListener('click', downloadMargins);
+  $('btn-mag-fc-csv').addEventListener('click', () => downloadMagForecast('csv'));
+  $('btn-mag-fc-json').addEventListener('click', () => downloadMagForecast('json'));
+  $('mag-fc-months').addEventListener('change', renderMagForecast);
   $('btn-backup-export').addEventListener('click', exportBackup);
   $('btn-backup-import').addEventListener('click', () => $('backup-input').click());
   $('backup-input').addEventListener('change', (e) => {

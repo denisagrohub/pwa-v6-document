@@ -9,6 +9,8 @@ const PDFLIB_URL = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const SIGNPAD_URL = 'https://unpkg.com/signature_pad@5/dist/signature_pad.umd.min.js';
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
 const JSBARCODE_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.ean-upc.min.js';
+const JSBARCODE_ALL_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.all.min.js';
+const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 const OTS_CALENDARS = [
   'https://a.pool.opentimestamps.org',
   'https://b.pool.opentimestamps.org',
@@ -438,4 +440,4 @@ async function sendOnce(payload) {
   }
 }
 
-export { $, JSBARCODE_URL, LOADER_MESSAGES, OTS_CALENDARS, PDFLIB_URL, PROFILE_KEYS, SIGNPAD_URL, TESSERACT_URL, apiBase, applyLogo, applyTheme, applyThemeFromInputs, bytesToB64, checkServerStatus, cssVar, extractQuestions, extractSignatureTargets, fieldInfo, hideLoader, loadPdfLib, loadScript, loadSettings, loadSignaturePad, logoRecord, normalizeLogo, otsStamp, pdfTextValue, prettify, prettySignLabel, profileGuess, renderIcon, saveSettings, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, updatePwaManifest, wakeServer };
+export { $, JSBARCODE_ALL_URL, JSBARCODE_URL, LOADER_MESSAGES, OTS_CALENDARS, PDFLIB_URL, PROFILE_KEYS, SIGNPAD_URL, TESSERACT_URL, apiBase, applyLogo, applyTheme, applyThemeFromInputs, bytesToB64, checkServerStatus, cssVar, extractQuestions, extractSignatureTargets, fieldInfo, hideLoader, loadPdfLib, loadScript, loadSettings, loadSignaturePad, logoRecord, normalizeLogo, otsStamp, pdfTextValue, prettify, prettySignLabel, profileGuess, renderIcon, saveSettings, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, updatePwaManifest, wakeServer, ZXING_URL };

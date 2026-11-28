@@ -99,6 +99,19 @@ const defs = [
   extractFunction('genEan13'),
   extractFunction('reservedQty'),
   extractFunction('reorderList'),
+  extractFunction('shelfBarcode'),
+  extractFunction('parseScannedCode'),
+  extractFunction('priceHistory'),
+  extractFunction('priceStats'),
+  extractFunction('supplierPrices'),
+  extractFunction('marketGap'),
+  extractFunction('marginStats'),
+  extractFunction('categoryMargins'),
+  extractFunction('forecastNeeds'),
+  extractFunction('forecastBudget'),
+  extractFunction('forecastMonthlySeries'),
+  extractFunction('forecastCsv'),
+  extractFunction('forecastTimestralJson'),
   extractConst('CONTAB_CATEGORIES'),
   extractConst('CONTAB_MONTHS'),
   extractConst('CONTAB_FISCAL'),
@@ -143,6 +156,8 @@ const exportsTail = `
   parseFatturaPA, parseBankCsv, contabDeadlines, contabGcalUrl, buildIcs,
   bytesToB64, b64ToBytes, backupEncode, backupDecode, annuityPayment,
   irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus, ean13CheckDigit, genEan13, reservedQty, reorderList,
+  shelfBarcode, parseScannedCode, priceHistory, priceStats, supplierPrices, marketGap, marginStats, categoryMargins,
+  forecastNeeds, forecastBudget, forecastMonthlySeries, forecastCsv, forecastTimestralJson,
   CONTAB_CATEGORIES, CONTAB_FISCAL, state
 });
 `;
@@ -389,6 +404,62 @@ ok(lam && lam.qty === 15 && lam.reserved === 7 && lam.available === 8, 'lamiera:
 ok(lam && lam.order === 12, 'da ordinare (min\u00d72 \u2212 disponibile) \u2192 ' + (lam && lam.order));
 ok(!rl.find((r) => r.item.id === 2), 'viti: 30 disponibili sopra min 5 \u2192 escluso');
 ok(!rl.find((r) => r.item.id === 3), 'senza scorta minima \u2192 escluso');
+
+console.log('\n[13] Prezzi, margini, previsionale e scan');
+
+const scItems = [
+  { id: 1, name: 'Lamiera', code: 'ART-001', barcode: '2000000000015', loc: 'A4', price: 25, cost: 12 },
+  { id: 2, name: 'Viti', code: 'ART-002', barcode: '2000000000022', loc: 'B2', price: 5, cost: 5.2 }
+];
+ok(shelfBarcode(' scaffale A4 ') === 'LOC:scaffale A4', 'barcode scaffale LOC: + ubicazione');
+ok(parseScannedCode('2000000000015', scItems).kind === 'item' && parseScannedCode('2000000000015', scItems).item.id === 1, 'scan EAN-13 riconosce l\u2019articolo');
+ok(parseScannedCode('LOC:B2', scItems).kind === 'shelf' && parseScannedCode('LOC:B2', scItems).loc === 'B2', 'scan LOC: riconosce lo scaffale');
+ok(parseScannedCode('123x', scItems).kind === 'unknown', 'codice estraneo \u2192 unknown');
+ok(parseScannedCode('', scItems).kind === 'empty', 'stringa vuota \u2192 empty');
+
+const __today = new Date();
+const dm = (k) => new Date(__today.getFullYear(), __today.getMonth() - k, 5).toISOString().slice(0, 10);
+const pmv = [
+  { itemId: 1, type: 'carico', qty: 10, unitCost: 10, date: dm(4), supplier: 'Fornitore A' },
+  { itemId: 1, type: 'carico', qty: 5, unitCost: 12, date: dm(3), supplier: 'Fornitore A' },
+  { itemId: 1, type: 'carico', qty: 8, unitCost: 9.5, date: dm(2), supplier: 'Fornitore B' },
+  { itemId: 1, type: 'scarico', qty: 4, date: dm(1) },
+  { itemId: 1, type: 'scarico', qty: 10, date: dm(1) },
+  { itemId: 2, type: 'carico', qty: 3, unitCost: 4, date: dm(2), supplier: 'Fornitore C' }
+];
+const ps = priceStats(pmv, 1);
+ok(ps.count === 3 && ps.last === 9.5, 'ultimo costo \u2192 ' + ps.last);
+ok(Math.abs(ps.avg - 10.5) < 1e-9, 'costo medio \u2192 ' + ps.avg);
+ok(ps.min === 9.5 && ps.max === 12, 'min\u2013max \u2192 9,5\u201312');
+ok(priceStats(pmv, 99) === null, 'articolo senza acquisti \u2192 null');
+const sups = supplierPrices(pmv, 1);
+ok(sups.length === 2 && sups[0].supplier === 'Fornitore B' && Math.abs(sups[0].avg - 9.5) < 1e-9, 'miglior fornitore per costo medio \u2192 Fornitore B');
+ok(sups[1].supplier === 'Fornitore A' && Math.abs(sups[1].avg - 11) < 1e-9, 'secondo fornitore medio 11');
+ok(marketGap(ps, 10) === 0.05, 'scostamento mercato: medio 10,5 vs mercato 10 \u2192 +5%');
+ok(marketGap(null, 10) === null && marketGap(ps, 0) === null, 'senza dati mercato \u2192 null');
+
+const mgs = marginStats(scItems);
+ok(mgs.length === 2, 'articoli con prezzo \u2192 ' + mgs.length);
+ok(mgs[0].item.id === 2 && mgs[0].hint === 'loss' && Math.abs(mgs[0].margin - (-0.2)) < 1e-9, 'viti in perdita (5 \u2212 5,2 = \u22120,2)');
+ok(mgs[1].hint === 'ok' && Math.abs(mgs[1].marginPct - 52) < 1e-9, 'lamiera margine 52%');
+const cats = categoryMargins(scItems);
+ok(cats.length === 1, 'senza categoria \u2192 raggruppo in "Senza categoria"');
+ok(Math.abs(cats[0].margin - 12.8) < 1e-9, 'margine categoria \u2192 ' + cats[0].margin);
+
+const fcl = forecastNeeds(pmv, scItems, 12, [{ itemId: 1, qty: 2, state: 'attiva' }]);
+const lam2 = fcl.find((f) => f.item.id === 1);
+ok(lam2 && Math.abs(lam2.monthly - 14 / 6) < 1e-9, 'consumo medio mensile = scarichi ult. 6 mesi / 6 \u2192 ' + (lam2 && lam2.monthly.toFixed(3)));
+ok(lam2 && Math.abs(lam2.unitCost - 9.5) < 1e-9, 'costo previsionale = ultimo costo \u2192 ' + (lam2 && lam2.unitCost));
+ok(lam2 && Math.abs(lam2.available - (9 - 2)) < 1e-9, 'disponibile = giacenza 9 \u2212 riservato 2 \u2192 ' + (lam2 && lam2.available));
+const fser = forecastMonthlySeries(fcl, 12);
+ok(fser.length === 12 && fser.every((s) => /^\d{4}-\d{2}$/.test(s.ds)), 'serie mensile 12 mesi con chiavi aaaa-mm');
+ok(Math.abs(fser.reduce((a, s) => a + s.y, 0) - lam2.budget) < 0.1, 'budget serie = budget totale \u2192 ' + (Math.round(lam2.budget * 100) / 100));
+const csvl = forecastCsv(fcl, 12).trim().split('\n');
+ok(csvl[0] === 'mese;budget_acquisti' && csvl.length === 13, 'CSV Timestral-ready: intestazione + 12 mesi');
+const jf = forecastTimestralJson(fcl, 12, 'Rossi Metallica');
+ok(jf.frequency === 'M' && jf.horizon === 12 && jf.series.length === 12 && jf.detail.length === 1, 'JSON Timestral-ready: frequency/horizon/series/detail');
+ok(forecastBudget(fcl) > 0, 'budget complessivo positivo');
+ok(!forecastNeeds(pmv, scItems, 12, []).find((f) => f.item.id === 2), 'viti senza scarichi e senza fabbisogno \u2192 esclusa dalla previsionale');
 
 /* ---------- esito ---------- */
 

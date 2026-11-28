@@ -611,6 +611,65 @@
         <div id="mag-status-reorder" class="status hidden"></div>
       </div>
       <div class="card">
+        <h2>📷 Scan da fotocamera</h2>
+        <p class="hint">Movimenta gli articoli inquadrando il codice a barre con la fotocamera: <strong>scarico rapido</strong> (con evasione automatica della riserva attiva) e <strong>posizionamento</strong> inquadra prima l’articolo poi l’etichetta dello scaffale (LOC:...). Funziona offline, anche con terminale fisso.</p>
+        <div class="row">
+          <label>Modalità
+            <select id="mag-scan-mode">
+              <option value="scarico">Scarico da magazzino</option>
+              <option value="posiziona">Posizionamento su scaffale</option>
+            </select>
+          </label>
+          <label>Quantità
+            <input id="mag-scan-qty" type="text" inputmode="decimal" placeholder="Es. 1">
+          </label>
+        </div>
+        <div class="row">
+          <button id="btn-mag-scan-start" class="btn btn-primary">📷 Avvia la fotocamera</button>
+          <button id="btn-mag-scan-stop" class="btn btn-ghost hidden">⏹ Ferma</button>
+        </div>
+        <video id="mag-scan-video" class="hidden" playsinline muted></video>
+        <ul id="mag-scan-result" class="pdf-list"></ul>
+        <button id="btn-mag-scan-apply" class="btn btn-primary btn-wide hidden">✅ Registra lo scarico</button>
+        <div id="mag-status-scan" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>💹 Analisi prezzi & fornitori</h2>
+        <p class="hint">Costo ultimo, medio e minimo–massimo per articolo dallo storico dei carichi; confronto tra fornitori con il migliore evidenziato e risparmio potenziale; prezzo di mercato di riferimento per verificare se paghi sopra o sotto mercato.</p>
+        <ul id="mag-prices-list" class="pdf-list"></ul>
+        <div id="mag-status-prices" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>📊 Margini per materiale</h2>
+        <p class="hint">Margine € e % per articolo (prezzo di vendita − costo) e per categoria: gli articoli in perdita o con margine sottile (&lt; 10%) sono evidenziati, con report PDF enterprise certificabile e inviabile via email.</p>
+        <ul id="mag-margins-list" class="pdf-list"></ul>
+        <div class="row">
+          <label>Invia report a
+            <input id="mag-margins-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+          </label>
+        </div>
+        <button id="btn-mag-margins-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia l’analisi margini</button>
+        <button id="btn-mag-margins-pdf" class="btn btn-secondary btn-wide">⬇️ Scarica l’analisi in PDF</button>
+        <div id="mag-status-margins" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>🔮 Previsionale fabbisogno & costi</h2>
+        <p class="hint">Consumo medio mensile dagli scarichi degli ultimi 6 mesi, fabbisogno previsto e budget acquisti a 3, 6 o 12 mesi al costo più recente. Export CSV/JSON serie mensile Timestral-ready per il previsionale avanzato.</p>
+        <div class="row">
+          <label>Orizzonte
+            <select id="mag-fc-months">
+              <option value="3">3 mesi</option>
+              <option value="6">6 mesi</option>
+              <option value="12" selected>12 mesi</option>
+            </select>
+          </label>
+        </div>
+        <ul id="mag-fc-list" class="pdf-list"></ul>
+        <button id="btn-mag-fc-csv" class="btn btn-secondary btn-wide">📤 Export serie Timestral (CSV)</button>
+        <button id="btn-mag-fc-json" class="btn btn-secondary btn-wide">📤 Export serie Timestral (JSON)</button>
+        <div id="mag-status-fc" class="status hidden"></div>
+      </div>
+      <div class="card">
         <h2>🚚 Nuovo DDT</h2>
         <p class="hint">Numero progressivo automatico. I campi obbligatori del D.P.R. 472/96 (progressivo, data, mittente/destinatario, descrizione e quantità dei beni, causale, aspetto dei beni, colli) sono compilati e riportati nel PDF.</p>
         <div class="row">
@@ -691,8 +750,14 @@
       </div>
       <div class="card">
         <h2>🏷 Etichette & codici a barre</h2>
-        <p class="hint">Codice <strong>EAN-13</strong> assegnato automaticamente a ogni articolo (intervallo interno 2xx, con cifra di controllo ISO). Etichette pronte in PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e codice a barre stampabile.</p>
+        <p class="hint">Codice <strong>EAN-13</strong> assegnato automaticamente a ogni articolo (intervallo interno 2xx, con cifra di controllo ISO). Etichette pronte in PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e codice a barre stampabile. Le <strong>etichette scaffale</strong> usano Code 128 (LOC:ubicazione) e servono per il posizionamento via fotocamera.</p>
         <div class="row">
+          <label>Tipo
+            <select id="mag-label-kind">
+              <option value="items">Articoli (EAN-13)</option>
+              <option value="shelves">Scaffali / ubicazioni (Code 128)</option>
+            </select>
+          </label>
           <label>Articolo
             <select id="mag-label-item"></select>
           </label>
