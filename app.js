@@ -3,6 +3,7 @@
 
 const PDFLIB_URL = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const SIGNPAD_URL = 'https://unpkg.com/signature_pad@5/dist/signature_pad.umd.min.js';
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
 const OTS_CALENDARS = [
   'https://a.pool.opentimestamps.org',
   'https://b.pool.opentimestamps.org',
@@ -2299,7 +2300,7 @@ async function sendBp() {
 
 const CONTAB_CATEGORIES = {
   in: ['Vendite', 'Servizi', 'Finanziamenti', 'Rimborsi', 'Altri incassi'],
-  out: ['Materia prima', 'Personale', 'Utenze', 'Affitto', 'Consulenze', 'Marketing', 'Tasse e contributi', 'Rate finanziamenti', 'Altri costi']
+  out: ['Materia prima', 'Personale', 'Utenze', 'Affitto', 'Carburante', 'Ristorazione', 'Forniture ufficio', 'Manutenzione', 'Consulenze', 'Marketing', 'Tasse e contributi', 'Rate finanziamenti', 'Altri costi']
 };
 const CONTAB_MONTHS = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
 const CONTAB_KEY = 'contab-settings';
@@ -2359,6 +2360,167 @@ async function movDelete(id) {
   });
 }
 
+let pendingAttach = null;
+
+function contabDownscaleImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const max = 1600;
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      canvas.toBlob(async (blob) => {
+        URL.revokeObjectURL(url);
+        if (!blob) { reject(new Error('Immagine non elaborabile')); return; }
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        resolve({ name: (file.name || 'scontrino') + '.jpg', mime: 'image/jpeg', bytes });
+      }, 'image/jpeg', 0.8);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Immagine non leggibile')); };
+    img.src = url;
+  });
+}
+
+async function loadTesseract() {
+  if (window.Tesseract) return;
+  await loadScript(TESSERACT_URL, 'Impossibile scaricare il motore OCR');
+}
+
+function parseReceipt(text) {
+  const t = text.replace(/\s+/g, ' ');
+  let amount = null;
+  const mTot = t.match(/totale[^0-9]{0,14}(\d{1,3}(?:[.\s]\d{3})*,\d{2})/i) || t.match(/totale[^0-9]{0,14}(\d+,\d{2})/i) || t.match(/totale[^0-9]{0,14}(\d{1,3}(?:,\d{3})*\.\d{2})/i);
+  if (mTot) amount = bpNum(mTot[1]);
+  if (amount === null || amount <= 0) {
+    const amts = [...t.matchAll(/(?:\u20ac|\beur\b)\s*([\d.,]+)/gi)].map((m) => bpNum(m[1])).filter((x) => x && x > 0);
+    if (amts.length) amount = Math.max(...amts);
+  }
+  let date = null;
+  const md = t.match(/(\d{2})[\/.\-](\d{2})[\/.\-](\d{2,4})/);
+  if (md) {
+    const y = md[3].length === 2 ? '20' + md[3] : md[3];
+    const dstr = y + '-' + md[2].padStart(2, '0') + '-' + md[1].padStart(2, '0');
+    if (!isNaN(Date.parse(dstr))) date = dstr;
+  }
+  return { amount, date, text: t.slice(0, 600) };
+}
+
+const CONTAB_KEYWORDS = [
+  [/carbur|benzina|diesel|pompa|agip|eni|q8|tamoil/i, 'Carburante'],
+  [/ristor|pranzo|cena|caff|bar\s|pizzeria|hotel/i, 'Ristorazione'],
+  [/cartucce|canceller|forniture|ufficio|papeter/i, 'Forniture ufficio'],
+  [/manut|riparaz|officina|ricambi/i, 'Manutenzione'],
+  [/energia|luce|gas\b|acqua|telef|vodafone|tim\b|wind|iliad/i, 'Utenze'],
+  [/affitto|locazione/i, 'Affitto'],
+  [/consul|commercialist|notaio|periz/i, 'Consulenze'],
+  [/pubblicit|ads\b|adv\b|marketing|google|meta\b|facebook/i, 'Marketing'],
+  [/stipend|inps|contribut|fiscale|fisco|agenzia entrate/i, 'Tasse e contributi']
+];
+
+function contabSuggestCategory(text) {
+  for (const [re, cat] of CONTAB_KEYWORDS) if (re.test(text)) return cat;
+  return null;
+}
+
+function renderContabAttachPreview() {
+  const box = $('contab-attach-preview');
+  if (!pendingAttach) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  const row = document.createElement('div');
+  row.className = 'mov-row';
+  const info = document.createElement('div');
+  info.className = 'mov-main';
+  const t = document.createElement('span');
+  t.className = 'mov-title';
+  t.textContent = (pendingAttach.mime === 'image/jpeg' ? '\ud83d\udcbc ' : '\ud83d\udcc4 ') + pendingAttach.name + (pendingAttach.previewUrl ? '' : '');
+  const s = document.createElement('span');
+  s.className = 'mov-sub';
+  s.textContent = Math.round(pendingAttach.bytes.length / 1024) + ' KB · allegato al prossimo movimento';
+  info.appendChild(t);
+  info.appendChild(s);
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'mov-del';
+  del.textContent = '\u2715';
+  del.addEventListener('click', () => {
+    if (pendingAttach && pendingAttach.previewUrl) URL.revokeObjectURL(pendingAttach.previewUrl);
+    pendingAttach = null;
+    renderContabAttachPreview();
+  });
+  row.appendChild(info);
+  row.appendChild(del);
+  box.appendChild(row);
+}
+
+async function handleContabPhoto(file) {
+  const st = $('contab-status-mov');
+  if (!file) return;
+  showLoader('Elaboro lo scontrino\u2026');
+  try {
+    const att = await contabDownscaleImage(file);
+    pendingAttach = att;
+    setLoaderText('Leggo lo scontrino (OCR)\u2026');
+    let parsed = { amount: null, date: null, text: '' };
+    try {
+      await loadTesseract();
+      const worker = await window.Tesseract.createWorker('ita');
+      const res = await worker.recognize(new Blob([att.bytes], { type: 'image/jpeg' }));
+      await worker.terminate();
+      parsed = parseReceipt(res.data.text || '');
+    } catch (ocrErr) {
+      setLoaderText('OCR non disponibile: compila i campi a mano\u2026');
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    if (!state.contab) state.contab = {};
+    state.contab.ocr = parsed;
+    if (parsed.date) $('contab-date').value = parsed.date;
+    if (parsed.amount) $('contab-amount').value = fmtNum(parsed.amount, 2);
+    if (!parsed.amount && !parsed.date) status(st, '\ud83d\udd0d Scontrino allegato, ma non ho letto totali/data: controlla i campi.', 'info');
+    else status(st, '\u2705 Scontrino allegato' + (parsed.amount ? ' · totale ' + fmtEur(parsed.amount) : '') + (parsed.date ? ' · data ' + parsed.date : '') + '.', 'ok');
+    const cat = contabSuggestCategory(parsed.text);
+    if (cat && $('contab-kind').value === 'out' && CONTAB_CATEGORIES.out.includes(cat)) {
+      $('contab-cat').value = cat;
+    }
+    renderContabAttachPreview();
+  } catch (err) {
+    status(st, '\u274c ' + err.message, 'err');
+  }
+  hideLoader();
+}
+
+async function handleContabFile(file) {
+  const st = $('contab-status-mov');
+  if (!file) return;
+  if (file.size > 15 * 1024 * 1024) { status(st, 'File troppo grande (max 15 MB).', 'err'); return; }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  pendingAttach = { name: file.name || 'documento', mime: file.type || 'application/octet-stream', bytes };
+  renderContabAttachPreview();
+  status(st, '\u2705 ' + (file.name || 'File') + ' pronto: verr\u00e0 allegato al movimento.', 'ok');
+}
+
+async function contabDownloadAttachment(mv) {
+  if (!mv.attach) return;
+  const blob = new Blob([mv.attach.bytes], { type: mv.attach.mime || 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = mv.attach.name || 'allegato';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+
 async function renderContab() {
   const s = contabSettings();
   if (s.company && !$('contab-company').value) $('contab-company').value = s.company;
@@ -2389,6 +2551,22 @@ async function renderMovements() {
     if (mv.kind === 'in') tin += mv.amount; else tout += mv.amount;
     const row = document.createElement('div');
     row.className = 'mov-row';
+    if (mv.attach) {
+      const th = document.createElement('button');
+      th.type = 'button';
+      th.className = 'mov-attach';
+      th.title = mv.attach.name + ' \u2014 tocca per scaricare';
+      if (mv.attach.mime === 'image/jpeg') {
+        const img = document.createElement('img');
+        img.src = 'data:image/jpeg;base64,' + bytesToB64(mv.attach.bytes);
+        img.alt = mv.attach.name;
+        th.appendChild(img);
+      } else {
+        th.textContent = '\ud83d\udcc4';
+      }
+      th.addEventListener('click', () => contabDownloadAttachment(mv));
+      row.appendChild(th);
+    }
     const main = document.createElement('div');
     main.className = 'mov-main';
     const top = document.createElement('span');
@@ -2437,10 +2615,15 @@ async function addContabMovement() {
     vatPct: bpNum($('contab-vat').value) || 0,
     desc: $('contab-desc').value.trim()
   };
+  if (pendingAttach) rec.attach = pendingAttach;
   await movAdd(rec);
   $('contab-amount').value = '';
   $('contab-desc').value = '';
-  status(st, '\u2705 Movimento registrato.', 'ok');
+  if (pendingAttach) {
+    pendingAttach = null;
+    renderContabAttachPreview();
+  }
+  status(st, '\u2705 Movimento registrato' + (rec.attach ? ' con allegato \ud83d\udcce' : '') + '.', 'ok');
   renderMovements();
 }
 
@@ -2652,6 +2835,8 @@ async function generateContabReport() {
   const c = state.contab;
   if (!c) throw new Error('Calcola prima il piano');
   const b = c.budget, res = c.res;
+  const moves = await movAll();
+  const withAtt = moves.filter((mv) => mv.attach).length;
   const W = 595.28, H = 841.89, M = 48;
   const doc = await lib.PDFDocument.create();
   const font = await doc.embedFont(lib.StandardFonts.Helvetica);
@@ -2690,7 +2875,7 @@ async function generateContabReport() {
     ['IVA a debito', fmtEur(res.iva12)],
     ['Cassa finale', fmtEur(res.cashEnd)],
     ['Cassa minima', fmtEur(res.minCash.value) + ' (mese ' + res.minCash.month + ')']
-  ];
+  ].concat(moves.length ? [['Giustificativi allegati', withAtt + ' su ' + moves.length + ' movimenti']] : []);
   for (const [k, val] of kpiRows) {
     need(16);
     line(k, M, y, 9, font, grey);
@@ -2865,6 +3050,18 @@ function bind() {
   $('contab-company').addEventListener('change', contabSaveSettings);
   $('contab-kind').addEventListener('change', fillContabCats);
   $('btn-contab-mov').addEventListener('click', addContabMovement);
+  $('btn-contab-photo').addEventListener('click', () => $('contab-photo-input').click());
+  $('contab-photo-input').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    handleContabPhoto(f);
+  });
+  $('btn-contab-file').addEventListener('click', () => $('contab-file-input').click());
+  $('contab-file-input').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    handleContabFile(f);
+  });
   $('btn-contab-forecast-go').addEventListener('click', () => {
     const s = contabSettings();
     const b = s.budget || {};

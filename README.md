@@ -71,12 +71,14 @@ La home mostra una **griglia di icone** (stile iOS) con i servizi attivi. In **I
 Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaforma V6 (Odoo, `erpv6_accounting`):
 
 1. **Prima nota in mobilità**: entrate/uscite con data, categoria, importo lordo, IVA % e descrizione; salvate in IndexedDB (offline), eliminabili, con totali automatici.
-2. **Previsionale a 12 mesi**: ricavi base mensili + crescita, costi fissi e variabili (% ricavi), IVA a saldo, **ritardi di incasso e pagamento** (0–2 mesi).
-3. **Cash flow mese per mese**: ricavi, incassi, costi, pagamenti, IVA versata e saldo di cassa cumulato, con **cassa minima** e mese critico evidenziati.
-4. **Scenari** ottimista / base / prudente (± deviazione % sui ricavi): cassa minima e finale per ciascuno.
-5. **Giudizio e consigli automatici**: copertura necessaria se la cassa va sotto zero, allerte su EBITDA, riserva sottile, incassi posticipati, IVA rilevante.
-6. **Report PDF enterprise** (indaco/oro) + OpenTimestamps + invio email con `.ots` + archivio in `Contabilità {Azienda}`.
-7. **Serie Timestral-ready**: export CSV/JSON della serie mensile (schema `{ds, y}`, orizzonte 12) per modelli di previsione probabilistici; campo **endpoint previsionale opzionale** che invia la serie e mostra la banda dell'80% (mediana/Q10/Q90) quando collegato a un motore Timestral (Fase 3).
+2. **📷 Scontrini fotografati**: scatta la foto dello scontrino; l'app la comprime, esegue **OCR (tesseract.js)** e legge **totale e data** in automatico, suggerendo anche la **categoria** (carburante, ristorazione, utenze…). Il resto si corregge a mano.
+3. **📎 Fatture e allegati**: qualsiasi file (PDF, XML FatturaPA, immagini fino a 15 MB) può essere allegato al movimento; thumbnail nella lista, download con un tocco, conteggio giustificativi nel report PDF.
+4. **Previsionale a 12 mesi**: ricavi base mensili + crescita, costi fissi e variabili (% ricavi), IVA a saldo, **ritardi di incasso e pagamento** (0–2 mesi).
+5. **Cash flow mese per mese**: ricavi, incassi, costi, pagamenti, IVA versata e saldo di cassa cumulato, con **cassa minima** e mese critico evidenziati.
+6. **Scenari** ottimista / base / prudente (± deviazione % sui ricavi): cassa minima e finale per ciascuno.
+7. **Giudizio e consigli automatici**: copertura necessaria se la cassa va sotto zero, allerte su EBITDA, riserva sottile, incassi posticipati, IVA rilevante.
+8. **Report PDF enterprise** (indaco/oro) con conteggio giustificativi + OpenTimestamps + invio email con `.ots` + archivio in `Contabilità {Azienda}`.
+9. **Serie Timestral-ready**: export CSV/JSON della serie mensile (schema `{ds, y}`, orizzonte 12) per modelli di previsione probabilistici; campo **endpoint previsionale opzionale** che invia la serie e mostra la banda dell'80% (mediana/Q10/Q90) quando collegato a un motore Timestral (Fase 3).
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 

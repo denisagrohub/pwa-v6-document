@@ -107,6 +107,8 @@ Implementato in autonomia (2026-11), ispirato al servizio project-finance di v6i
 Implementato in autonomia (2026-11). Fase 1 del piano concordato (contabile leggera + previsionale 12 mesi, Timestral-ready):
 
 - **Prima nota**: movimenti entrate/uscite (data, categoria, importo lordo, IVA %, descrizione) in IndexedDB store `movements`, offline-first, eliminabili, totali automatici
+- **Scontrini fotografati**: fotocamera (`capture=environment`), compressione lato browser (max 1600px, JPEG 80%), **OCR tesseract.js** con estrazione totale/data e **suggerimento categoria** (keyword: carburante, ristorazione, utenze, manutenzione…)
+- **Allegati fatture**: qualsiasi file fino a 15 MB (PDF, XML, immagini) allegato al movimento; thumbnail in lista, download con un tocco, conteggio giustificativi nel report PDF
 - **Previsionale 12 mesi**: ricavi base + crescita mensile, costi fissi + variabili (% ricavi), IVA a saldo, ritardi incasso/pagamento 0–2 mesi
 - **Cash flow mensile**: saldo cumulato con cassa minima e mese critico; scenari ottimista/base/prudente (±deviazione % ricavi)
 - **Consigli automatici**: copertura necessaria, riserva sottile, EBITDA negativo/contenuto, incassi posticipati, IVA rilevante
