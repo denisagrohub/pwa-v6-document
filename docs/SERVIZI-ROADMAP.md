@@ -6,6 +6,7 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 
 | Servizio | Stato | Note |
 |---|---|---|
+| Profilo Azienda (Data Core) | ✅ attivo | Anagrafica azienda unica (ragione sociale, P.IVA, sede, ATECO, destinatario report), rubrica clienti/fornitori con autocompletamento in DDT/riserve/articoli, contesto di lavoro "cliente corrente"; hub a tre piani (Gestione / Studio & consulenza / Strumenti); pronto per la sincronizzazione Odoo res.company/res.partner in Fase 3 |
 | PDF Compilatore | ✅ attivo | Compilazione AcroForm, firma, OpenTimestamps, invio SMTP |
 | Contabilità & Previsionale | ✅ attivo | Prima nota in mobilità + previsionale 12 mesi (cash flow, scenari, IVA), report PDF, OpenTimestamps, serie Timestral-ready — vedi sotto |
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |

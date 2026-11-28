@@ -6,6 +6,7 @@ import { renderArchive } from './compilatore.js';
 import { contabFiscalClass, renderContabEvents, renderContabFiscal } from './contab-extra.js';
 import { TESSERACT_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 import { MOVEMENTS, archiveAdd, archivePut, openDb } from './db.js';
+import { profileGet } from './profile.js';
 
 /* ---------- contabilità & previsionale 12 mesi ---------- */
 
@@ -242,7 +243,10 @@ async function contabDownloadAttachment(mv) {
 
 async function renderContab() {
   const s = contabSettings();
-  if (s.company && !$('contab-company').value) $('contab-company').value = s.company;
+  if (!$('contab-company').value) {
+    const prof = await profileGet();
+    $('contab-company').value = s.company || prof.company || '';
+  }
   if (s.tsUrl && $('contab-ts-url')) $('contab-ts-url').value = s.tsUrl;
   $('contab-date').value = new Date().toISOString().slice(0, 10);
   fillContabCats();

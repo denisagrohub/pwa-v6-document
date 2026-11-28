@@ -49,7 +49,7 @@ const state = {
     theme: { primary: '#4338ca', accent: '#d4af37' },
     signEnabled: true,
     otsEnabled: true,
-    services: { pdf: true, analisi: true, bp: true, contab: true, magazzino: true, telefonia: true }
+    services: { pdf: true, analisi: true, bp: true, contab: true, magazzino: true, telefonia: true, profilo: true }
   },
   signTargets: [],
   signQueue: [],
@@ -71,7 +71,7 @@ const $ = (id) => document.getElementById(id);
 function show(screen) {
   for (const s of document.querySelectorAll('.screen')) s.classList.add('hidden');
   $('screen-' + screen).classList.remove('hidden');
-  const titles = { home: 'PDF Compilatore', quiz: 'Compilazione', sign: 'Firma', email: 'Email di invio', settings: 'Impostazioni', analisi: 'Analisi Aziendale', 'analisi-quiz': 'Intervista', 'analisi-result': 'Matrice di Kairos', bp: 'Business Plan', 'bp-quiz': 'Dati del piano', 'bp-result': 'Sostenibilità', contab: 'Contabilità & Previsionale', 'contab-forecast': 'Previsionale 12 mesi', magazzino: 'Magazzino & DDT' };
+  const titles = { home: 'PDF Compilatore', quiz: 'Compilazione', sign: 'Firma', email: 'Email di invio', settings: 'Impostazioni', analisi: 'Analisi Aziendale', 'analisi-quiz': 'Intervista', 'analisi-result': 'Matrice di Kairos', bp: 'Business Plan', 'bp-quiz': 'Dati del piano', 'bp-result': 'Sostenibilità', contab: 'Contabilità & Previsionale', 'contab-forecast': 'Previsionale 12 mesi', magazzino: 'Magazzino & DDT', profile: 'Profilo Azienda' };
   const titleText = $('title-text');
   if (titleText) titleText.textContent = titles[screen] || '';
   const homeBtn = $('btn-home');
@@ -228,7 +228,7 @@ function loadSettings() {
     state.settings.theme = Object.assign({ primary: '#4338ca', accent: '#d4af37' }, state.settings.theme || {});
     if (state.settings.signEnabled === undefined) state.settings.signEnabled = true;
     if (state.settings.otsEnabled === undefined) state.settings.otsEnabled = true;
-    state.settings.services = Object.assign({ pdf: true, analisi: true, bp: true, contab: true, magazzino: true, telefonia: true }, state.settings.services || {});
+    state.settings.services = Object.assign({ pdf: true, analisi: true, bp: true, contab: true, magazzino: true, telefonia: true, profilo: true }, state.settings.services || {});
   } catch (_) { /* ignore */ }
 }
 

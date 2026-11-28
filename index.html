@@ -40,8 +40,12 @@
         </svg>
         <p>Compila i tuoi moduli PDF rispondendo a poche domande e invia tutto via email, direttamente dal telefono.</p>
       </div>
-      <h2 class="services-title">Servizi</h2>
-      <div id="services-grid" class="services-grid"></div>
+      <h2 class="services-title">🏢 Gestione azienda</h2>
+      <div id="services-grid-gestione" class="services-grid"></div>
+      <h2 class="services-title">🧭 Studio &amp; consulenza</h2>
+      <div id="services-grid-studio" class="services-grid"></div>
+      <h2 class="services-title">🔧 Strumenti</h2>
+      <div id="services-grid-util" class="services-grid"></div>
       <div id="card-pdf" class="card">
         <h2>I tuoi moduli PDF</h2>
         <p class="hint">Aggiungi i PDF compilabili una sola volta: restano salvati nell'app anche offline.</p>
@@ -115,7 +119,7 @@
         <h2>🧭 Analisi Aziendale</h2>
         <p class="hint">Prima diagnosi con la <strong>Matrice di Kairos</strong>: raccogli le criticità reali dell’azienda, una alla volta; classificale per impatto e prontezza organizzativa; ottieni il piano di intervento consigliato in un report pronto da inviare.</p>
         <label>Azienda / contesto
-          <input id="analisi-company" type="text" placeholder="Es. Rossi Metallica Srl — reparto produzione">
+          <input id="analisi-company" type="text" list="dl-clienti" placeholder="Es. Rossi Metallica Srl — reparto produzione">
         </label>
         <button id="btn-analisi-start" class="btn btn-primary">▶️ Inizia intervista</button>
       </div>
@@ -469,7 +473,7 @@
         </div>
         <div class="row">
           <label>Fornitore
-            <input id="mag-item-supplier" type="text" placeholder="Es. Fornitore Verde SRL">
+            <input id="mag-item-supplier" type="text" list="dl-fornitori" placeholder="Es. Fornitore Verde SRL">
           </label>
           <label>Email fornitore
             <input id="mag-item-supemail" type="email" inputmode="email" placeholder="ordini@fornitore.it">
@@ -594,7 +598,7 @@
         </div>
         <div class="row">
           <label>Cliente
-            <input id="mag-res-customer" type="text" placeholder="Es. Cliente Bianchi Srl">
+            <input id="mag-res-customer" type="text" list="dl-clienti" placeholder="Es. Cliente Bianchi Srl">
           </label>
           <label>Riferimento
             <input id="mag-res-ref" type="text" placeholder="Es. preventivo PR-2026-014">
@@ -682,7 +686,7 @@
         </div>
         <div class="row">
           <label>Destinatario
-            <input id="mag-ddt-customer" type="text" placeholder="Es. Cliente Bianchi Srl">
+            <input id="mag-ddt-customer" type="text" list="dl-clienti" placeholder="Es. Cliente Bianchi Srl">
           </label>
           <label>P.IVA destinatario
             <input id="mag-ddt-piva" type="text">
@@ -767,6 +771,97 @@
         </div>
         <button id="btn-mag-labels" class="btn btn-primary btn-wide">🖨️ Genera le etichette (PDF)</button>
         <div id="mag-status-labels" class="status hidden"></div>
+      </div>
+    </section>
+
+    <datalist id="dl-clienti"></datalist>
+    <datalist id="dl-fornitori"></datalist>
+
+    <!-- PROFILO AZIENDA -->
+    <section id="screen-profile" class="screen hidden">
+
+      <div class="card">
+        <h2>🏢 Dati azienda</h2>
+        <p class="hint">L'anagrafica unica dell'azienda: viene usata automaticamente da tutti i servizi (report, DDT, magazzino, contabilità) invece di riscriverla ogni volta. In Fase 3 sarà sincronizzata con Odoo.</p>
+        <div class="row">
+          <label>Ragione sociale
+            <input id="prof-company" type="text" placeholder="Es. Rossi Metallica Srl">
+          </label>
+          <label>P.IVA
+            <input id="prof-piva" type="text" placeholder="Es. IT01234567890">
+          </label>
+        </div>
+        <div class="row">
+          <label>Sede
+            <input id="prof-address" type="text" placeholder="Via, CAP, città">
+          </label>
+          <label>Settore / ATECO
+            <input id="prof-sector" type="text" placeholder="Es. Metalmeccanica">
+          </label>
+        </div>
+        <div class="row">
+          <label>Email azienda
+            <input id="prof-email" type="email" inputmode="email" placeholder="info@azienda.it">
+          </label>
+          <label>Telefono
+            <input id="prof-phone" type="tel" inputmode="tel" placeholder="Es. +39 0123 456789">
+          </label>
+        </div>
+        <div class="row">
+          <label>Destinatario predefinito report
+            <input id="prof-recipient" type="email" inputmode="email" placeholder="es. commercialista@studio.it">
+          </label>
+        </div>
+        <button id="btn-prof-save" class="btn btn-primary btn-wide">💾 Salva il profilo azienda</button>
+        <div id="prof-status" class="status hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>👥 Clienti &amp; fornitori</h2>
+        <p class="hint">Rubrica unica: i <strong>clienti</strong> si propongono in DDT, riserve e Analisi Aziendale; i <strong>fornitori</strong> nell'anagrafica articoli e negli ordini d'acquisto.</p>
+        <div class="row">
+          <label>Tipo
+            <select id="prof-party-kind">
+              <option value="cliente">Cliente</option>
+              <option value="fornitore">Fornitore</option>
+            </select>
+          </label>
+          <label>Ragione sociale
+            <input id="prof-party-name" type="text" placeholder="Es. Bianchi Costruzioni Srl">
+          </label>
+        </div>
+        <div class="row">
+          <label>P.IVA / Codice fiscale
+            <input id="prof-party-piva" type="text" placeholder="Es. IT09876543210">
+          </label>
+          <label>Email
+            <input id="prof-party-email" type="email" inputmode="email" placeholder="es. amministrazione@bianchi.it">
+          </label>
+        </div>
+        <div class="row">
+          <label>Indirizzo
+            <input id="prof-party-address" type="text" placeholder="Via, CAP, città">
+          </label>
+          <label>Termini pagamento (gg)
+            <input id="prof-party-terms" type="text" inputmode="numeric" placeholder="Es. 30">
+          </label>
+        </div>
+        <label>Note
+          <input id="prof-party-note" type="text" placeholder="Es. listino 2026, sconto 5%">
+        </label>
+        <button id="btn-prof-party-add" class="btn btn-primary">＋ Aggiungi contatto</button>
+        <div id="prof-party-status" class="status hidden"></div>
+        <ul id="prof-party-list" class="pdf-list"></ul>
+      </div>
+
+      <div class="card">
+        <h2>🧭 Contesto di lavoro</h2>
+        <p class="hint">Il <strong>cliente corrente</strong> precompila l'Analisi Aziendale e i documenti di studio: così l'app distingue il lavoro "sui clienti" dalla gestione della propria azienda.</p>
+        <div class="row">
+          <label>Cliente corrente
+            <select id="prof-current-client"></select>
+          </label>
+        </div>
       </div>
     </section>
 

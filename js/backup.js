@@ -4,7 +4,7 @@ import { renderArchive } from './compilatore.js';
 import { CONTAB_EVENTS_KEY } from './contab-extra.js';
 import { CONTAB_KEY, movAll, renderMovements } from './contab.js';
 import { applyLogo, applyTheme, bytesToB64, hideLoader, loadSettings, showLoader, status } from './core.js';
-import { ARCHIVE, DDTS, ITEMS, MOVEMENTS, RESERVATIONS, STOCK_MOVES, STORE, archiveAll, archivePut, ddtAll, dbAll, dbPut, itemAll, openDb, resAll, smAll, storePut } from './db.js';
+import { ARCHIVE, COMPANY, DDTS, ITEMS, MOVEMENTS, PARTIES, RESERVATIONS, STOCK_MOVES, STORE, archiveAll, archivePut, coGet, ddtAll, dbAll, dbPut, itemAll, openDb, partAll, resAll, smAll, storePut } from './db.js';
 import { renderServices, renderSettings } from './services.js';
 import { MAG_KEY, renderMagazzino } from './magazzino.js';
 
@@ -63,7 +63,7 @@ async function exportBackup() {
   const st = $('backup-status');
   showLoader('Preparo il backup\u2026');
   try {
-    const [pdfs, archive, moves, items, stockmoves, ddts, reservations] = await Promise.all([dbAll(), archiveAll(), movAll(), itemAll(), smAll(), ddtAll(), resAll()]);
+    const [pdfs, archive, moves, items, stockmoves, ddts, reservations, parties, company] = await Promise.all([dbAll(), archiveAll(), movAll(), itemAll(), smAll(), ddtAll(), resAll(), partAll(), coGet('main')]);
     const settings = {};
     for (const k of BACKUP_SETTINGS_KEYS) {
       const raw = localStorage.getItem(k);
@@ -80,6 +80,8 @@ async function exportBackup() {
       stockmoves: backupEncode(stockmoves),
       ddts: backupEncode(ddts),
       reservations: backupEncode(reservations),
+      parties: backupEncode(parties),
+      company: company ? backupEncode([company]) : [],
       settings
     };
     hideLoader();
@@ -90,7 +92,7 @@ async function exportBackup() {
     a.download = 'backup-pwa-v6-' + new Date().toISOString().slice(0, 10) + '.json';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    status(st, '\u2705 Backup esportato: ' + pdfs.length + ' PDF, ' + archive.length + ' documenti in archivio, ' + moves.length + ' movimenti, ' + items.length + ' articoli, ' + stockmoves.length + ' movimenti di magazzino, ' + ddts.length + ' DDT.', 'ok');
+    status(st, '\u2705 Backup esportato: ' + pdfs.length + ' PDF, ' + archive.length + ' documenti in archivio, ' + moves.length + ' movimenti, ' + items.length + ' articoli, ' + stockmoves.length + ' movimenti di magazzino, ' + ddts.length + ' DDT, ' + parties.length + ' clienti/fornitori.', 'ok');
   } catch (err) {
     hideLoader();
     status(st, '\u274c ' + err.message, 'err');
@@ -112,7 +114,9 @@ async function importBackup(file) {
     await dbClear(STOCK_MOVES);
     await dbClear(DDTS);
     await dbClear(RESERVATIONS);
-    let nPdfs = 0, nArch = 0, nMov = 0, nItems = 0, nSm = 0, nDdt = 0, nRes = 0;
+    await dbClear(PARTIES);
+    await dbClear(COMPANY);
+    let nPdfs = 0, nArch = 0, nMov = 0, nItems = 0, nSm = 0, nDdt = 0, nRes = 0, nPart = 0;
     for (const rec of backupDecode(data.pdfs || [])) { await dbPut(rec); nPdfs++; }
     for (const rec of backupDecode(data.archive || [])) { await archivePut(rec); nArch++; }
     for (const rec of backupDecode(data.movements || [])) { await movPut(rec); nMov++; }
@@ -120,6 +124,8 @@ async function importBackup(file) {
     for (const rec of backupDecode(data.stockmoves || [])) { await storePut(STOCK_MOVES, rec); nSm++; }
     for (const rec of backupDecode(data.ddts || [])) { await storePut(DDTS, rec); nDdt++; }
     for (const rec of backupDecode(data.reservations || [])) { await storePut(RESERVATIONS, rec); nRes++; }
+    for (const rec of backupDecode(data.parties || [])) { await storePut(PARTIES, rec); nPart++; }
+    for (const rec of backupDecode(data.company || [])) { await storePut(COMPANY, rec); }
     for (const k of BACKUP_SETTINGS_KEYS) {
       if (data.settings && data.settings[k]) localStorage.setItem(k, JSON.stringify(data.settings[k]));
     }
@@ -132,7 +138,7 @@ async function importBackup(file) {
     await renderMovements();
     await renderMagazzino();
     hideLoader();
-    status(st, '\u2705 Ripristino completato: ' + nPdfs + ' PDF, ' + nArch + ' documenti, ' + nMov + ' movimenti, ' + nItems + ' articoli, ' + nSm + ' movimenti di magazzino, ' + nDdt + ' DDT, ' + nRes + ' riserve.', 'ok');
+    status(st, '\u2705 Ripristino completato: ' + nPdfs + ' PDF, ' + nArch + ' documenti, ' + nMov + ' movimenti, ' + nItems + ' articoli, ' + nSm + ' movimenti di magazzino, ' + nDdt + ' DDT, ' + nRes + ' riserve, ' + nPart + ' clienti/fornitori.', 'ok');
   } catch (err) {
     hideLoader();
     status(st, '\u274c ' + err.message, 'err');

@@ -87,6 +87,17 @@ Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaf
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 
+## Profilo Azienda (Data Core)
+
+Il **secondo piano dell'hub** ("Gestione azienda") si apre con il Profilo Azienda: l'anagrafica unica che tutti i servizi leggono invece di far ridigitare gli stessi dati. Strutturato per la futura sincronizzazione con Odoo (`res.company`/`res.partner`):
+
+1. **Dati azienda**: ragione sociale, P.IVA, sede, settore/ATECO, email, telefono e destinatario predefinito dei report. Magazzino e contabilità precompilano i loro campi dal profilo (che resta la fonte primaria).
+2. **Clienti & fornitori**: rubrica unica con P.IVA, email, termini di pagamento e note; i **clienti** si propongono con l'autocompletamento nel destinatario DDT, nelle riserve materiale e nell'Analisi Aziendale; i **fornitori** nell'anagrafica articoli.
+3. **Contesto di lavoro**: il "cliente corrente" precompila l'Analisi Aziendale — così i servizi di **Studio & consulenza** (Analisi, Business Plan, Cassetto Fiscale) lavorano sui clienti, distinti dalla gestione della propria azienda.
+4. Incluso nel backup/ripristino insieme a tutti gli altri dati.
+
+L'hub è organizzato in **tre piani**: Gestione azienda (Profilo, Contabilità, Magazzino), Studio & consulenza (Analisi, Business Plan, Cassetto Fiscale in arrivo), Strumenti (PDF Compilatore, Telefonia IP). Ogni piano si attiva/disattiva da Impostazioni → Servizi attivi.
+
 ## Magazzino & DDT
 
 Quinto servizio attivo nell'hub, autonomo e allineato ai concetti di `stock.quant`/`stock.move` di Odoo per il futuro collegamento:
@@ -138,7 +149,7 @@ Il service worker precarica tutti i moduli, così l'app resta completamente offl
 
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 127 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13, righe fattura, riserve e riordino, prezzi/fornitori, margini, previsionale fabbisogno e serie Timestral). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 134 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13, righe fattura, riserve e riordino, prezzi/fornitori, margini, previsionale fabbisogno, profilo azienda). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
 - **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili, articoli e movimenti di magazzino, DDT — con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 

@@ -10,10 +10,12 @@ const ITEMS = 'items';
 const STOCK_MOVES = 'stockmoves';
 const DDTS = 'ddts';
 const RESERVATIONS = 'reservations';
+const COMPANY = 'company';
+const PARTIES = 'parties';
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 5);
+    const req = indexedDB.open(DB_NAME, 6);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) {
@@ -36,6 +38,12 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains(RESERVATIONS)) {
         db.createObjectStore(RESERVATIONS, { keyPath: 'id', autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains(COMPANY)) {
+        db.createObjectStore(COMPANY, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(PARTIES)) {
+        db.createObjectStore(PARTIES, { keyPath: 'id', autoIncrement: true });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -151,5 +159,11 @@ const resDelete = (id) => storeDelete(RESERVATIONS, id);
 const ddtAll = () => storeAll(DDTS);
 const ddtAdd = (rec) => storeAdd(DDTS, rec);
 const ddtDelete = (id) => storeDelete(DDTS, id);
+const coGet = (key) => storeAll(COMPANY).then((rows) => rows.find((r) => r.key === key) || null);
+const coPut = (rec) => storePut(COMPANY, rec);
+const partAll = () => storeAll(PARTIES);
+const partAdd = (rec) => storeAdd(PARTIES, rec);
+const partPut = (rec) => storePut(PARTIES, rec);
+const partDelete = (id) => storeDelete(PARTIES, id);
 
-export { ARCHIVE, DB_NAME, DDTS, ITEMS, MOVEMENTS, RESERVATIONS, STOCK_MOVES, STORE, archiveAdd, archiveAll, archiveDelete, archivePut, ddtAdd, ddtAll, ddtDelete, dbAll, dbDelete, dbPut, itemAdd, itemAll, itemDelete, itemPut, openDb, resAdd, resAll, resDelete, smAdd, smAll, smDelete, storeAll, storeDelete, storePut };
+export { ARCHIVE, COMPANY, DB_NAME, DDTS, ITEMS, MOVEMENTS, PARTIES, RESERVATIONS, STOCK_MOVES, STORE, archiveAdd, archiveAll, archiveDelete, archivePut, coGet, coPut, ddtAdd, ddtAll, ddtDelete, dbAll, dbDelete, dbPut, itemAdd, itemAll, itemDelete, itemPut, openDb, partAdd, partAll, partDelete, partPut, resAdd, resAll, resDelete, smAdd, smAll, smDelete, storeAll, storeDelete, storePut };

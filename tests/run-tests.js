@@ -24,7 +24,7 @@ function ok(cond, msg) {
 /* ---------- 1. sintassi ---------- */
 
 console.log('\n[1] node --check sui file JS');
-const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'main.js'];
+const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'profile.js', 'main.js'];
 for (const f of APP_FILES) {
   const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
@@ -112,6 +112,9 @@ const defs = [
   extractFunction('forecastMonthlySeries'),
   extractFunction('forecastCsv'),
   extractFunction('forecastTimestralJson'),
+  extractFunction('profileFallback'),
+  extractFunction('partyLabel'),
+  extractFunction('partyTermsDays'),
   extractConst('CONTAB_CATEGORIES'),
   extractConst('CONTAB_MONTHS'),
   extractConst('CONTAB_FISCAL'),
@@ -158,6 +161,7 @@ const exportsTail = `
   irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus, ean13CheckDigit, genEan13, reservedQty, reorderList,
   shelfBarcode, parseScannedCode, priceHistory, priceStats, supplierPrices, marketGap, marginStats, categoryMargins,
   forecastNeeds, forecastBudget, forecastMonthlySeries, forecastCsv, forecastTimestralJson,
+  profileFallback, partyLabel, partyTermsDays,
   CONTAB_CATEGORIES, CONTAB_FISCAL, state
 });
 `;
@@ -460,6 +464,17 @@ const jf = forecastTimestralJson(fcl, 12, 'Rossi Metallica');
 ok(jf.frequency === 'M' && jf.horizon === 12 && jf.series.length === 12 && jf.detail.length === 1, 'JSON Timestral-ready: frequency/horizon/series/detail');
 ok(forecastBudget(fcl) > 0, 'budget complessivo positivo');
 ok(!forecastNeeds(pmv, scItems, 12, []).find((f) => f.item.id === 2), 'viti senza scarichi e senza fabbisogno \u2192 esclusa dalla previsionale');
+
+console.log('\n[14] Profilo azienda');
+
+const pf = profileFallback({ company: '', piva: 'X' }, { company: 'Contab Srl' }, { company: 'Profilo Srl', piva: 'IT1' });
+ok(pf.company === 'Profilo Srl' && pf.piva === 'IT1', 'profilo ha la precedenza \u2192 ' + pf.company);
+const pf2 = profileFallback({ company: 'Mag Srl' }, { company: 'Contab Srl', piva: 'IT2' }, {});
+ok(pf2.company === 'Mag Srl' && pf2.piva === 'IT2', 'fallback su impostazioni di modulo \u2192 ' + pf2.company);
+ok(profileFallback(null, null, null).company === '', 'nessuna fonte \u2192 stringa vuota');
+ok(partyLabel({ name: 'Bianchi Srl', piva: 'IT098', email: 'a@b.it' }) === 'Bianchi Srl \u00b7 P.IVA IT098 \u00b7 a@b.it', 'etichetta contatto completa');
+ok(partyLabel({ name: 'Rossi' }) === 'Rossi', 'etichetta contatto minima');
+ok(partyTermsDays({ termsDays: '30' }) === 30 && partyTermsDays({ termsDays: 'abc' }) === 0 && partyTermsDays({}) === 0, 'termini pagamento sanitizzati');
 
 /* ---------- esito ---------- */
 

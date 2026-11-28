@@ -5,6 +5,7 @@ import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
 import { parseFatturaPA } from './contab-extra.js';
 import { contabDownscaleImage, contabSettings, movAdd } from './contab.js';
+import { fillPartyDatalists, prefillCompanyFields } from './profile.js';
 import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, itemPut, resAdd, resAll, resDelete, smAdd, smAll, smDelete } from './db.js';
 import { $, JSBARCODE_ALL_URL, JSBARCODE_URL, ZXING_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 
@@ -433,8 +434,9 @@ async function deleteMagMove(id) {
 
 async function renderMagazzino() {
   const s = magSettings();
-  $('mag-company').value = s.company || '';
-  $('mag-piva').value = s.piva || '';
+  await prefillCompanyFields([{ id: 'mag-company', key: 'company' }, { id: 'mag-piva', key: 'piva' }]);
+  $('mag-company').value = $('mag-company').value || s.company || '';
+  $('mag-piva').value = $('mag-piva').value || s.piva || '';
   const whHint = $('mag-item-wh-hint');
   if (whHint) whHint.value = activeWarehouse();
   const [items, moves, ddts, reservations] = await Promise.all([itemAll(), smAll(), ddtAll(), resAll()]);
@@ -461,6 +463,7 @@ async function renderMagazzino() {
   renderMagPrices();
   renderMagMargins();
   renderMagForecast();
+  await fillPartyDatalists();
 }
 
 function fillItemSelects(items) {

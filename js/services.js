@@ -4,60 +4,26 @@ import { renderArchive } from './compilatore.js';
 import { renderContab } from './contab.js';
 import { renderMagazzino } from './magazzino.js';
 import { PROFILE_KEYS, apiBase, applyLogo, extractQuestions, saveSettings, show, state, status } from './core.js';
+import { prefillAnalisi, renderProfile } from './profile.js';
 import { dbAll, dbDelete, dbPut } from './db.js';
 
 /* ---------- servizi ---------- */
 
+const PLANES = [
+  { key: 'gestione', title: '\U0001F3E2 Gestione azienda', grid: 'services-grid-gestione' },
+  { key: 'studio', title: '\U0001F9ED Studio & consulenza', grid: 'services-grid-studio' },
+  { key: 'util', title: '\U0001F527 Strumenti', grid: 'services-grid-util' }
+];
+
 const SERVICES = [
-  {
-    id: 'pdf',
-    name: 'PDF Compilatore',
-    glyph: '\ud83d\udcc4',
-    gradient: 'svc-indigo',
-    available: true,
-    hint: 'Compila moduli e invia via email'
-  },
-  {
-    id: 'analisi',
-    name: 'Analisi Aziendale',
-    glyph: '\ud83d\udcca',
-    gradient: 'svc-indigo',
-    available: true,
-    hint: 'Diagnosi Kairos e piano di intervento'
-  },
-  {
-    id: 'bp',
-    name: 'Business Plan',
-    glyph: '\ud83d\udcc8',
-    gradient: 'svc-gold',
-    available: true,
-    hint: 'VAN, TIR, Payback e DSCR del progetto'
-  },
-  {
-    id: 'contab',
-    name: 'Contabilità & Previsionale',
-    glyph: '\ud83d\udcb0',
-    gradient: 'svc-gold',
-    available: true,
-    hint: 'Prima nota, cash flow e budget a 12 mesi'
-  },
-  {
-    id: 'magazzino',
-    name: 'Magazzino & DDT',
-    glyph: '\ud83d\udce6',
-    gradient: 'svc-indigo',
-    available: true,
-    hint: 'Articoli, giacenze, movimenti e DDT in PDF'
-  },
-    { id: 'telefonia', name: 'Telefonia IP', glyph: '\ud83d\udcde', gradient: 'svc-indigo', available: true, hint: 'Chiamate VoIP con Linphone (app open source)' },
-  {
-    id: 'cassetto-fiscale',
-    name: 'Valutazione Cassetto Fiscale',
-    glyph: '\ud83d\uddc2\ufe0f',
-    gradient: 'svc-gold',
-    available: false,
-    hint: 'In arrivo'
-  }
+  { id: 'profilo', plane: 'gestione', name: 'Profilo Azienda', glyph: '\ud83c\udfe2', gradient: 'svc-gold', available: true, hint: 'Anagrafica unica, clienti e fornitori (Data Core)' },
+  { id: 'contab', plane: 'gestione', name: 'Contabilit\u00e0 & Previsionale', glyph: '\ud83d\udcb0', gradient: 'svc-gold', available: true, hint: 'Prima nota, cash flow e budget a 12 mesi' },
+  { id: 'magazzino', plane: 'gestione', name: 'Magazzino & DDT', glyph: '\ud83d\udce6', gradient: 'svc-indigo', available: true, hint: 'Articoli, giacenze, movimenti e DDT in PDF' },
+  { id: 'analisi', plane: 'studio', name: 'Analisi Aziendale', glyph: '\ud83d\udcca', gradient: 'svc-indigo', available: true, hint: 'Diagnosi Kairos e piano di intervento sui clienti' },
+  { id: 'bp', plane: 'studio', name: 'Business Plan', glyph: '\ud83d\udcc8', gradient: 'svc-gold', available: true, hint: 'VAN, TIR, Payback e DSCR del progetto' },
+  { id: 'cassetto-fiscale', plane: 'studio', name: 'Valutazione Cassetto Fiscale', glyph: '\ud83d\uddc2\ufe0f', gradient: 'svc-gold', available: false, hint: 'In arrivo' },
+  { id: 'pdf', plane: 'util', name: 'PDF Compilatore', glyph: '\ud83d\udcc4', gradient: 'svc-indigo', available: true, hint: 'Compila moduli e invia via email' },
+  { id: 'telefonia', plane: 'util', name: 'Telefonia IP', glyph: '\ud83d\udcde', gradient: 'svc-indigo', available: true, hint: 'Chiamate VoIP con Linphone (app open source)' }
 ];
 
 function serviceEnabled(id) {
@@ -65,29 +31,30 @@ function serviceEnabled(id) {
 }
 
 function renderServices() {
-  const grid = $('services-grid');
-  if (!grid) return;
-  grid.innerHTML = '';
-  const active = SERVICES.filter((s) => serviceEnabled(s.id));
-  for (const s of active) {
-    const tile = document.createElement('button');
-    tile.className = 'service-tile';
-    tile.type = 'button';
-    const icon = document.createElement('span');
-    icon.className = 'service-icon ' + (s.gradient || 'svc-indigo');
-    icon.textContent = s.glyph;
-    const label = document.createElement('span');
-    label.className = 'service-label';
-    label.textContent = s.name;
-    tile.appendChild(icon);
-    tile.appendChild(label);
-    if (!s.available) {
-      tile.disabled = true;
-      tile.classList.add('service-soon');
-      tile.title = 'Servizio in arrivo';
+  for (const p of PLANES) {
+    const grid = $(p.grid);
+    if (!grid) continue;
+    grid.innerHTML = '';
+    for (const s of SERVICES.filter((s) => s.plane === p.key && serviceEnabled(s.id))) {
+      const tile = document.createElement('button');
+      tile.className = 'service-tile';
+      tile.type = 'button';
+      const icon = document.createElement('span');
+      icon.className = 'service-icon ' + (s.gradient || 'svc-indigo');
+      icon.textContent = s.glyph;
+      const label = document.createElement('span');
+      label.className = 'service-label';
+      label.textContent = s.name;
+      tile.appendChild(icon);
+      tile.appendChild(label);
+      if (!s.available) {
+        tile.disabled = true;
+        tile.classList.add('service-soon');
+        tile.title = 'Servizio in arrivo';
+      }
+      tile.addEventListener('click', () => openService(s));
+      grid.appendChild(tile);
     }
-    tile.addEventListener('click', () => openService(s));
-    grid.appendChild(tile);
   }
   const pdfOn = serviceEnabled('pdf');
   $('card-pdf').classList.toggle('hidden', !pdfOn);
@@ -95,8 +62,14 @@ function renderServices() {
 }
 
 function openService(s) {
+  if (s.id === 'profilo') {
+    show('profile');
+    renderProfile();
+    return;
+  }
   if (s.id === 'analisi') {
     show('analisi');
+    prefillAnalisi();
     return;
   }
   if (s.id === 'bp') {
@@ -135,7 +108,16 @@ function renderServiceSettings() {
   const wrap = $('services-settings');
   if (!wrap) return;
   wrap.innerHTML = '';
+  let lastPlane = null;
   for (const s of SERVICES) {
+    if (s.plane !== lastPlane) {
+      lastPlane = s.plane;
+      const head = document.createElement('div');
+      head.className = 'pdf-meta';
+      head.style.margin = '6px 0 2px';
+      head.textContent = (PLANES.find((p) => p.key === s.plane) || {}).title || '';
+      wrap.appendChild(head);
+    }
     const row = document.createElement('label');
     row.className = 'check-row';
     const input = document.createElement('input');
@@ -270,4 +252,4 @@ async function testApi() {
   }
 }
 
-export { SERVICES, addPdfFiles, applySettingsFromForm, openService, renderHome, renderServiceSettings, renderServices, renderSettings, serviceEnabled, testApi };
+export { PLANES, SERVICES, addPdfFiles, applySettingsFromForm, openService, renderHome, renderServiceSettings, renderServices, renderSettings, serviceEnabled, testApi };

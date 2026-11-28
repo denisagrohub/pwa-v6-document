@@ -10,6 +10,7 @@ import { addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWare
 import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
+import { addParty, profileSave } from './profile.js';
 
 /* ---------- init ---------- */
 
@@ -121,6 +122,8 @@ function bind() {
   $('btn-mag-fc-csv').addEventListener('click', () => downloadMagForecast('csv'));
   $('btn-mag-fc-json').addEventListener('click', () => downloadMagForecast('json'));
   $('mag-fc-months').addEventListener('change', renderMagForecast);
+  $('btn-prof-save').addEventListener('click', profileSave);
+  $('btn-prof-party-add').addEventListener('click', addParty);
   $('btn-backup-export').addEventListener('click', exportBackup);
   $('btn-backup-import').addEventListener('click', () => $('backup-input').click());
   $('backup-input').addEventListener('change', (e) => {
