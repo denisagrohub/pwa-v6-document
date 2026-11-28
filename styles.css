@@ -644,3 +644,66 @@ input[type="color"] {
   .services-grid { grid-template-columns: repeat(3, 1fr); }
   .service-icon { width: 54px; height: 54px; }
 }
+
+/* ---------- analisi aziendale: matrice di Kairos ---------- */
+
+.kairos-matrix {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.kx-quadrant {
+  border-radius: 12px;
+  padding: 12px 14px;
+  min-height: 128px;
+  border: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kx-quadrant .kx-title { font-weight: 700; font-size: 0.9rem; }
+.kx-quadrant .kx-sub { font-size: 0.68rem; color: var(--muted); margin-bottom: 6px; }
+.kx-chips { display: flex; flex-direction: column; gap: 5px; }
+
+.kx-chip {
+  font-size: 0.78rem;
+  line-height: 1.3;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.kx-kairos { background: #e9eafc; border-color: #4338ca; }
+.kx-kairos .kx-title { color: #4338ca; }
+.kx-prepara { background: #dfe1f2; border-color: #6467c9; }
+.kx-prepara .kx-title { color: #312e81; }
+.kx-quickwin { background: #f8f0da; border-color: #c9a227; }
+.kx-quickwin .kx-title { color: #8a6d14; }
+.kx-nonprior { background: #ebecf0; border-color: #9aa3bd; }
+.kx-nonprior .kx-title { color: #5a627a; }
+
+@media (prefers-color-scheme: dark) {
+  .kx-kairos { background: #232849; border-color: #6366f1; }
+  .kx-kairos .kx-title { color: #c7cbff; }
+  .kx-prepara { background: #1d2140; border-color: #4b5098; }
+  .kx-prepara .kx-title { color: #a5aaf5; }
+  .kx-quickwin { background: #332c14; border-color: #c9a227; }
+  .kx-quickwin .kx-title { color: #e2c25c; }
+  .kx-nonprior { background: #191d33; border-color: #3a4370; }
+  .kx-nonprior .kx-title { color: #9aa3bd; }
+  .kx-chip { background: rgba(0, 0, 0, 0.25); }
+}
+
+.kairos-caption { margin-top: 10px; font-size: 0.75rem; text-align: center; }
+
+.analisi-plan { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; }
+.analisi-plan > li { font-size: 0.88rem; }
+.analisi-plan > li > ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.analisi-plan > li > ul > li { font-size: 0.82rem; color: var(--text); }

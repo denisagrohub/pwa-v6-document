@@ -108,6 +108,69 @@
       </div>
     </section>
 
+    <!-- ANALISI AZIENDALE: SETUP -->
+    <section id="screen-analisi" class="screen hidden">
+      <div class="card">
+        <h2>🧭 Analisi Aziendale</h2>
+        <p class="hint">Prima diagnosi con la <strong>Matrice di Kairos</strong>: raccogli le criticità reali dell’azienda, una alla volta; classificale per impatto e prontezza organizzativa; ottieni il piano di intervento consigliato in un report pronto da inviare.</p>
+        <label>Azienda / contesto
+          <input id="analisi-company" type="text" placeholder="Es. Rossi Metallica Srl — reparto produzione">
+        </label>
+        <button id="btn-analisi-start" class="btn btn-primary">▶️ Inizia intervista</button>
+      </div>
+    </section>
+
+    <!-- ANALISI AZIENDALE: INTERVISTA -->
+    <section id="screen-analisi-quiz" class="screen hidden">
+      <div class="progress-wrap">
+        <div class="progress-bar"><div id="analisi-progress-fill"></div></div>
+        <span id="analisi-progress-text">1</span>
+      </div>
+      <div class="card">
+        <p id="analisi-q-type" class="q-type"></p>
+        <h2 id="analisi-q-label">Domanda</h2>
+        <p id="analisi-q-hint" class="hint"></p>
+        <div id="analisi-q-area"></div>
+        <div class="row space-between">
+          <button id="btn-analisi-back" class="btn btn-secondary">← Indietro</button>
+          <div id="analisi-nav" class="row"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ANALISI AZIENDALE: MATRICE + INVIO -->
+    <section id="screen-analisi-result" class="screen hidden">
+      <div class="card">
+        <h2>Matrice di Kairos</h2>
+        <p id="analisi-summary" class="hint"></p>
+        <div class="kairos-matrix">
+          <div class="kx-quadrant kx-prepara"><span class="kx-title">Prepara le condizioni</span><span class="kx-sub">Impatto alto · Prontezza bassa</span><div class="kx-chips" id="kx-prepara"></div></div>
+          <div class="kx-quadrant kx-kairos"><span class="kx-title">Kairós Autentico</span><span class="kx-sub">Impatto alto · Prontezza alta</span><div class="kx-chips" id="kx-kairos"></div></div>
+          <div class="kx-quadrant kx-nonprior"><span class="kx-title">Non prioritario</span><span class="kx-sub">Impatto basso · Prontezza bassa</span><div class="kx-chips" id="kx-nonprior"></div></div>
+          <div class="kx-quadrant kx-quickwin"><span class="kx-title">Quick Win</span><span class="kx-sub">Impatto basso · Prontezza alta</span><div class="kx-chips" id="kx-quickwin"></div></div>
+        </div>
+        <p class="hint kairos-caption">Prontezza → cresce verso destra · Impatto ↑ cresce verso l’alto</p>
+        <h2>Piano di intervento consigliato</h2>
+        <ol id="analisi-plan" class="analisi-plan"></ol>
+      </div>
+      <div class="card">
+        <h2>Report enterprise</h2>
+        <p class="hint">Il report PDF (design indaco/oro) viene generato, certificato su blockchain con OpenTimestamps e inviato via email, poi salvato nell’archivio.</p>
+        <label>Destinatario
+          <input id="analisi-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="analisi-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="analisi-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-analisi-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia report</button>
+        <button id="btn-analisi-download" class="btn btn-secondary btn-wide">⬇️ Scarica il report PDF</button>
+        <div id="analisi-status" class="status hidden"></div>
+      </div>
+    </section>
+
     <!-- EMAIL + INVIO -->
     <section id="screen-email" class="screen hidden">
       <div class="card">

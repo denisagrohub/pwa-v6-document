@@ -9,7 +9,7 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 | PDF Compilatore | ✅ attivo | Compilazione AcroForm, firma, OpenTimestamps, invio SMTP |
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |
 | Business Plan / Project Finance | ⬜ da definire | Presente su v6impresa.it; possibile collegamento futuro |
-| Analisi aziendale | ⬜ da definire | Presente su v6impresa.it |
+| Analisi aziendale | ✅ attivo | Intervista guidata una domanda alla volta, Matrice di Kairos (Impatto × Prontezza), report PDF enterprise, OpenTimestamps, email — vedi sotto |
 
 Sito di riferimento: https://www.v6impresa.it (business-plan, analisi-aziendale, ricambio-generazionale, acquisto-tee, esg, team-building, formazione-aziendale, kaizen-lean, project-finance, partnership).
 
@@ -71,3 +71,16 @@ Opzioni di collegamento della PWA:
 - [ ] Conferma: partire dalla Fase 1
 - [ ] Secondo servizio: da elencare
 - [ ] Repo del sito v6impresa.it per eventuale integrazione/collegamento
+
+---
+
+## Servizio: Analisi Aziendale — ✅ attivo
+
+Implementato in autonomia (2026-11), metodologia Kairos di v6impresa.it:
+
+- **Intervista**: criticità inserite una alla volta; per ognuna l'app chiede impatto (alto/basso) e prontezza (alta/bassa); navigazione indietro per correzione
+- **Matrice di Kairos 2×2**: Impatto × Prontezza → quadranti Kairos / Quick win / Prepara / Non prioritario
+- **Piano di intervento** ordinato per priorità dei quadranti
+- **Report PDF enterprise** generato lato browser (pdf-lib): intestazione indaco+oro, matrice, piano, disclaimer
+- **Certificazione OpenTimestamps** dell'hash del report, **invio email automatico** (PDF + `.ots`), **archivio** in `Analisi {Azienda}`
+- Completamente client-side: le criticità aziendali non lasciano il dispositivo se non nell'email scelta dall'utente

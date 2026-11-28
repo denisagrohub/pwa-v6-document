@@ -66,6 +66,23 @@ Se preferisci servire la PWA da un host statico separato (GitHub Pages, Netlify)
 
 La home mostra una **griglia di icone** (stile iOS) con i servizi attivi. In **Impostazioni → Servizi attivi** scegli quali icone mostrare. Il primo servizio è **PDF Compilatore** (tocca l'icona per andare ai moduli); altri servizi (firma remota, scansione, rubrica) sono già predisposti come "in arrivo" e verranno attivati uno alla volta.
 
+## Analisi Aziendale (Matrice di Kairos)
+
+Secondo servizio attivo nell'hub. Percorso completamente autonomo, ispirato alla metodologia di [v6impresa.it/analisi-aziendale](https://www.v6impresa.it/analisi-aziendale):
+
+1. **Intervista guidata**: si inserisce il nome dell'azienda e l'app pone le criticità **una domanda alla volta** (testo libero), poi per ciascuna chiede **impatto** (alto/basso) e **prontezza** (alta/bassa), con possibilità di tornare indietro.
+2. **Matrice di Kairos**: le criticità vengono classificate in una matrice 2×2 Impatto × Prontezza:
+   - 🟣 **Kairos** (alto impatto + alta prontezza) → agire subito
+   - 🟡 **Quick win** (basso impatto + alta prontezza) → facile, immediato
+   - 🔵 **Prepara** (alto impatto + bassa prontezza) → pianificare
+   - ⚪ **Non prioritario** (basso impatto + bassa prontezza) → monitorare
+3. **Piano di intervento**: elenco numerato ordinato per priorità (Kairos → Quick win → Prepara → Non prioritario).
+4. **Report PDF enterprise**: intestazione indaco + riga oro, matrice 2×2, piano d'azione, disclaimer; generato nel browser con pdf-lib.
+5. **Certificazione OpenTimestamps** dell'hash del report + **invio email automatico** con PDF e prova `.ots` allegati.
+6. **Archivio** nella cartella di progetto `Analisi {Azienda}`.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
+
 ## Archivio per progetto
 
 Ogni invio viene salvato in IndexedDB nella **cartella del progetto** scelto in home (es. "Cliente Rossi — 2025"). Dall'archivio puoi rivedere data/ora, stato di invio, scaricare o ricondividere i PDF e le prove `.ots`, oppure eliminare la sessione.
