@@ -98,6 +98,10 @@ Quinto servizio attivo nell'hub, autonomo e allineato ai concetti di `stock.quan
 5. **PDF enterprise**: il DDT viene generato in PDF con tutti i campi obbligatori del D.P.R. 472/96 (progressivo, data, parti, descrizione e quantità dei beni, causale, aspetto, colli), tabella zebra indaco/oro e firme mittente/vettore/destinatario.
 6. **Certificazione e invio**: OpenTimestamps (`.ots`), invio email via SMTP e archivio in `Magazzino DDT {Azienda}`.
 7. **Integrazione contabile opzionale**: il totale del DDT può registrarsi in prima nota (entrata, vendite) con un tocco.
+8. **Più magazzini**: deposito, punto vendita, cantiere… ogni giacenza e movimento è per magazzino (magazzino attivo selezionabile, totale complessivo sempre visibile).
+9. **Ubicazioni**: ogni articolo ha ubicazione (scaffale/cella), mostrata in anagrafica, giacenze ed etichette.
+10. **📥 Carico automatico da fattura fornitore**: importa una FatturaPA XML e le righe di dettaglio diventano articoli (se nuovi, con costo, IVA e codice a barre automatici) e movimenti di carico con le quantità della fattura; registrazione opzionale in prima nota del totale.
+11. **🏷 Etichette & codici a barre**: EAN-13 automatico per articolo (intervallo interno 2xx con cifra di controllo ISO), etichette PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e barcode stampabile ([JsBarcode](https://github.com/lindell/JsBarcode), MIT).
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi** (magazzino).
 
@@ -123,7 +127,7 @@ Il service worker precarica tutti i moduli, così l'app resta completamente offl
 
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 82 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 93 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13 e righe fattura). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
 - **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili, articoli e movimenti di magazzino, DDT — con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 

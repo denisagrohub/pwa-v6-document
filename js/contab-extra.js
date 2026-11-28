@@ -101,9 +101,19 @@ function parseFatturaPA(text) {
   const description = descBits.join(' ') || 'Fattura ' + number;
   let date = pick('Data') || null;
   if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) date = null;
+  const lines = [];
+  for (const dl of Array.from(doc.getElementsByTagName('DettaglioLinee'))) {
+    const g = (tag) => {
+      const e = dl.getElementsByTagName(tag);
+      return e.length ? (e[0].textContent || '').trim() : '';
+    };
+    const qty = parseFloat(g('Quantita').replace(',', '.'));
+    const unitPrice = parseFloat(g('PrezzoUnitario').replace(',', '.'));
+    lines.push({ desc: g('Descrizione'), qty: isNaN(qty) ? 1 : qty, unitPrice: isNaN(unitPrice) ? 0 : unitPrice, vat: parseFloat(g('AliquotaIVA').replace(',', '.')) || vatPct });
+  }
   if (!supplier && !total) throw new Error('FatturaPA non riconosciuta');
   if (!total) throw new Error('ImportoTotaleDocumento mancante');
-  return { supplier, number, date, total, vatPct, description };
+  return { supplier, number, date, total, vatPct, description, lines };
 }
 
 function parseBankCsv(text) {

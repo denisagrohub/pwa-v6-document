@@ -6,7 +6,7 @@ import { bpBack, downloadBpReport, sendBp, startBp } from './bp.js';
 import { confirmSignature, downloadPdfs, nextQuestion, prevQuestion, sendEmail, sharePdfs, signPad, skipQuestion, skipSignature, startQuiz, updateFallback } from './compilatore.js';
 import { addContabEvent, contabRegisterImportRows, downloadContabIcs, downloadExpenseReport, exportAccountantZip, handleContabImport } from './contab-extra.js';
 import { addContabMovement, contabDownloadSeries, contabRequestForecast, contabSaveSettings, contabSeries, contabSettings, downloadContabReport, fillContabCats, handleContabFile, handleContabPhoto, renderContabForecast, sendContab } from './contab.js';
-import { addMagDdtRow, addMagItem, addMagMovement, createDdt, downloadDdt, handleMagAttach, magSaveSettings, renderMagMovType, sendDdt } from './magazzino.js';
+import { addMagDdtRow, addMagItem, addMagMovement, addMagWarehouse, createDdt, downloadDdt, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, registerInvoiceLines, renderMagMovType, renderMagazzino, sendDdt, setMagWarehouse } from './magazzino.js';
 import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
@@ -99,6 +99,19 @@ function bind() {
   $('btn-mag-ddt-create').addEventListener('click', createDdt);
   $('btn-mag-ddt-send').addEventListener('click', sendDdt);
   $('btn-mag-ddt-download').addEventListener('click', downloadDdt);
+  $('mag-warehouse').addEventListener('change', (e) => {
+    setMagWarehouse(e.target.value);
+    renderMagazzino();
+  });
+  $('btn-mag-warehouse-add').addEventListener('click', addMagWarehouse);
+  $('btn-mag-import-inv').addEventListener('click', () => $('mag-import-inv-input').click());
+  $('mag-import-inv-input').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    handleMagInvoiceImport(f);
+  });
+  $('btn-mag-import-register').addEventListener('click', registerInvoiceLines);
+  $('btn-mag-labels').addEventListener('click', generateLabelsPdf);
   $('btn-backup-export').addEventListener('click', exportBackup);
   $('btn-backup-import').addEventListener('click', () => $('backup-input').click());
   $('backup-input').addEventListener('change', (e) => {

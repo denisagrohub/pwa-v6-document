@@ -460,6 +460,14 @@
           </label>
         </div>
         <div class="row">
+          <label>Ubicazione
+            <input id="mag-item-loc" type="text" placeholder="Es. scaffale A4 / cella 12">
+          </label>
+          <label>Magazzino
+            <input type="text" id="mag-item-wh-hint" readonly>
+          </label>
+        </div>
+        <div class="row">
           <label>Costo unitario €
             <input id="mag-item-cost" type="text" inputmode="decimal" placeholder="Es. 12,50">
           </label>
@@ -480,8 +488,25 @@
         <ul id="mag-items-list" class="pdf-list"></ul>
       </div>
       <div class="card">
+        <h2>🏢 Magazzini</h2>
+        <p class="hint">Più magazzini (deposito, punto vendita, cantiere…): le giacenze e i movimenti si registrano nel magazzino attivo. Ogni articolo ha la sua ubicazione.</p>
+        <ul id="mag-warehouse-list" class="pdf-list"></ul>
+        <div class="row">
+          <label>Nuovo magazzino
+            <input id="mag-warehouse-new" type="text" placeholder="Es. Deposito Est">
+          </label>
+          <button id="btn-mag-warehouse-add" class="btn btn-secondary">＋ Crea magazzino</button>
+        </div>
+        <div id="mag-status-wh" class="status hidden"></div>
+      </div>
+      <div class="card">
         <h2>Giacenze</h2>
-        <p class="hint">Giacenza calcolata sui movimenti: carico (+), scarico (−) e rettifiche d'inventario.</p>
+        <div class="row">
+          <label>Magazzino attivo
+            <select id="mag-warehouse"></select>
+          </label>
+        </div>
+        <p class="hint">Giacenza calcolata sui movimenti del magazzino attivo: carico (+), scarico (−) e rettifiche d'inventario.</p>
         <ul id="mag-stock-list" class="pdf-list"></ul>
       </div>
       <div class="card">
@@ -525,6 +550,19 @@
         <button id="btn-mag-mov-add" class="btn btn-primary">＋ Registra movimento</button>
         <div id="mag-status-mov" class="status hidden"></div>
         <ul id="mag-moves-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>📥 Carico automatico da fattura fornitore</h2>
+        <p class="hint">Importa una <strong>FatturaPA XML</strong>: le righe di dettaglio diventano articoli (se non esistono) con costo, IVA e codice a barre automatici, e vengono caricate a magazzino con le quantità della fattura. Opzionale: registrazione in prima nota del totale.</p>
+        <button id="btn-mag-import-inv" class="btn btn-secondary btn-wide">📄 Importa fattura fornitore (XML)</button>
+        <input id="mag-import-inv-input" type="file" accept=".xml,application/xml,text/xml" class="hidden">
+        <div id="mag-status-import" class="status hidden"></div>
+        <ul id="mag-import-list" class="pdf-list"></ul>
+        <label class="check-row">
+          <input id="mag-import-contab" type="checkbox" checked>
+          <span>💰 Registra il totale in prima nota (uscita, materia prima)</span>
+        </label>
+        <button id="btn-mag-import-register" class="btn btn-primary btn-wide hidden">＋ Registra il carico a magazzino</button>
       </div>
       <div class="card">
         <h2>🚚 Nuovo DDT</h2>
@@ -604,6 +642,20 @@
         <button id="btn-mag-ddt-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia il DDT</button>
         <button id="btn-mag-ddt-download" class="btn btn-secondary btn-wide">⬇️ Scarica il DDT in PDF</button>
         <div id="mag-send-status" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>🏷 Etichette & codici a barre</h2>
+        <p class="hint">Codice <strong>EAN-13</strong> assegnato automaticamente a ogni articolo (intervallo interno 2xx, con cifra di controllo ISO). Etichette pronte in PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e codice a barre stampabile.</p>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-label-item"></select>
+          </label>
+          <label>Copie per articolo
+            <input id="mag-label-copies" type="text" inputmode="numeric" value="1">
+          </label>
+        </div>
+        <button id="btn-mag-labels" class="btn btn-primary btn-wide">🖨️ Genera le etichette (PDF)</button>
+        <div id="mag-status-labels" class="status hidden"></div>
       </div>
     </section>
 

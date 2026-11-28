@@ -95,6 +95,8 @@ const defs = [
   extractFunction('ddtTotal'),
   extractFunction('formatDdtNumber'),
   extractFunction('stockStatus'),
+  extractFunction('ean13CheckDigit'),
+  extractFunction('genEan13'),
   extractConst('CONTAB_CATEGORIES'),
   extractConst('CONTAB_MONTHS'),
   extractConst('CONTAB_FISCAL'),
@@ -138,7 +140,7 @@ const exportsTail = `
   bpNum, fmtEur, fmtNum, parseReceipt, contabCompute, contabFiscalClass,
   parseFatturaPA, parseBankCsv, contabDeadlines, contabGcalUrl, buildIcs,
   bytesToB64, b64ToBytes, backupEncode, backupDecode, annuityPayment,
-  irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus,
+  irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus, ean13CheckDigit, genEan13,
   CONTAB_CATEGORIES, CONTAB_FISCAL, state
 });
 `;
@@ -329,6 +331,34 @@ ok(stockStatus(its[0], 0).key === 'out', 'qta 0 \u2192 esaurito');
 ok(stockStatus(its[0], 5).key === 'low', 'qta < scorta minima \u2192 sotto scorta');
 ok(stockStatus(its[0], 12).key === 'ok', 'qta >= scorta minima \u2192 disponibile');
 ok(stockStatus(its[1], 3).key === 'ok', 'senza scorta minima e qta > 0 \u2192 disponibile');
+
+/* ---------- 11. magazzino avanzato: magazzini, EAN-13, righe fattura ---------- */
+
+console.log('\n[11] Magazzino avanzato');
+ok(stockQty([{ itemId: 1, type: 'carico', qty: 10, warehouse: 'Centrale' }, { itemId: 1, type: 'carico', qty: 5, warehouse: 'Deposito Est' }], 1, 'Centrale') === 10, 'giacenza per magazzino Centrale \u2192 10');
+ok(stockQty([{ itemId: 1, type: 'carico', qty: 10, warehouse: 'Centrale' }, { itemId: 1, type: 'carico', qty: 5, warehouse: 'Deposito Est' }], 1) === 15, 'giacenza totale senza filtro \u2192 15');
+ok(ean13CheckDigit('400638133393') === 1, 'cifra di controllo EAN-13 di 400638133393 \u2192 1');
+ok(ean13CheckDigit('200000000000') === 8, 'cifra di controllo interno \u2192 8');
+ok(ean13CheckDigit('123') === null, 'input non a 12 cifre \u2192 null');
+ok(genEan13(1) === '2000000000015', 'barcode articolo 1 \u2192 ' + genEan13(1));
+ok(genEan13(42).length === 13 && genEan13(42).startsWith('2' + String(42).padStart(11, '0')), 'barcode articolo 42 ben formato');
+const fattXml = `<?xml version="1.0" encoding="UTF-8"?>
+<FatturaElettronica xmlns="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2">
+  <FatturaElettronicaHeader><CedentePrestatore><DatiAnagrafici><Anagrafica><Denominazione>Fornitore Verde SRL</Denominazione></Anagrafica></DatiAnagrafici></CedentePrestatore></FatturaElettronicaHeader>
+  <FatturaElettronicaBody>
+    <DatiGeneraliDocumento><TipoDocumento>TD01</TipoDocumento><Numero>77</Numero><Data>2026-03-02</Data><ImportoTotaleDocumento>1.220,00</ImportoTotaleDocumento></DatiGeneraliDocumento>
+    <DatiBeniServizi>
+      <DettaglioLinee><Descrizione>Lamiera zincata 2 mm</Descrizione><Quantita>25.00</Quantita><PrezzoUnitario>10,00</PrezzoUnitario><AliquotaIVA>22.00</AliquotaIVA></DettaglioLinee>
+      <DettaglioLinee><Descrizione>Viti inox M8</Descrizione><Quantita>100.00</Quantita><PrezzoUnitario>0,50</PrezzoUnitario><AliquotaIVA>22.00</AliquotaIVA></DettaglioLinee>
+      <DatiRiepilogo><Aliquota>22.00</Aliquota><Imposta>220.00</Imposta></DatiRiepilogo>
+    </DatiBeniServizi>
+  </FatturaElettronicaBody>
+</FatturaElettronica>`;
+const fatt = parseFatturaPA(fattXml);
+ok(fatt.lines.length === 2, 'righe fattura estratte \u2192 ' + fatt.lines.length);
+ok(fatt.lines[0].desc === 'Lamiera zincata 2 mm' && fatt.lines[0].qty === 25 && fatt.lines[0].unitPrice === 10, 'riga 1: desc/qty/prezzo \u2192 ' + JSON.stringify(fatt.lines[0]));
+ok(fatt.lines[1].unitPrice === 0.5 && fatt.lines[1].vat === 22, 'riga 2: prezzo decimale e IVA \u2192 ' + fatt.lines[1].unitPrice + '/' + fatt.lines[1].vat);
+ok(fatt.supplier === 'Fornitore Verde SRL' && fatt.total === 1220, 'dati fattura invariati con righe');
 
 /* ---------- esito ---------- */
 

@@ -3,9 +3,10 @@
 import { renderArchive } from './compilatore.js';
 import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
+import { parseFatturaPA } from './contab-extra.js';
 import { contabDownscaleImage, contabSettings, movAdd } from './contab.js';
 import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, smAdd, smAll, smDelete } from './db.js';
-import { $, apiBase, bytesToB64, hideLoader, loadPdfLib, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
+import { $, JSBARCODE_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 
 /* ---------- impostazioni ---------- */
 
@@ -28,12 +29,66 @@ function magSaveSettings() {
   return s;
 }
 
+function magWarehouses() {
+  const s = magSettings();
+  const list = Array.isArray(s.warehouses) && s.warehouses.length ? s.warehouses : ['Centrale'];
+  return list;
+}
+
+function activeWarehouse() {
+  const s = magSettings();
+  const list = magWarehouses();
+  return list.includes(s.active) ? s.active : list[0];
+}
+
+function setMagWarehouse(w) {
+  const s = magSettings();
+  localStorage.setItem(MAG_KEY, JSON.stringify(Object.assign({}, s, { active: w })));
+}
+
+async function addMagWarehouse() {
+  const st = $('mag-status-wh');
+  const name = $('mag-warehouse-new').value.trim();
+  if (!name) { status(st, 'Indica il nome del magazzino.', 'err'); return; }
+  const list = magWarehouses();
+  if (list.includes(name)) { status(st, 'Magazzino già presente.', 'err'); return; }
+  const s = magSettings();
+  localStorage.setItem(MAG_KEY, JSON.stringify(Object.assign({}, s, { warehouses: list.concat([name]) })));
+  $('mag-warehouse-new').value = '';
+  status(st, '\u2705 Magazzino \u201c' + name + '\u201d creato.', 'ok');
+  await renderMagazzino();
+}
+
+async function removeMagWarehouse(name) {
+  const list = magWarehouses();
+  if (list.length <= 1) { alert('Serve almeno un magazzino.'); return; }
+  const moves = await smAll();
+  if (moves.some((m) => m.warehouse === name)) { alert('Il magazzino ha movimenti: elimina o sposta i movimenti prima di rimuoverlo.'); return; }
+  const s = magSettings();
+  const next = list.filter((w) => w !== name);
+  localStorage.setItem(MAG_KEY, JSON.stringify(Object.assign({}, s, { warehouses: next, active: s.active === name ? next[0] : s.active })));
+  await renderMagazzino();
+}
+
 /* ---------- helper puri ---------- */
 
-function stockQty(moves, itemId) {
+function stockQty(moves, itemId, warehouse) {
   return moves
-    .filter((m) => m.itemId === itemId)
+    .filter((m) => m.itemId === itemId && (!warehouse || m.warehouse === warehouse))
     .reduce((acc, m) => acc + (m.type === 'carico' ? m.qty : m.type === 'scarico' ? -m.qty : m.delta), 0);
+}
+
+function ean13CheckDigit(d12) {
+  const digits = String(d12).replace(/\D/g, '');
+  if (digits.length !== 12) return null;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(digits[i]) * (i % 2 === 0 ? 1 : 3);
+  return (10 - (sum % 10)) % 10;
+}
+
+function genEan13(itemId) {
+  const base = '2' + String(itemId).padStart(11, '0');
+  return base + ean13CheckDigit(base);
 }
 
 function ddtTotal(rows) {
@@ -63,6 +118,7 @@ function stockStatus(item, qty) {
 let magRows = [];
 let magDdt = null;
 let magAttach = null;
+let magInvoice = null;
 let magCache = { items: [], moves: [], ddts: [] };
 
 /* ---------- articoli ---------- */
@@ -80,12 +136,25 @@ async function addMagItem() {
     cost: bpNum($('mag-item-cost').value),
     price: bpNum($('mag-item-price').value),
     vat: bpNum($('mag-item-vat').value) || 0,
-    min: bpNum($('mag-item-min').value)
+    min: bpNum($('mag-item-min').value),
+    loc: $('mag-item-loc').value.trim(),
+    warehouse: activeWarehouse()
   };
-  await itemAdd(rec);
-  ['mag-item-code', 'mag-item-name', 'mag-item-cat', 'mag-item-cost', 'mag-item-price', 'mag-item-min'].forEach((id) => { $(id).value = ''; });
+  const itemId = await itemAdd(rec);
+  rec.id = itemId;
+  rec.barcode = genEan13(itemId);
+  await itemPut(rec);
+  ['mag-item-code', 'mag-item-name', 'mag-item-cat', 'mag-item-loc', 'mag-item-cost', 'mag-item-price', 'mag-item-min'].forEach((id) => { $(id).value = ''; });
   $('mag-item-vat').value = '22';
-  status(st, '\u2705 Articolo inserito a magazzino.', 'ok');
+  status(st, '\u2705 Articolo inserito con codice a barre ' + rec.barcode + '.', 'ok');
+  await renderMagazzino();
+}
+
+async function assignBarcode(id) {
+  const it = magCache.items.find((i) => i.id === id);
+  if (!it) return;
+  it.barcode = it.barcode || genEan13(it.id);
+  await itemPut(it);
   await renderMagazzino();
 }
 
@@ -156,7 +225,7 @@ async function addMagMovement() {
   if (!item) { status(st, 'Articolo non trovato.', 'err'); return; }
   const qty = bpNum($('mag-mov-qty').value);
   if (!qty || qty < 0) { status(st, 'Indica una quantit\u00e0 valida.', 'err'); return; }
-  const rec = { date, itemId, type, reason: $('mag-mov-reason').value.trim(), ref: $('mag-mov-ref').value.trim() };
+  const rec = { date, itemId, type, warehouse: activeWarehouse(), reason: $('mag-mov-reason').value.trim(), ref: $('mag-mov-ref').value.trim() };
   if (type === 'inventario') {
     const current = stockQty(magCache.moves, itemId);
     const delta = qty - current;
@@ -197,6 +266,8 @@ async function renderMagazzino() {
   const s = magSettings();
   $('mag-company').value = s.company || '';
   $('mag-piva').value = s.piva || '';
+  const whHint = $('mag-item-wh-hint');
+  if (whHint) whHint.value = activeWarehouse();
   const [items, moves, ddts] = await Promise.all([itemAll(), smAll(), ddtAll()]);
   magCache = { items, moves, ddts };
   fillItemSelects(items);
@@ -212,6 +283,9 @@ async function renderMagazzino() {
   if (!$('mag-date').value) $('mag-date').value = today;
   if (!$('mag-ddt-date').value) $('mag-ddt-date').value = today;
   renderMagDdtRows();
+  renderMagWarehouses();
+  fillMagLabelSelect(items);
+  renderMagImportPreview();
 }
 
 function fillItemSelects(items) {
@@ -250,16 +324,32 @@ function renderMagItems(items) {
     title.textContent = (it.code ? it.code + ' \u2014 ' : '') + it.name;
     const meta = document.createElement('div');
     meta.className = 'pdf-meta';
-    meta.textContent = [it.cat, it.uom, it.cost ? 'costo ' + fmtEur(it.cost) : '', it.price ? 'prezzo ' + fmtEur(it.price) : '', it.vat ? 'IVA ' + fmtNum(it.vat, 0) + '%' : '', it.min ? 'scorta min ' + fmtNum(it.min, 2) : ''].filter(Boolean).join(' \u00b7 ');
+    meta.textContent = [it.cat, it.uom, it.cost ? 'costo ' + fmtEur(it.cost) : '', it.price ? 'prezzo ' + fmtEur(it.price) : '', it.vat ? 'IVA ' + fmtNum(it.vat, 0) + '%' : '', it.min ? 'scorta min ' + fmtNum(it.min, 2) : '', it.warehouse ? it.warehouse + (it.loc ? ' \u00b7 ' + it.loc : '') : it.loc].filter(Boolean).join(' \u00b7 ');
     info.appendChild(title);
     info.appendChild(meta);
+    if (it.barcode) {
+      const bc = document.createElement('div');
+      bc.className = 'pdf-meta';
+      bc.textContent = 'EAN-13 ' + it.barcode;
+      info.appendChild(bc);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    if (!it.barcode) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-secondary';
+      btn.textContent = '\ud83c\udff7 Codice a barre';
+      btn.addEventListener('click', () => assignBarcode(it.id));
+      actions.appendChild(btn);
+    }
     const del = document.createElement('button');
     del.className = 'remove';
     del.textContent = '\ud83d\uddd1';
     del.setAttribute('aria-label', 'Elimina ' + it.name);
     del.addEventListener('click', () => deleteMagItem(it.id));
+    actions.appendChild(del);
     li.appendChild(info);
-    li.appendChild(del);
+    li.appendChild(actions);
     wrap.appendChild(li);
   }
 }
@@ -271,8 +361,9 @@ function renderMagStock(items, moves) {
     wrap.innerHTML = '<span class="empty-note">Le giacenze appariranno qui dopo il primo articolo.</span>';
     return;
   }
+  const wh = activeWarehouse();
   for (const it of items) {
-    const qty = stockQty(moves, it.id);
+    const qty = stockQty(moves, it.id, wh);
     const stt = stockStatus(it, qty);
     const li = document.createElement('li');
     li.className = 'mov-row';
@@ -283,7 +374,7 @@ function renderMagStock(items, moves) {
     title.textContent = (it.code ? it.code + ' \u2014 ' : '') + it.name;
     const meta = document.createElement('div');
     meta.className = 'pdf-meta';
-    meta.textContent = fmtNum(qty, 2) + ' ' + (it.uom || 'pz') + ' in giacenza';
+    meta.textContent = [fmtNum(qty, 2) + ' ' + (it.uom || 'pz') + ' in giacenza', it.loc ? 'ubicazione: ' + it.loc : '', magWarehouses().length > 1 ? 'totale tutti i magazzini: ' + fmtNum(stockQty(moves, it.id), 2) : ''].filter(Boolean).join(' \u00b7 ');
     info.appendChild(title);
     info.appendChild(meta);
     const badge = document.createElement('span');
@@ -293,6 +384,60 @@ function renderMagStock(items, moves) {
     li.appendChild(badge);
     wrap.appendChild(li);
   }
+}
+
+function renderMagWarehouses() {
+  const sel = $('mag-warehouse');
+  if (sel) {
+    sel.innerHTML = '';
+    for (const w of magWarehouses()) {
+      const opt = document.createElement('option');
+      opt.value = w;
+      opt.textContent = w;
+      if (w === activeWarehouse()) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+  const list = $('mag-warehouse-list');
+  if (list) {
+    list.innerHTML = '';
+    for (const w of magWarehouses()) {
+      const li = document.createElement('li');
+      li.className = 'mov-row';
+      const info = document.createElement('div');
+      info.className = 'mov-info';
+      const title = document.createElement('div');
+      title.className = 'pdf-name';
+      title.textContent = (w === activeWarehouse() ? '\u2b50 ' : '') + w;
+      info.appendChild(title);
+      const del = document.createElement('button');
+      del.className = 'remove';
+      del.textContent = '\ud83d\uddd1';
+      del.setAttribute('aria-label', 'Rimuovi ' + w);
+      del.addEventListener('click', () => removeMagWarehouse(w));
+      li.appendChild(info);
+      li.appendChild(del);
+      list.appendChild(li);
+    }
+  }
+}
+
+function fillMagLabelSelect(items) {
+  const sel = $('mag-label-item');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = 'Tutti gli articoli con codice a barre';
+  sel.appendChild(all);
+  for (const it of items.filter((i) => i.barcode)) {
+    const opt = document.createElement('option');
+    opt.value = String(it.id);
+    opt.textContent = (it.code ? it.code + ' \u2014 ' : '') + it.name;
+    sel.appendChild(opt);
+  }
+  if (prev) sel.value = prev;
 }
 
 function renderMagMoves(moves, items) {
@@ -316,7 +461,7 @@ function renderMagMoves(moves, items) {
     title.textContent = glyph + ' ' + it.name + ' \u00b7 ' + sign + fmtNum(m.qty, 2) + ' ' + (it.uom || 'pz') + ' (' + m.type + ')';
     const meta = document.createElement('div');
     meta.className = 'pdf-meta';
-    meta.textContent = [m.date, m.reason, m.ref ? 'rif. ' + m.ref : '', m.attach ? '\ud83d\udcce ' + m.attach.name : ''].filter(Boolean).join(' \u00b7 ');
+    meta.textContent = [m.date, m.warehouse, m.reason, m.ref ? 'rif. ' + m.ref : '', m.attach ? '\ud83d\udcce ' + m.attach.name : ''].filter(Boolean).join(' \u00b7 ');
     info.appendChild(title);
     info.appendChild(meta);
     const del = document.createElement('button');
@@ -400,6 +545,7 @@ async function createDdt() {
   const number = formatDdtNumber(s.ddtNext || 1);
   const rec = {
     number,
+    warehouse: activeWarehouse(),
     date: $('mag-ddt-date').value || new Date().toISOString().slice(0, 10),
     customer,
     customerPiva: $('mag-ddt-piva').value.trim(),
@@ -678,4 +824,167 @@ function renderMagMovType() {
   $('mag-mov-contab').closest('label').classList.toggle('hidden', !showCost);
 }
 
-export { MAG_KEY, addMagDdtRow, addMagItem, addMagMovement, createDdt, ddtTotal, deleteMagDdt, deleteMagItem, deleteMagMove, downloadDdt, formatDdtNumber, generateDdtPdf, handleMagAttach, magSaveSettings, magSettings, renderMagAttachPreview, renderMagazzino, renderMagDdtRows, renderMagMovType, sendDdt, stockQty, stockStatus };
+/* ---------- codici a barre ---------- */
+
+async function loadBarcode() {
+  if (window.JsBarcode) return window.JsBarcode;
+  await loadScript(JSBARCODE_URL);
+  return window.JsBarcode;
+}
+
+async function barcodePng(code) {
+  const JsBarcode = await loadBarcode();
+  const canvas = document.createElement('canvas');
+  JsBarcode(canvas, code, { format: 'EAN13', width: 2, height: 50, displayValue: true, fontSize: 14, margin: 4 });
+  return canvas.toDataURL('image/png');
+}
+
+/* ---------- import fattura fornitore ---------- */
+
+async function handleMagInvoiceImport(file) {
+  const st = $('mag-status-import');
+  if (!file) return;
+  showLoader('Leggo la fattura\u2026');
+  try {
+    const xml = await file.text();
+    const inv = parseFatturaPA(xml);
+    if (!inv.lines || !inv.lines.length) throw new Error('La fattura non contiene righe di dettaglio');
+    magInvoice = { supplier: inv.supplier, number: inv.number, date: inv.date, total: inv.total, vatPct: inv.vatPct, lines: inv.lines };
+    hideLoader();
+    status(st, '\u2705 Fattura ' + inv.number + ' di ' + inv.supplier + ': ' + inv.lines.length + ' righe lette. Seleziona le righe da caricare a magazzino.', 'ok');
+    renderMagImportPreview();
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+function renderMagImportPreview() {
+  const wrap = $('mag-import-list');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  if (!magInvoice) {
+    wrap.innerHTML = '<span class="empty-note">Nessuna fattura caricata: importa un XML FatturaPA.</span>';
+    return;
+  }
+  const head = document.createElement('li');
+  head.className = 'mov-row';
+  head.innerHTML = '<div class="mov-info"><div class="pdf-name">Fattura n. ' + magInvoice.number + ' \u2014 ' + magInvoice.supplier + '</div><div class="pdf-meta">' + (magInvoice.date || '') + ' \u00b7 totale ' + fmtEur(magInvoice.total) + '</div></div>';
+  wrap.appendChild(head);
+  magInvoice.lines.forEach((ln, i) => {
+    const li = document.createElement('li');
+    li.className = 'mov-row';
+    const lab = document.createElement('label');
+    lab.className = 'check-row';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = true;
+    cb.dataset.line = String(i);
+    lab.appendChild(cb);
+    const span = document.createElement('span');
+    span.textContent = ln.desc + ' \u00d7 ' + fmtNum(ln.qty, 2) + ' @ ' + fmtEur(ln.unitPrice);
+    lab.appendChild(span);
+    li.appendChild(lab);
+    wrap.appendChild(li);
+  });
+  $('btn-mag-import-register').classList.remove('hidden');
+}
+
+async function registerInvoiceLines() {
+  const st = $('mag-status-import');
+  if (!magInvoice) { status(st, 'Importa prima una fattura.', 'err'); return; }
+  const boxes = Array.from($('mag-import-list').querySelectorAll('input[type=checkbox][data-line]')).filter((c) => c.checked);
+  if (!boxes.length) { status(st, 'Seleziona almeno una riga.', 'err'); return; }
+  const wh = activeWarehouse();
+  const date = magInvoice.date || new Date().toISOString().slice(0, 10);
+  showLoader('Registro il carico a magazzino\u2026');
+  try {
+    let nNew = 0, nUpdated = 0;
+    for (const cb of boxes) {
+      const ln = magInvoice.lines[Number(cb.dataset.line)];
+      let it = magCache.items.find((i) => (ln.desc && i.name.toLowerCase() === ln.desc.toLowerCase()) || (i.code && i.code.toLowerCase() === ln.desc.toLowerCase()));
+      if (!it) {
+        const id = await itemAdd({ code: '', name: ln.desc || 'Articolo da fattura', cat: '', uom: 'pz', cost: ln.unitPrice || 0, price: 0, vat: ln.vat || magInvoice.vatPct || 22, min: 0, loc: '', warehouse: wh });
+        it = { id, code: '', name: ln.desc || 'Articolo da fattura', uom: 'pz', cost: ln.unitPrice || 0, price: 0, vat: ln.vat || magInvoice.vatPct || 22, min: 0, loc: '', warehouse: wh };
+        it.barcode = genEan13(id);
+        await itemPut(it);
+        nNew++;
+      } else {
+        nUpdated++;
+      }
+      await smAdd({ date, itemId: it.id, type: 'carico', warehouse: wh, qty: ln.qty || 1, unitCost: ln.unitPrice || it.cost || 0, reason: 'Fattura n. ' + magInvoice.number, ref: magInvoice.supplier });
+    }
+    if ($('mag-import-contab').checked) {
+      await movAdd({ date, kind: 'out', category: 'Materia prima', amount: magInvoice.total, vatPct: magInvoice.vatPct || 22, desc: 'Fattura n. ' + magInvoice.number + ' \u2014 ' + magInvoice.supplier });
+    }
+    magInvoice = null;
+    hideLoader();
+    status(st, '\u2705 Carico registrato (' + nNew + ' articoli nuovi, ' + nUpdated + ' esistenti) nel magazzino \u201c' + wh + '\u201d' + ($('mag-import-contab').checked ? ' e in prima nota.' : '.'), 'ok');
+    await renderMagazzino();
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+/* ---------- etichette ---------- */
+
+async function generateLabelsPdf() {
+  const st = $('mag-status-labels');
+  const sel = $('mag-label-item').value;
+  const copies = Math.max(1, Math.min(200, bpNum($('mag-label-copies').value) || 1));
+  const targets = sel ? magCache.items.filter((i) => i.id === Number(sel) && i.barcode) : magCache.items.filter((i) => i.barcode);
+  if (!targets.length) { status(st, 'Nessun articolo con codice a barre.', 'err'); return; }
+  showLoader('Genero le etichette\u2026');
+  try {
+    await loadPdfLib();
+    const lib = window.PDFLib;
+    const doc = await lib.PDFDocument.create();
+    const font = await doc.embedFont(lib.StandardFonts.Helvetica);
+    const bold = await doc.embedFont(lib.StandardFonts.HelveticaBold);
+    const indigoDark = lib.rgb(0.192, 0.18, 0.506);
+    const dark = lib.rgb(0.12, 0.12, 0.2);
+    const grey = lib.rgb(0.35, 0.37, 0.45);
+    const pngs = {};
+    for (const it of targets) {
+      if (!pngs[it.barcode]) pngs[it.barcode] = await doc.embedPng(await barcodePng(it.barcode));
+    }
+    const W = 595.28, H = 841.89;
+    const cols = 3, rows = 8;
+    const mx = 14, my = 14;
+    const lw = (W - mx * 2) / cols, lh = (H - my * 2) / rows;
+    let page = null, idx = 0;
+    const total = targets.reduce((acc, it) => acc + copies, 0);
+    for (let n = 0; n < total; n++) {
+      const pos = n % (cols * rows);
+      if (pos === 0) {
+        page = doc.addPage([W, H]);
+        page.drawRectangle({ x: 0, y: H - 4, width: W, height: 4, color: lib.rgb(0.831, 0.686, 0.216) });
+      }
+      const it = targets[Math.floor(n / copies) % targets.length];
+      const col = pos % cols, row = Math.floor(pos / cols);
+      const x = mx + col * lw, yTop = H - my - row * lh;
+      page.drawRectangle({ x: x + 4, y: yTop - lh + 4, width: lw - 8, height: lh - 8, borderColor: lib.rgb(0.88, 0.88, 0.92), borderWidth: 0.5 });
+      page.drawText(sanitizePdfText((it.name || '').slice(0, 38)), { x: x + 10, y: yTop - 20, size: 9, font: bold, color: indigoDark });
+      const meta = [it.code || '', it.loc || ''].filter(Boolean).join(' \u00b7 ');
+      if (meta) page.drawText(sanitizePdfText(meta), { x: x + 10, y: yTop - 32, size: 7.5, font: font, color: grey });
+      if (it.price) page.drawText(fmtEur(it.price), { x: x + lw - 52, y: yTop - 20, size: 9, font: bold, color: dark });
+      const bw = 120, bh = 50;
+      page.drawImage(pngs[it.barcode], { x: x + (lw - bw) / 2, y: yTop - lh + 24, width: bw, height: bh });
+    }
+    const bytes = await doc.save();
+    hideLoader();
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'etichette-' + new Date().toISOString().slice(0, 10) + '.pdf';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    status(st, '\u2705 ' + total + ' etichette (' + targets.length + ' articoli) pronte in A4, 3 \u00d7 8 per foglio.', 'ok');
+  } catch (err) {
+    hideLoader();
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+export { MAG_KEY, addMagDdtRow, addMagItem, addMagMovement, addMagWarehouse, assignBarcode, createDdt, ddtTotal, deleteMagDdt, deleteMagItem, deleteMagMove, downloadDdt, ean13CheckDigit, formatDdtNumber, genEan13, generateDdtPdf, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, magSettings, magWarehouses, activeWarehouse, registerInvoiceLines, renderMagAttachPreview, renderMagazzino, renderMagDdtRows, renderMagMovType, sendDdt, setMagWarehouse, stockQty, stockStatus };
