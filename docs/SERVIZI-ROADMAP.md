@@ -114,6 +114,12 @@ Implementato in autonomia (2026-11). Fase 1 del piano concordato (contabile legg
 - **Consigli automatici**: copertura necessaria, riserva sottile, EBITDA negativo/contenuto, incassi posticipati, IVA rilevante
 - **Report PDF enterprise** indaco/oro + OpenTimestamps + email + archivio `Contabilità {Azienda}`
 - **Timestral-ready**: export serie mensile CSV/JSON (`{ds, y}`, orizzonte 12, quantili 0,2/0,5/0,8); endpoint previsionale opzionale → banda 80% (mediana/Q10/Q90)
+- **Import FatturaPA XML**: lettura cedente/numero/data/ImportoTotaleDocumento/aliquota da `DatiRiepilogo`, registrazione automatica come uscita con XML allegato e categoria suggerita; `.p7m` non sbustato (documentato)
+- **Import estratto conto CSV**: rilevamento delimitatore (`;` `,` tab) e colonne (data `gg/mm/aaaa` o ISO, importo con segno, descrizione colonna più lunga); **riconciliazione** con movimenti esistenti (importo ±0,01 e data ±3 giorni) e registrazione selettiva delle righe nuove
+- **Export ZIP commercialista**: `Contabilita-{azienda}/{AAAA-MM}/` con tutti gli allegati mensili + `_prospetto.csv` (data;tipo;categoria;importo;iva;descrizione;giustificativo)
+- **Relazione giustificativa spese**: PDF enterprise con dettaglio spese, giustificativo sì/no, classe di deducibilità e riepilogo per classe
+- **Scadenze & calendario**: versamenti IVA dal previsionale (16 del mese successivo), acconti IRES/IRAP (30/6, 30/11), appuntamenti manuali (`contab-events`), link Google Calendar per evento ed export `.ics` singolo
+- **Consulente fiscale**: regole di deducibilità allineate a `erpv6_accounting/data/deduction_rules.xml` della piattaforma (office_supplies 100% max 5.000, training 100% max 10.000, meals 75% max 4.000, vehicles 20% max 20.000, branding 100% max 3.000, technology 100% max 15.000, travel 100% max 8.000, IRES 24%); badge per movimento, spese senza giustificativo evidenziate, suggerimenti di registrazione per massimizzare il vantaggio fiscale
 
 ### Fase 3 — collegamento Odoo (futura)
 - Il modulo `erpv6_accounting` della piattaforma espone già `/api/v6/accounting/*` (`prediction`, `suggestions`, `assets`, `dashboard`) e il modello `erpv6.fiscal.prediction` (IVA/IRES/IRAP previste, Kairos score 5–15)

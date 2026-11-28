@@ -849,3 +849,63 @@ input[type="color"] {
   object-fit: cover;
   display: block;
 }
+
+.fiscal-badge {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+  background: rgba(67, 56, 202, 0.08);
+  color: #4338ca;
+}
+
+.fiscal-badge.fiscal-full {
+  background: rgba(21, 122, 62, 0.1);
+  border-color: rgba(21, 122, 62, 0.35);
+  color: #157a3e;
+}
+
+.fiscal-badge.fiscal-partial {
+  background: rgba(196, 145, 8, 0.12);
+  border-color: rgba(196, 145, 8, 0.4);
+  color: #8a6a06;
+}
+
+.fiscal-badge.fiscal-no {
+  background: rgba(179, 38, 30, 0.1);
+  border-color: rgba(179, 38, 30, 0.35);
+  color: #b3261e;
+}
+
+.fiscal-badge.fiscal-unknown {
+  background: rgba(103, 110, 130, 0.1);
+  border-color: rgba(103, 110, 130, 0.35);
+  color: #676e82;
+}
+
+.mov-gcal {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #4338ca;
+  text-decoration: none;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: rgba(67, 56, 202, 0.06);
+}
+
+.mov-gcal:hover {
+  background: rgba(67, 56, 202, 0.12);
+}
+
+#contab-import-list .mov-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  accent-color: #4338ca;
+  margin: 0 2px;
+}

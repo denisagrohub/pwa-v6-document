@@ -284,6 +284,39 @@
         <div id="contab-list"></div>
         <button id="btn-contab-forecast-go" class="btn btn-primary btn-wide">📊 Vai al previsionale a 12 mesi →</button>
       </div>
+      <div class="card">
+        <h2>🧾 Import: fatture elettroniche ed estratto conto</h2>
+        <p class="hint">Importa <strong>FatturaPA XML</strong> (registra il movimento con fornitore, numero, data e totale) o il <strong>CSV dell'estratto conto bancario</strong> (con riconciliazione: le righe già registrate vengono riconosciute).</p>
+        <button id="btn-contab-import" class="btn btn-secondary btn-wide">📥 Importa XML / CSV</button>
+        <input id="contab-import-input" type="file" accept=".xml,.csv,text/csv,text/xml,application/xml" class="hidden">
+        <div id="contab-import-list"></div>
+        <button id="btn-contab-import-send" class="btn btn-primary btn-wide hidden">＋ Registra righe selezionate</button>
+      </div>
+      <div class="card">
+        <h2>🔔 Scadenze & calendario</h2>
+        <p class="hint">Le scadenze fiscali (IVA a saldo, acconti) vengono generate dal previsionale; aggiungi pure appuntamenti tuoi. Ogni scadenza si aggiunge a Google Calendar con un tocco, o tutte insieme con il file .ics.</p>
+        <div id="contab-events-list"></div>
+        <div class="row">
+          <input id="contab-ev-title" type="text" placeholder="Nuovo appuntamento (es. consegnare documenti)">
+          <input id="contab-ev-date" type="date">
+        </div>
+        <div class="row">
+          <button id="btn-contab-ev-add" class="btn btn-secondary">＋ Aggiungi appuntamento</button>
+          <button id="btn-contab-ics" class="btn btn-secondary">📅 Scarica tutte (.ics)</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>🧠 Consulente fiscale</h2>
+        <p class="hint">Classificazione delle spese secondo le regole di deducibilità della piattaforma V6 (IRES 24%): dove puoi massimizzare il vantaggio fiscale e cosa correggere.</p>
+        <p id="contab-fiscal-summary"></p>
+        <ul id="contab-fiscal-tips" class="analisi-plan"></ul>
+      </div>
+      <div class="card">
+        <h2>💼 Per il commercialista</h2>
+        <p class="hint">ZIP con tutti i giustificati organizzati per mese + prospetto CSV, e relazione spese PDF con classificazione fiscale.</p>
+        <button id="btn-contab-zip" class="btn btn-secondary btn-wide">🗜️ Export ZIP giustificativi</button>
+        <button id="btn-contab-relazione" class="btn btn-secondary btn-wide">📄 Relazione spese (PDF)</button>
+      </div>
     </section>
 
     <!-- CONTABILITA': PREVISIONALE -->

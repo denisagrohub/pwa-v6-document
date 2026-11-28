@@ -79,6 +79,11 @@ Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaf
 7. **Giudizio e consigli automatici**: copertura necessaria se la cassa va sotto zero, allerte su EBITDA, riserva sottile, incassi posticipati, IVA rilevante.
 8. **Report PDF enterprise** (indaco/oro) con conteggio giustificativi + OpenTimestamps + invio email con `.ots` + archivio in `Contabilità {Azienda}`.
 9. **Serie Timestral-ready**: export CSV/JSON della serie mensile (schema `{ds, y}`, orizzonte 12) per modelli di previsione probabilistici; campo **endpoint previsionale opzionale** che invia la serie e mostra la banda dell'80% (mediana/Q10/Q90) quando collegato a un motore Timestral (Fase 3).
+10. **📥 Import FatturaPA ed estratto conto**: le fatture elettroniche XML vengono lette (cedente, numero, data, totale, aliquota IVA) e registrate automaticamente come uscita con XML allegato; gli estratti conto CSV (delimitatore rilevato, formati data italiani e inglesi) vengono **riconciliati** con i movimenti esistenti (stesso importo ±0,01 e data ±3 giorni) e le righe nuove si registrano con checkbox. Le fatture firmate `.p7m` vanno sbustate prima.
+11. **🗜️ Export ZIP commercialista**: uno ZIP con una cartella per mese (`AAAA-MM`) contenente tutti i giustificativi allegati e il prospetto riepilogativo CSV (data, tipo, categoria, importo, IVA, descrizione, giustificativo).
+12. **📄 Relazione giustificativa spese**: PDF enterprise con dettaglio di ogni spesa, presenza del giustificativo e **classe di deducibilità**, riepilogo per classe (interamente / parzialmente / non deducibile) e suggerimenti del consulente fiscale.
+13. **🔔 Scadenze & calendario**: versamenti IVA generati dal previsionale (16 del mese successivo), acconti IRES/IRAP (30 giugno e 30 novembre) e appuntamenti manuali; ogni scadenza ha un link **Google Calendar** e tutto l'elenco si esporta in **`.ics`**.
+14. **🧠 Consulente fiscale**: classifica ogni spesa secondo regole allineate alle regole di deduzione della piattaforma V6 (ufficio 100% max 5.000, formazione 100% max 10.000, pasti 75% max 4.000, carburante 20%, interessi 50%, imposte 0%…), evidenzia le spese senza giustificativo e suggerisce come registrare per massimizzare il vantaggio fiscale.
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 
