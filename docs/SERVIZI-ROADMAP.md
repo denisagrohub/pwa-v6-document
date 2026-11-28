@@ -8,7 +8,7 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 |---|---|---|
 | PDF Compilatore | ✅ attivo | Compilazione AcroForm, firma, OpenTimestamps, invio SMTP |
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |
-| Business Plan / Project Finance | ⬜ da definire | Presente su v6impresa.it; possibile collegamento futuro |
+| Business Plan / Project Finance | ✅ attivo | Wizard 5 passi (CAPEX, finanziamento, ricavi, parametri), VAN/TIR/Payback/DSCR, giudizio di sostenibilità, consigli automatici, report PDF enterprise, OpenTimestamps, email — vedi sotto |
 | Analisi aziendale | ✅ attivo | Intervista guidata una domanda alla volta, Matrice di Kairos (Impatto × Prontezza), report PDF enterprise, OpenTimestamps, email — vedi sotto |
 
 Sito di riferimento: https://www.v6impresa.it (business-plan, analisi-aziendale, ricambio-generazionale, acquisto-tee, esg, team-building, formazione-aziendale, kaizen-lean, project-finance, partnership).
@@ -84,3 +84,17 @@ Implementato in autonomia (2026-11), metodologia Kairos di v6impresa.it:
 - **Report PDF enterprise** generato lato browser (pdf-lib): intestazione indaco+oro, matrice, piano, disclaimer
 - **Certificazione OpenTimestamps** dell'hash del report, **invio email automatico** (PDF + `.ots`), **archivio** in `Analisi {Azienda}`
 - Completamente client-side: le criticità aziendali non lasciano il dispositivo se non nell'email scelta dall'utente
+
+---
+
+## Servizio: Business Plan / Project Finance — ✅ attivo
+
+Implementato in autonomia (2026-11), ispirato al servizio project-finance di v6impresa.it:
+
+- **Wizard 5 passi**: investimenti (CAPEX) → orizzonte e finanziamento (equity %, tasso, durata) → ricavi (anno 1, crescita, margine EBITDA) → parametri (WACC, aliquota fiscale) → riepilogo
+- **Motore finanziario lato browser**: ammortamento alla francese a rata costante, flussi liberi annuali, **VAN** (sconto al WACC), **TIR** (bisezione), **Payback** interpolato, **DSCR** anno per anno con minimo
+- **Giudizio di sostenibilità**: robusto / sostenibile / sotto osservazione / critico in funzione di VAN, TIR vs WACC e DSCR
+- **Consigli automatici**: soglie prudenziali DSCR (1 / 1,2 / 1,3), TIR vs WACC, quota equity < 25%, payback oltre il 70% dell'orizzonte
+- **Report PDF enterprise**: intestazione indaco+oro, indicatori, tabella flussi annuali, consigli, nota di metodo
+- **Certificazione OpenTimestamps** dell'hash del report, **invio email automatico** (PDF + `.ots`), **archivio** in `Business Plan {Progetto}`
+- Accetta importi in formato italiano (1.200.000 / 1,2 / € 800.000)

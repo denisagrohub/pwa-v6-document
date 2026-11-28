@@ -171,6 +171,68 @@
       </div>
     </section>
 
+    <!-- BUSINESS PLAN: SETUP -->
+    <section id="screen-bp" class="screen hidden">
+      <div class="card">
+        <h2>📈 Business Plan / Project Finance</h2>
+        <p class="hint">Piano finanziario <strong>super enterprise</strong>: inserisci investimenti, finanziamento, ricavi e costi; il piano calcola <strong>VAN, TIR, Payback e DSCR</strong> anno per anno, valuta la sostenibilità del debito e produce un report pronto da inviare (PDF indaco/oro, certificazione blockchain, email).</p>
+        <label>Azienda / progetto
+          <input id="bp-company" type="text" placeholder="Es. Rossi Metallica Srl — nuova linea produttiva">
+        </label>
+        <button id="btn-bp-start" class="btn btn-primary">▶️ Inizia il piano</button>
+      </div>
+    </section>
+
+    <!-- BUSINESS PLAN: WIZARD -->
+    <section id="screen-bp-quiz" class="screen hidden">
+      <div class="progress-wrap">
+        <div class="progress-bar"><div id="bp-progress-fill"></div></div>
+        <span id="bp-progress-text">1</span>
+      </div>
+      <div class="card">
+        <p id="bp-q-type" class="q-type"></p>
+        <h2 id="bp-q-label">Domanda</h2>
+        <p id="bp-q-hint" class="hint"></p>
+        <div id="bp-q-area"></div>
+        <div id="bp-status-quiz" class="status hidden"></div>
+        <div class="row space-between">
+          <button id="btn-bp-back" class="btn btn-secondary">← Indietro</button>
+          <div id="bp-nav" class="row"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BUSINESS PLAN: RISULTATI + INVIO -->
+    <section id="screen-bp-result" class="screen hidden">
+      <div class="card">
+        <h2 id="bp-verdict">Sostenibilità</h2>
+        <p id="bp-verdict-text" class="hint"></p>
+        <div id="bp-kpis" class="bp-kpis"></div>
+        <h2>Flussi annuali</h2>
+        <div class="bp-table-wrap">
+          <table class="bp-table" id="bp-table"></table>
+        </div>
+        <h2>Consigli del piano</h2>
+        <ul id="bp-advice" class="analisi-plan"></ul>
+      </div>
+      <div class="card">
+        <h2>Report enterprise</h2>
+        <p class="hint">Il report PDF (design indaco/oro) viene generato, certificato su blockchain con OpenTimestamps e inviato via email, poi salvato nell'archivio.</p>
+        <label>Destinatario
+          <input id="bp-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="bp-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="bp-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-bp-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia report</button>
+        <button id="btn-bp-download" class="btn btn-secondary btn-wide">⬇️ Scarica il report PDF</button>
+        <div id="bp-status" class="status hidden"></div>
+      </div>
+    </section>
+
     <!-- EMAIL + INVIO -->
     <section id="screen-email" class="screen hidden">
       <div class="card">

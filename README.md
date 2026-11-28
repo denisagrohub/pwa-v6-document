@@ -66,6 +66,20 @@ Se preferisci servire la PWA da un host statico separato (GitHub Pages, Netlify)
 
 La home mostra una **griglia di icone** (stile iOS) con i servizi attivi. In **Impostazioni → Servizi attivi** scegli quali icone mostrare. Il primo servizio è **PDF Compilatore** (tocca l'icona per andare ai moduli); altri servizi (firma remota, scansione, rubrica) sono già predisposti come "in arrivo" e verranno attivati uno alla volta.
 
+## Business Plan / Project Finance
+
+Terzo servizio attivo nell'hub, ispirato a [v6impresa.it/project-finance](https://www.v6impresa.it/project-finance). Wizard guidato in 5 passi:
+
+1. **Investimenti (CAPEX)**: righe descrizione + importo, totale automatico
+2. **Orizzonte e finanziamento**: anni del piano, quota capitale proprio, tasso e durata del finanziamento
+3. **Ricavi**: ricavi anno 1, crescita annua, margine EBITDA
+4. **Parametri**: WACC e aliquota fiscale
+5. **Riepilogo** e calcolo
+
+Risultato: giudizio di sostenibilità (✅ robusto / 🟢 sostenibile / 🟡 sotto osservazione / 🔴 critico), **KPI** (VAN, TIR, Payback, DSCR minimo, struttura finanziaria), **tabella dei flussi annuali** e **consigli automatici** (es. DSCR < 1,2 → allungare le rate o aumentare l'equity). Report PDF enterprise (indaco/oro) generato nel browser, certificazione OpenTimestamps, invio email con prova `.ots` e archivio in `Business Plan {Progetto}`.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
+
 ## Analisi Aziendale (Matrice di Kairos)
 
 Secondo servizio attivo nell'hub. Percorso completamente autonomo, ispirato alla metodologia di [v6impresa.it/analisi-aziendale](https://www.v6impresa.it/analisi-aziendale):
