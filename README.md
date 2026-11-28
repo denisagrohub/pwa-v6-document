@@ -87,9 +87,28 @@ Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaf
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 
+## Architettura
+
+App 100% client-side, nessun framework e nessun build step: JavaScript vanilla organizzato in **moduli ES** in `js/`:
+
+| Modulo | Contenuto |
+|---|---|
+| `js/core.js` | Stato, helper, impostazioni, tema/logo, loader, server di invio |
+| `js/db.js` | IndexedDB (PDF, archivio, movimenti) |
+| `js/services.js` | Hub servizi, home, schermata impostazioni |
+| `js/compilatore.js` | PDF Compilatore: domande, firma, invio email, archivio |
+| `js/analisi.js` | Analisi Aziendale (Matrice di Kairos) |
+| `js/bp.js` | Business Plan / Project Finance |
+| `js/contab.js` | Contabilità & Previsionale 12 mesi |
+| `js/contab-extra.js` | Import FatturaPA/CSV, ZIP commercialista, relazione spese, scadenze, consulente fiscale |
+| `js/backup.js` | Backup e ripristino dati |
+| `js/main.js` | Punto di ingresso: binding UI e avvio |
+
+Il service worker precarica tutti i moduli, così l'app resta completamente offline. Le librerie PDF/firma/OCR (pdf-lib, signature_pad, tesseract.js, jszip) vengono caricate da CDN solo quando servite.
+
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 57 test (sintassi dei file JS + funzionalità reali estratte da `app.js`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 66 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
 - **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 

@@ -1,0 +1,248 @@
+/* PWA V6 — Hub servizi, home e schermata impostazioni */
+
+import { renderArchive } from './compilatore.js';
+import { renderContab } from './contab.js';
+import { PROFILE_KEYS, apiBase, applyLogo, extractQuestions, saveSettings, show, state, status } from './core.js';
+import { dbAll, dbDelete, dbPut } from './db.js';
+
+/* ---------- servizi ---------- */
+
+const SERVICES = [
+  {
+    id: 'pdf',
+    name: 'PDF Compilatore',
+    glyph: '\ud83d\udcc4',
+    gradient: 'svc-indigo',
+    available: true,
+    hint: 'Compila moduli e invia via email'
+  },
+  {
+    id: 'analisi',
+    name: 'Analisi Aziendale',
+    glyph: '\ud83d\udcca',
+    gradient: 'svc-indigo',
+    available: true,
+    hint: 'Diagnosi Kairos e piano di intervento'
+  },
+  {
+    id: 'bp',
+    name: 'Business Plan',
+    glyph: '\ud83d\udcc8',
+    gradient: 'svc-gold',
+    available: true,
+    hint: 'VAN, TIR, Payback e DSCR del progetto'
+  },
+  {
+    id: 'contab',
+    name: 'Contabilità & Previsionale',
+    glyph: '\ud83d\udcb0',
+    gradient: 'svc-gold',
+    available: true,
+    hint: 'Prima nota, cash flow e budget a 12 mesi'
+  },
+  {
+    id: 'cassetto-fiscale',
+    name: 'Valutazione Cassetto Fiscale',
+    glyph: '\ud83d\uddc2\ufe0f',
+    gradient: 'svc-gold',
+    available: false,
+    hint: 'In arrivo'
+  }
+];
+
+function serviceEnabled(id) {
+  return state.settings.services[id] !== false;
+}
+
+function renderServices() {
+  const grid = $('services-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const active = SERVICES.filter((s) => serviceEnabled(s.id));
+  for (const s of active) {
+    const tile = document.createElement('button');
+    tile.className = 'service-tile';
+    tile.type = 'button';
+    const icon = document.createElement('span');
+    icon.className = 'service-icon ' + (s.gradient || 'svc-indigo');
+    icon.textContent = s.glyph;
+    const label = document.createElement('span');
+    label.className = 'service-label';
+    label.textContent = s.name;
+    tile.appendChild(icon);
+    tile.appendChild(label);
+    if (!s.available) {
+      tile.disabled = true;
+      tile.classList.add('service-soon');
+      tile.title = 'Servizio in arrivo';
+    }
+    tile.addEventListener('click', () => openService(s));
+    grid.appendChild(tile);
+  }
+  const pdfOn = serviceEnabled('pdf');
+  $('card-pdf').classList.toggle('hidden', !pdfOn);
+  $('archive-card').classList.toggle('hidden', !pdfOn);
+}
+
+function openService(s) {
+  if (s.id === 'analisi') {
+    show('analisi');
+    return;
+  }
+  if (s.id === 'bp') {
+    show('bp');
+    return;
+  }
+  if (s.id === 'contab') {
+    show('contab');
+    renderContab();
+    return;
+  }
+  if (s.id === 'pdf') {
+    const card = $('card-pdf');
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    card.classList.remove('flash');
+    requestAnimationFrame(() => card.classList.add('flash'));
+  }
+}
+
+function renderServiceSettings() {
+  const wrap = $('services-settings');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  for (const s of SERVICES) {
+    const row = document.createElement('label');
+    row.className = 'check-row';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = serviceEnabled(s.id);
+    input.disabled = !s.available;
+    input.addEventListener('change', () => {
+      state.settings.services[s.id] = input.checked;
+      saveSettings();
+      renderServices();
+    });
+    const span = document.createElement('span');
+    span.textContent = s.glyph + ' ' + s.name + (s.available ? '' : ' (in arrivo)');
+    row.appendChild(input);
+    row.appendChild(span);
+    wrap.appendChild(row);
+  }
+}
+
+
+/* ---------- home ---------- */
+
+async function renderHome() {
+  const list = $('pdf-list');
+  list.innerHTML = '';
+  const recs = await dbAll();
+  state.pdfs = recs.filter((r) => r.name !== '__logo__').map((r) => ({ name: r.name, bytes: r.bytes, size: r.size }));
+  $('project-name').value = state.settings.lastProject || '';
+  renderArchive();
+  if (!state.pdfs.length) {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="empty-note">Nessun PDF salvato. Tocca “Aggiungi PDF” per iniziare.</span>';
+    list.appendChild(li);
+  }
+  for (const pdf of state.pdfs) {
+    const li = document.createElement('li');
+    const info = document.createElement('div');
+    info.className = 'pdf-name';
+    info.textContent = pdf.name;
+    const meta = document.createElement('div');
+    meta.className = 'pdf-meta';
+    meta.textContent = (pdf.size / 1024).toFixed(0) + ' KB';
+    info.appendChild(meta);
+    const del = document.createElement('button');
+    del.className = 'remove';
+    del.textContent = '🗑';
+    del.setAttribute('aria-label', 'Rimuovi ' + pdf.name);
+    del.addEventListener('click', async () => {
+      await dbDelete(pdf.name);
+      renderHome();
+    });
+    li.appendChild(info);
+    li.appendChild(del);
+    list.appendChild(li);
+  }
+}
+
+async function addPdfFiles(files) {
+  const ok = [];
+  for (const file of files) {
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') continue;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await extractQuestions(bytes);
+      await dbPut({ name: file.name, bytes, size: bytes.length });
+      ok.push(file.name);
+    } catch (err) {
+      alert('“' + file.name + '” non è un PDF compilabile valido:\n' + err.message);
+    }
+  }
+  await renderHome();
+  if (ok.length) status($('home-status'), 'Aggiunti ' + ok.length + ' PDF: ' + ok.join(', '), 'ok');
+}
+
+
+/* ---------- settings screen ---------- */
+
+function renderSettings() {
+  renderServiceSettings();
+  $('set-api').value = state.settings.apiBase;
+  $('set-recipient').value = state.settings.recipient;
+  $('set-subject').value = state.settings.subject;
+  $('set-signature').value = state.settings.signature;
+  $('set-primary').value = state.settings.theme.primary;
+  $('set-accent').value = state.settings.theme.accent;
+  $('set-sign-enabled').checked = state.settings.signEnabled !== false;
+  $('set-ots-enabled').checked = state.settings.otsEnabled !== false;
+  applyLogo();
+  const wrap = $('profile-fields');
+  wrap.innerHTML = '';
+  for (const p of PROFILE_KEYS) {
+    const label = document.createElement('label');
+    label.textContent = p.label;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = state.settings.profile[p.key] || '';
+    input.addEventListener('change', () => {
+      state.settings.profile[p.key] = input.value.trim();
+      saveSettings();
+    });
+    label.appendChild(input);
+    wrap.appendChild(label);
+  }
+}
+
+function applySettingsFromForm() {
+  state.settings.apiBase = $('set-api').value.trim();
+  state.settings.recipient = $('set-recipient').value.trim();
+  state.settings.subject = $('set-subject').value.trim();
+  state.settings.signature = $('set-signature').value;
+  state.settings.signEnabled = $('set-sign-enabled').checked;
+  state.settings.otsEnabled = $('set-ots-enabled').checked;
+  saveSettings();
+}
+
+async function testApi() {
+  applySettingsFromForm();
+  const st = $('api-status');
+  const base = apiBase();
+  if (!base) {
+    status(st, 'Nessun URL API impostato: se l\u2019app è servita dal server stesso, lo stesso dominio verrà usato.', 'info');
+    return;
+  }
+  status(st, 'Verifico…', 'info');
+  try {
+    const res = await fetch(base + '/health');
+    const data = await res.json();
+    if (res.ok && data.ok) status(st, '✅ Server raggiungibile e pronto a inviare.', 'ok');
+    else throw new Error(data.error || 'Risposta inattesa');
+  } catch (err) {
+    status(st, '❌ Server non raggiungibile: ' + err.message, 'err');
+  }
+}
+
+export { SERVICES, addPdfFiles, applySettingsFromForm, openService, renderHome, renderServiceSettings, renderServices, renderSettings, serviceEnabled, testApi };

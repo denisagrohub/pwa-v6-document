@@ -1,4 +1,4 @@
-const CACHE = 'pdf-compilatore-v13';
+const CACHE = 'pdf-compilatore-v14';
 const PDFLIB_URL = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const SIGNPAD_URL = 'https://unpkg.com/signature_pad@5/dist/signature_pad.umd.min.js';
 
@@ -6,7 +6,16 @@ const ASSETS = [
   './',
   './index.html',
   './styles.css',
-  './app.js',
+  './js/core.js',
+  './js/db.js',
+  './js/services.js',
+  './js/compilatore.js',
+  './js/analisi.js',
+  './js/bp.js',
+  './js/contab.js',
+  './js/contab-extra.js',
+  './js/backup.js',
+  './js/main.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

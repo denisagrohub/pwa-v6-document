@@ -24,14 +24,20 @@ function ok(cond, msg) {
 /* ---------- 1. sintassi ---------- */
 
 console.log('\n[1] node --check sui file JS');
-for (const f of ['app.js', 'sw.js', 'server/server.js']) {
+const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'backup.js', 'main.js'];
+for (const f of APP_FILES) {
+  const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
+  const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
+  ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
+}
+for (const f of ['sw.js', 'server/server.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
 
 /* ---------- estrazione funzioni reali da app.js ---------- */
 
-const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+const appSrc = APP_FILES.map((f) => fs.readFileSync(path.join(ROOT, 'js', f), 'utf8')).join('\n\n');
 
 function extractFunction(name) {
   const idx = appSrc.indexOf('function ' + name + '(');
@@ -47,7 +53,7 @@ function extractFunction(name) {
 
 function extractConst(name) {
   const idx = appSrc.indexOf('const ' + name + ' =');
-  if (idx === -1) throw new Error('const non trovata in app.js: ' + name);
+  if (idx === -1) throw new Error('const non trovata nei moduli: ' + name);
   const open = appSrc.search(new RegExp('const ' + name + ' = \\s*[{[]'));
   const start = appSrc.indexOf('{', open) !== -1 && appSrc.indexOf('[', open) !== -1
     ? Math.min(...[appSrc.indexOf('{', open), appSrc.indexOf('[', open)].filter((x) => x !== -1))
