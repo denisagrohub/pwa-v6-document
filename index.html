@@ -501,6 +501,14 @@
           <textarea id="set-signature" rows="3"></textarea>
         </label>
       </div>
+      <div class="card">
+        <h2>Backup &amp; ripristino dati</h2>
+        <p class="hint">Esporta tutti i dati dell'app (PDF compilati, archivio progetti, movimenti contabili, impostazioni) in un unico file JSON da conservare o spostare su un altro dispositivo. Il ripristino sostituisce i dati attuali.</p>
+        <button id="btn-backup-export" class="btn btn-secondary btn-wide">💾 Esporta backup (.json)</button>
+        <button id="btn-backup-import" class="btn btn-secondary btn-wide">♻️ Ripristina da backup</button>
+        <input id="backup-input" type="file" accept=".json,application/json" hidden>
+        <div id="backup-status" class="status hidden"></div>
+      </div>
       <div class="row">
         <button id="btn-settings-back" class="btn btn-primary">← Torna indietro</button>
       </div>

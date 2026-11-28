@@ -121,6 +121,9 @@ Implementato in autonomia (2026-11). Fase 1 del piano concordato (contabile legg
 - **Scadenze & calendario**: versamenti IVA dal previsionale (16 del mese successivo), acconti IRES/IRAP (30/6, 30/11), appuntamenti manuali (`contab-events`), link Google Calendar per evento ed export `.ics` singolo
 - **Consulente fiscale**: regole di deducibilità allineate a `erpv6_accounting/data/deduction_rules.xml` della piattaforma (office_supplies 100% max 5.000, training 100% max 10.000, meals 75% max 4.000, vehicles 20% max 20.000, branding 100% max 3.000, technology 100% max 15.000, travel 100% max 8.000, IRES 24%); badge per movimento, spese senza giustificativo evidenziate, suggerimenti di registrazione per massimizzare il vantaggio fiscale
 
+- **Backup & ripristino dati**: export/import JSON completo (PDF, archivio, movimenti con allegati in base64, impostazioni) da Impostazioni
+- **Test e CI**: suite permanente `tests/run-tests.js` (57 test senza dipendenze) + GitHub Actions su push/PR
+
 ### Fase 3 — collegamento Odoo (futura)
 - Il modulo `erpv6_accounting` della piattaforma espone già `/api/v6/accounting/*` (`prediction`, `suggestions`, `assets`, `dashboard`) e il modello `erpv6.fiscal.prediction` (IVA/IRES/IRAP previste, Kairos score 5–15)
 - Il servizio PWA non duplica l'ERP: prima nota rapida + previsione; contabilità ufficiale e liquidazioni restano su Odoo

@@ -87,6 +87,12 @@ Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaf
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 
+## Qualità e manutenzione
+
+- **Test**: `node tests/run-tests.js` esegue 57 test (sintassi dei file JS + funzionalità reali estratte da `app.js`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup). Nessuna dipendenza, gira con Node ≥ 18.
+- **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
+- **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
+
 ## Business Plan / Project Finance
 
 Terzo servizio attivo nell'hub, ispirato a [v6impresa.it/project-finance](https://www.v6impresa.it/project-finance). Wizard guidato in 5 passi:
