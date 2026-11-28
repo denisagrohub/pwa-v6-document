@@ -6,10 +6,13 @@ const DB_NAME = 'pdf-compilatore';
 const STORE = 'pdfs';
 const ARCHIVE = 'archive';
 const MOVEMENTS = 'movements';
+const ITEMS = 'items';
+const STOCK_MOVES = 'stockmoves';
+const DDTS = 'ddts';
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 3);
+    const req = indexedDB.open(DB_NAME, 4);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) {
@@ -21,10 +24,51 @@ function openDb() {
       if (!db.objectStoreNames.contains(MOVEMENTS)) {
         db.createObjectStore(MOVEMENTS, { keyPath: 'id', autoIncrement: true });
       }
+      if (!db.objectStoreNames.contains(ITEMS)) {
+        db.createObjectStore(ITEMS, { keyPath: 'id', autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains(STOCK_MOVES)) {
+        db.createObjectStore(STOCK_MOVES, { keyPath: 'id', autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains(DDTS)) {
+        db.createObjectStore(DDTS, { keyPath: 'id', autoIncrement: true });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+function storeAll(store) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readonly').objectStore(store).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+function storeAdd(store, rec) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readwrite').objectStore(store).add(rec);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+function storePut(store, rec) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readwrite').objectStore(store).put(rec);
+    req.onsuccess = resolve;
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+function storeDelete(store, key) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readwrite').objectStore(store).delete(key);
+    req.onsuccess = resolve;
+    req.onerror = () => reject(req.error);
+  }));
 }
 
 async function dbAll() {
@@ -90,4 +134,15 @@ async function archiveDelete(id) {
   });
 }
 
-export { ARCHIVE, DB_NAME, MOVEMENTS, STORE, archiveAdd, archiveAll, archiveDelete, archivePut, dbAll, dbDelete, dbPut, openDb };
+const itemAll = () => storeAll(ITEMS);
+const itemAdd = (rec) => storeAdd(ITEMS, rec);
+const itemPut = (rec) => storePut(ITEMS, rec);
+const itemDelete = (id) => storeDelete(ITEMS, id);
+const smAll = () => storeAll(STOCK_MOVES);
+const smAdd = (rec) => storeAdd(STOCK_MOVES, rec);
+const smDelete = (id) => storeDelete(STOCK_MOVES, id);
+const ddtAll = () => storeAll(DDTS);
+const ddtAdd = (rec) => storeAdd(DDTS, rec);
+const ddtDelete = (id) => storeDelete(DDTS, id);
+
+export { ARCHIVE, DB_NAME, DDTS, ITEMS, MOVEMENTS, STOCK_MOVES, STORE, archiveAdd, archiveAll, archiveDelete, archivePut, ddtAdd, ddtAll, ddtDelete, dbAll, dbDelete, dbPut, itemAdd, itemAll, itemDelete, itemPut, openDb, smAdd, smAll, smDelete, storeAll, storeDelete, storePut };

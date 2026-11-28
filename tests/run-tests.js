@@ -24,7 +24,7 @@ function ok(cond, msg) {
 /* ---------- 1. sintassi ---------- */
 
 console.log('\n[1] node --check sui file JS');
-const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'backup.js', 'main.js'];
+const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'main.js'];
 for (const f of APP_FILES) {
   const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
@@ -91,6 +91,10 @@ const defs = [
   extractFunction('backupDecode'),
   extractFunction('annuityPayment'),
   extractFunction('irrBisection'),
+  extractFunction('stockQty'),
+  extractFunction('ddtTotal'),
+  extractFunction('formatDdtNumber'),
+  extractFunction('stockStatus'),
   extractConst('CONTAB_CATEGORIES'),
   extractConst('CONTAB_MONTHS'),
   extractConst('CONTAB_FISCAL'),
@@ -134,7 +138,8 @@ const exportsTail = `
   bpNum, fmtEur, fmtNum, parseReceipt, contabCompute, contabFiscalClass,
   parseFatturaPA, parseBankCsv, contabDeadlines, contabGcalUrl, buildIcs,
   bytesToB64, b64ToBytes, backupEncode, backupDecode, annuityPayment,
-  irrBisection, CONTAB_CATEGORIES, CONTAB_FISCAL, state
+  irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus,
+  CONTAB_CATEGORIES, CONTAB_FISCAL, state
 });
 `;
 
@@ -293,6 +298,37 @@ ok(Buffer.from(decoded[0].bytes).equals(Buffer.from(sample.bytes)), 'roundtrip b
 ok(decoded[0].meta.vat === 22 && decoded[0].meta.tags[1] === 'b', 'strutture annidate preservate');
 const b64rt = b64ToBytes(bytesToB64(sample.bytes));
 ok(Buffer.from(b64rt).equals(Buffer.from(sample.bytes)), 'bytesToB64/b64ToBytes roundtrip');
+
+/* ---------- 10. magazzino e DDT ---------- */
+
+console.log('\n[10] Magazzino e DDT');
+const its = [{ id: 1, name: 'Lamiera', min: 10 }, { id: 2, name: 'Viti', min: 0 }];
+const mvs = [
+  { itemId: 1, type: 'carico', qty: 50 },
+  { itemId: 1, type: 'scarico', qty: 15 },
+  { itemId: 1, type: 'inventario', delta: -3, qty: 3, counted: 32 },
+  { itemId: 2, type: 'carico', qty: 100 }
+];
+ok(stockQty(mvs, 1) === 32, 'giacenza carico\u2212scarico+rettifica \u2192 ' + stockQty(mvs, 1));
+ok(stockQty(mvs.filter((m) => m.type !== 'inventario'), 1) === 35, 'giacenza senza rettifica \u2192 35');
+ok(stockQty(mvs, 2) === 100, 'solo carico \u2192 100');
+ok(stockQty([], 1) === 0, 'nessun movimento \u2192 0');
+const rws = [
+  { qty: 2, price: 100, vat: 22 },
+  { qty: 1, price: 50, vat: 0 }
+];
+const tt = ddtTotal(rws);
+ok(tt.net === 250, 'netto righe \u2192 ' + tt.net);
+ok(Math.abs(tt.vat - 44) < 0.001, 'IVA documento \u2192 ' + tt.vat);
+ok(Math.abs(tt.total - 294) < 0.001, 'totale documento \u2192 ' + tt.total);
+ok(ddtTotal([]).total === 0, 'DDT senza righe \u2192 0');
+ok(formatDdtNumber(1) === 'DDT-0001', 'numero DDT 1 \u2192 DDT-0001');
+ok(formatDdtNumber(1234) === 'DDT-1234', 'numero DDT 1234 \u2192 DDT-1234');
+ok(formatDdtNumber() === 'DDT-0000', 'numero DDT mancante \u2192 DDT-0000');
+ok(stockStatus(its[0], 0).key === 'out', 'qta 0 \u2192 esaurito');
+ok(stockStatus(its[0], 5).key === 'low', 'qta < scorta minima \u2192 sotto scorta');
+ok(stockStatus(its[0], 12).key === 'ok', 'qta >= scorta minima \u2192 disponibile');
+ok(stockStatus(its[1], 3).key === 'ok', 'senza scorta minima e qta > 0 \u2192 disponibile');
 
 /* ---------- esito ---------- */
 

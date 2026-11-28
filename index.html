@@ -14,6 +14,7 @@
 <body>
   <header class="topbar">
     <h1 id="screen-title"><img id="brand-logo" src="icons/icon-192.png" alt=""><span id="title-text">PDF Compilatore</span></h1>
+    <button id="btn-home" class="icon-btn hidden" aria-label="Torna all'hub">🏠</button>
     <button id="btn-settings" class="icon-btn" aria-label="Impostazioni">⚙️</button>
   </header>
 
@@ -426,8 +427,189 @@
       </div>
     </section>
 
+    <!-- MAGAZZINO & DDT -->
+    <section id="screen-magazzino" class="screen hidden">
+      <div class="card">
+        <h2>📦 Magazzino & DDT</h2>
+        <p class="hint">Articoli, giacenze con scorta minima, movimenti di carico/scarico/inventario e <strong>documenti di trasporto</strong> ai sensi del D.P.R. 472/96, pronti per email, archivio e certificazione blockchain. Collegamento diretto alla prima nota.</p>
+        <div class="row">
+          <label>Azienda (mittente)
+            <input id="mag-company" type="text" placeholder="Es. Rossi Metallica Srl">
+          </label>
+          <label>P.IVA mittente
+            <input id="mag-piva" type="text" placeholder="Es. IT01234567890">
+          </label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Nuovo articolo</h2>
+        <div class="row">
+          <label>Codice
+            <input id="mag-item-code" type="text" placeholder="Es. ART-001">
+          </label>
+          <label>Descrizione
+            <input id="mag-item-name" type="text" placeholder="Es. Lamiera zincata 2 mm">
+          </label>
+        </div>
+        <div class="row">
+          <label>Categoria
+            <input id="mag-item-cat" type="text" placeholder="Es. Materiale">
+          </label>
+          <label>Unità di misura
+            <input id="mag-item-uom" type="text" placeholder="pz, kg, m…" value="pz">
+          </label>
+        </div>
+        <div class="row">
+          <label>Costo unitario €
+            <input id="mag-item-cost" type="text" inputmode="decimal" placeholder="Es. 12,50">
+          </label>
+          <label>Prezzo di vendita €
+            <input id="mag-item-price" type="text" inputmode="decimal" placeholder="Es. 25,00">
+          </label>
+        </div>
+        <div class="row">
+          <label>IVA %
+            <input id="mag-item-vat" type="text" inputmode="decimal" value="22">
+          </label>
+          <label>Scorta minima
+            <input id="mag-item-min" type="text" inputmode="decimal" placeholder="Es. 10">
+          </label>
+        </div>
+        <button id="btn-mag-item-add" class="btn btn-primary">＋ Inserisci articolo</button>
+        <div id="mag-status-item" class="status hidden"></div>
+        <ul id="mag-items-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>Giacenze</h2>
+        <p class="hint">Giacenza calcolata sui movimenti: carico (+), scarico (−) e rettifiche d'inventario.</p>
+        <ul id="mag-stock-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>Movimento di magazzino</h2>
+        <div class="row">
+          <label>Data
+            <input id="mag-date" type="date">
+          </label>
+          <label>Tipo
+            <select id="mag-mov-type"><option value="carico">Carico</option><option value="scarico">Scarico</option><option value="inventario">Inventario (rettifica)</option></select>
+          </label>
+        </div>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-mov-item"></select>
+          </label>
+          <label id="mag-mov-qty-label">Quantità
+            <input id="mag-mov-qty" type="text" inputmode="decimal" placeholder="Es. 25">
+          </label>
+        </div>
+        <div class="row">
+          <label>Costo unitario € (carico)
+            <input id="mag-mov-unitcost" type="text" inputmode="decimal" placeholder="Vuoto = costo listino">
+          </label>
+          <label>Motivo
+            <input id="mag-mov-reason" type="text" placeholder="Es. acquisto fornitore Verde">
+          </label>
+        </div>
+        <label>Documento di riferimento
+          <input id="mag-mov-ref" type="text" placeholder="Es. fattura n. 142">
+        </label>
+        <label class="check-row">
+          <input id="mag-mov-contab" type="checkbox" checked>
+          <span>💰 Registra anche in prima nota (uscita, materia prima)</span>
+        </label>
+        <div class="row">
+          <button id="btn-mag-attach" class="btn btn-secondary">📷 Allega foto/file</button>
+        </div>
+        <input id="mag-attach-input" type="file" accept="image/*,application/pdf" class="hidden">
+        <div id="mag-attach-preview" class="hidden"></div>
+        <button id="btn-mag-mov-add" class="btn btn-primary">＋ Registra movimento</button>
+        <div id="mag-status-mov" class="status hidden"></div>
+        <ul id="mag-moves-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>🚚 Nuovo DDT</h2>
+        <p class="hint">Numero progressivo automatico. I campi obbligatori del D.P.R. 472/96 (progressivo, data, mittente/destinatario, descrizione e quantità dei beni, causale, aspetto dei beni, colli) sono compilati e riportati nel PDF.</p>
+        <div class="row">
+          <label>Numero
+            <input id="mag-ddt-number" type="text" readonly>
+          </label>
+          <label>Data
+            <input id="mag-ddt-date" type="date">
+          </label>
+        </div>
+        <div class="row">
+          <label>Destinatario
+            <input id="mag-ddt-customer" type="text" placeholder="Es. Cliente Bianchi Srl">
+          </label>
+          <label>P.IVA destinatario
+            <input id="mag-ddt-piva" type="text">
+          </label>
+        </div>
+        <label>Indirizzo destinatario
+          <input id="mag-ddt-addr" type="text" placeholder="Via, CAP, città">
+        </label>
+        <div class="row">
+          <label>Causale del trasporto
+            <select id="mag-ddt-cause"><option>Vendita</option><option>Conto lavorazione</option><option>Reso</option><option>Prestito/uso</option><option>Esposizione</option><option>Sviluppo/riparazione</option></select>
+          </label>
+          <label>Aspetto dei beni
+            <input id="mag-ddt-aspect" type="text" value="A vista">
+          </label>
+        </div>
+        <div class="row">
+          <label>Numero colli
+            <input id="mag-ddt-pkgs" type="text" inputmode="numeric" placeholder="Es. 3">
+          </label>
+          <label>Trasporto a mezzo
+            <input type="text" value="Mittente" readonly>
+          </label>
+        </div>
+        <label>Note
+          <textarea id="mag-ddt-notes" rows="2" placeholder="Note trasporto (opzionale)"></textarea>
+        </label>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-ddt-item"></select>
+          </label>
+          <label>Quantità
+            <input id="mag-ddt-qty" type="text" inputmode="decimal" placeholder="Es. 5">
+          </label>
+        </div>
+        <button id="btn-mag-ddt-row-add" class="btn btn-secondary">＋ Aggiungi riga</button>
+        <ul id="mag-ddt-rows-list" class="pdf-list"></ul>
+        <label class="check-row">
+          <input id="mag-ddt-stock" type="checkbox" checked>
+          <span>📦 Scarica le quantità da magazzino</span>
+        </label>
+        <label class="check-row">
+          <input id="mag-ddt-contab" type="checkbox" checked>
+          <span>💰 Registra il totale in prima nota (entrata, vendite)</span>
+        </label>
+        <button id="btn-mag-ddt-create" class="btn btn-primary">📄 Crea il DDT</button>
+        <div id="mag-status-ddt" class="status hidden"></div>
+        <ul id="mag-ddt-list" class="pdf-list"></ul>
+      </div>
+      <div class="card hidden" id="card-mag-email">
+        <h2>Invio del DDT</h2>
+        <p class="hint">Il PDF viene generato, certificato su blockchain con OpenTimestamps, inviato via email e salvato nell'archivio del progetto.</p>
+        <label>Destinatario
+          <input id="mag-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="mag-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="mag-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-mag-ddt-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia il DDT</button>
+        <button id="btn-mag-ddt-download" class="btn btn-secondary btn-wide">⬇️ Scarica il DDT in PDF</button>
+        <div id="mag-send-status" class="status hidden"></div>
+      </div>
+    </section>
+
     <!-- IMPOSTAZIONI -->
     <section id="screen-settings" class="screen hidden">
+
       <div class="card">
         <h2>Aspetto</h2>
         <p class="hint">Logo e colori dell'app: le modifiche si applicano subito e restano salvate sul dispositivo. Il logo personalizzato viene usato anche come icona dell'app se la reinstalli dalla stessa sessione.</p>

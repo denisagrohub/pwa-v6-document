@@ -11,6 +11,7 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |
 | Business Plan / Project Finance | ✅ attivo | Wizard 5 passi (CAPEX, finanziamento, ricavi, parametri), VAN/TIR/Payback/DSCR, giudizio di sostenibilità, consigli automatici, report PDF enterprise, OpenTimestamps, email — vedi sotto |
 | Analisi aziendale | ✅ attivo | Intervista guidata una domanda alla volta, Matrice di Kairos (Impatto × Prontezza), report PDF enterprise, OpenTimestamps, email — vedi sotto |
+| Magazzino & DDT | ✅ attivo | Articoli, giacenze con scorta minima, movimenti carico/scarico/inventario con allegati, DDT in PDF ai sensi del D.P.R. 472/96, OpenTimestamps, email, collegamento prima nota — autonomo, allineato a stock.quant/stock.move Odoo |
 
 Sito di riferimento: https://www.v6impresa.it (business-plan, analisi-aziendale, ricambio-generazionale, acquisto-tee, esg, team-building, formazione-aziendale, kaizen-lean, project-finance, partnership).
 

@@ -87,6 +87,20 @@ Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaf
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 
+## Magazzino & DDT
+
+Quinto servizio attivo nell'hub, autonomo e allineato ai concetti di `stock.quant`/`stock.move` di Odoo per il futuro collegamento:
+
+1. **Articoli**: codice, descrizione, categoria, unità di misura, costo, prezzo di vendita, IVA e scorta minima.
+2. **Giacenze**: calcolate sui movimenti (carico +, scarico −, rettifiche d'inventario) con badge di stato 🟢 disponibile / 🟡 sotto scorta minima / 🔴 esaurito.
+3. **Movimenti**: carico, scarico e inventario (basta la quantità conteggiata: la rettifica viene calcolata), con motivo, documento di riferimento e allegati (foto/file fino a 15 MB, immagini ridimensionate). Il carico può registrarsi in automatico anche in **prima nota** (uscita, materia prima).
+4. **DDT (D.P.R. 472/96)**: numero progressivo automatico, mittente/destinatario con P.IVA e indirizzo, causale del trasporto, aspetto dei beni, numero colli, righe articolo con quantità e IVA, note.
+5. **PDF enterprise**: il DDT viene generato in PDF con tutti i campi obbligatori del D.P.R. 472/96 (progressivo, data, parti, descrizione e quantità dei beni, causale, aspetto, colli), tabella zebra indaco/oro e firme mittente/vettore/destinatario.
+6. **Certificazione e invio**: OpenTimestamps (`.ots`), invio email via SMTP e archivio in `Magazzino DDT {Azienda}`.
+7. **Integrazione contabile opzionale**: il totale del DDT può registrarsi in prima nota (entrata, vendite) con un tocco.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi** (magazzino).
+
 ## Architettura
 
 App 100% client-side, nessun framework e nessun build step: JavaScript vanilla organizzato in **moduli ES** in `js/`:
@@ -101,6 +115,7 @@ App 100% client-side, nessun framework e nessun build step: JavaScript vanilla o
 | `js/bp.js` | Business Plan / Project Finance |
 | `js/contab.js` | Contabilità & Previsionale 12 mesi |
 | `js/contab-extra.js` | Import FatturaPA/CSV, ZIP commercialista, relazione spese, scadenze, consulente fiscale |
+| `js/magazzino.js` | Magazzino & DDT: articoli, giacenze, movimenti, documento di trasporto |
 | `js/backup.js` | Backup e ripristino dati |
 | `js/main.js` | Punto di ingresso: binding UI e avvio |
 
@@ -108,9 +123,9 @@ Il service worker precarica tutti i moduli, così l'app resta completamente offl
 
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 66 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 82 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
-- **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
+- **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili, articoli e movimenti di magazzino, DDT — con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 
 ## Business Plan / Project Finance
 

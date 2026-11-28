@@ -4,8 +4,9 @@ import { renderArchive } from './compilatore.js';
 import { CONTAB_EVENTS_KEY } from './contab-extra.js';
 import { CONTAB_KEY, movAll, renderMovements } from './contab.js';
 import { applyLogo, applyTheme, bytesToB64, hideLoader, loadSettings, showLoader, status } from './core.js';
-import { ARCHIVE, MOVEMENTS, STORE, archiveAll, archivePut, dbAll, dbPut, openDb } from './db.js';
+import { ARCHIVE, DDTS, ITEMS, MOVEMENTS, STOCK_MOVES, STORE, archiveAll, archivePut, ddtAll, dbAll, dbPut, itemAll, openDb, smAll, storePut } from './db.js';
 import { renderServices, renderSettings } from './services.js';
+import { MAG_KEY, renderMagazzino } from './magazzino.js';
 
 /* ---------- backup & ripristino dati ---------- */
 
@@ -56,13 +57,13 @@ async function movPut(rec) {
   });
 }
 
-const BACKUP_SETTINGS_KEYS = ['pdf-compilatore-settings', CONTAB_KEY, CONTAB_EVENTS_KEY];
+const BACKUP_SETTINGS_KEYS = ['pdf-compilatore-settings', CONTAB_KEY, CONTAB_EVENTS_KEY, MAG_KEY];
 
 async function exportBackup() {
   const st = $('backup-status');
   showLoader('Preparo il backup\u2026');
   try {
-    const [pdfs, archive, moves] = await Promise.all([dbAll(), archiveAll(), movAll()]);
+    const [pdfs, archive, moves, items, stockmoves, ddts] = await Promise.all([dbAll(), archiveAll(), movAll(), itemAll(), smAll(), ddtAll()]);
     const settings = {};
     for (const k of BACKUP_SETTINGS_KEYS) {
       const raw = localStorage.getItem(k);
@@ -75,6 +76,9 @@ async function exportBackup() {
       pdfs: backupEncode(pdfs),
       archive: backupEncode(archive),
       movements: backupEncode(moves),
+      items: backupEncode(items),
+      stockmoves: backupEncode(stockmoves),
+      ddts: backupEncode(ddts),
       settings
     };
     hideLoader();
@@ -85,7 +89,7 @@ async function exportBackup() {
     a.download = 'backup-pwa-v6-' + new Date().toISOString().slice(0, 10) + '.json';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    status(st, '\u2705 Backup esportato: ' + pdfs.length + ' PDF, ' + archive.length + ' documenti in archivio, ' + moves.length + ' movimenti.', 'ok');
+    status(st, '\u2705 Backup esportato: ' + pdfs.length + ' PDF, ' + archive.length + ' documenti in archivio, ' + moves.length + ' movimenti, ' + items.length + ' articoli, ' + stockmoves.length + ' movimenti di magazzino, ' + ddts.length + ' DDT.', 'ok');
   } catch (err) {
     hideLoader();
     status(st, '\u274c ' + err.message, 'err');
@@ -95,7 +99,7 @@ async function exportBackup() {
 async function importBackup(file) {
   const st = $('backup-status');
   if (!file) return;
-  if (!confirm('Il ripristino sostituisce tutti i dati attuali (PDF, archivio, movimenti, impostazioni). Continuare?')) return;
+  if (!confirm('Il ripristino sostituisce tutti i dati attuali (PDF, archivio, movimenti, magazzino, impostazioni). Continuare?')) return;
   showLoader('Ripristino dal backup\u2026');
   try {
     const data = JSON.parse(await file.text());
@@ -103,10 +107,16 @@ async function importBackup(file) {
     await dbClear(STORE);
     await dbClear(ARCHIVE);
     await dbClear(MOVEMENTS);
-    let nPdfs = 0, nArch = 0, nMov = 0;
+    await dbClear(ITEMS);
+    await dbClear(STOCK_MOVES);
+    await dbClear(DDTS);
+    let nPdfs = 0, nArch = 0, nMov = 0, nItems = 0, nSm = 0, nDdt = 0;
     for (const rec of backupDecode(data.pdfs || [])) { await dbPut(rec); nPdfs++; }
     for (const rec of backupDecode(data.archive || [])) { await archivePut(rec); nArch++; }
     for (const rec of backupDecode(data.movements || [])) { await movPut(rec); nMov++; }
+    for (const rec of backupDecode(data.items || [])) { await storePut(ITEMS, rec); nItems++; }
+    for (const rec of backupDecode(data.stockmoves || [])) { await storePut(STOCK_MOVES, rec); nSm++; }
+    for (const rec of backupDecode(data.ddts || [])) { await storePut(DDTS, rec); nDdt++; }
     for (const k of BACKUP_SETTINGS_KEYS) {
       if (data.settings && data.settings[k]) localStorage.setItem(k, JSON.stringify(data.settings[k]));
     }
@@ -117,8 +127,9 @@ async function importBackup(file) {
     renderServices();
     renderArchive();
     await renderMovements();
+    await renderMagazzino();
     hideLoader();
-    status(st, '\u2705 Ripristino completato: ' + nPdfs + ' PDF, ' + nArch + ' documenti, ' + nMov + ' movimenti.', 'ok');
+    status(st, '\u2705 Ripristino completato: ' + nPdfs + ' PDF, ' + nArch + ' documenti, ' + nMov + ' movimenti, ' + nItems + ' articoli, ' + nSm + ' movimenti di magazzino, ' + nDdt + ' DDT.', 'ok');
   } catch (err) {
     hideLoader();
     status(st, '\u274c ' + err.message, 'err');

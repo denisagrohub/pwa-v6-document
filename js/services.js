@@ -2,6 +2,7 @@
 
 import { renderArchive } from './compilatore.js';
 import { renderContab } from './contab.js';
+import { renderMagazzino } from './magazzino.js';
 import { PROFILE_KEYS, apiBase, applyLogo, extractQuestions, saveSettings, show, state, status } from './core.js';
 import { dbAll, dbDelete, dbPut } from './db.js';
 
@@ -39,6 +40,14 @@ const SERVICES = [
     gradient: 'svc-gold',
     available: true,
     hint: 'Prima nota, cash flow e budget a 12 mesi'
+  },
+  {
+    id: 'magazzino',
+    name: 'Magazzino & DDT',
+    glyph: '\ud83d\udce6',
+    gradient: 'svc-indigo',
+    available: true,
+    hint: 'Articoli, giacenze, movimenti e DDT in PDF'
   },
   {
     id: 'cassetto-fiscale',
@@ -96,6 +105,11 @@ function openService(s) {
   if (s.id === 'contab') {
     show('contab');
     renderContab();
+    return;
+  }
+  if (s.id === 'magazzino') {
+    show('magazzino');
+    renderMagazzino();
     return;
   }
   if (s.id === 'pdf') {

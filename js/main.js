@@ -6,6 +6,7 @@ import { bpBack, downloadBpReport, sendBp, startBp } from './bp.js';
 import { confirmSignature, downloadPdfs, nextQuestion, prevQuestion, sendEmail, sharePdfs, signPad, skipQuestion, skipSignature, startQuiz, updateFallback } from './compilatore.js';
 import { addContabEvent, contabRegisterImportRows, downloadContabIcs, downloadExpenseReport, exportAccountantZip, handleContabImport } from './contab-extra.js';
 import { addContabMovement, contabDownloadSeries, contabRequestForecast, contabSaveSettings, contabSeries, contabSettings, downloadContabReport, fillContabCats, handleContabFile, handleContabPhoto, renderContabForecast, sendContab } from './contab.js';
+import { addMagDdtRow, addMagItem, addMagMovement, createDdt, downloadDdt, handleMagAttach, magSaveSettings, renderMagMovType, sendDdt } from './magazzino.js';
 import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
@@ -83,6 +84,21 @@ function bind() {
   $('btn-contab-ics').addEventListener('click', downloadContabIcs);
   $('btn-contab-zip').addEventListener('click', exportAccountantZip);
   $('btn-contab-relazione').addEventListener('click', downloadExpenseReport);
+  $('btn-mag-item-add').addEventListener('click', addMagItem);
+  $('btn-mag-mov-add').addEventListener('click', addMagMovement);
+  $('btn-mag-attach').addEventListener('click', () => $('mag-attach-input').click());
+  $('mag-attach-input').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    handleMagAttach(f);
+  });
+  $('mag-mov-type').addEventListener('change', renderMagMovType);
+  $('mag-company').addEventListener('change', magSaveSettings);
+  $('mag-piva').addEventListener('change', magSaveSettings);
+  $('btn-mag-ddt-row-add').addEventListener('click', addMagDdtRow);
+  $('btn-mag-ddt-create').addEventListener('click', createDdt);
+  $('btn-mag-ddt-send').addEventListener('click', sendDdt);
+  $('btn-mag-ddt-download').addEventListener('click', downloadDdt);
   $('btn-backup-export').addEventListener('click', exportBackup);
   $('btn-backup-import').addEventListener('click', () => $('backup-input').click());
   $('backup-input').addEventListener('change', (e) => {
@@ -99,6 +115,9 @@ function bind() {
   $('btn-settings').addEventListener('click', () => {
     renderSettings();
     show('settings');
+  });
+  $('btn-home').addEventListener('click', () => {
+    renderHome().then(() => show('home'));
   });
   $('btn-settings-back').addEventListener('click', () => {
     applySettingsFromForm();
