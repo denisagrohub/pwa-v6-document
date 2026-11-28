@@ -233,6 +233,135 @@
       </div>
     </section>
 
+    <!-- CONTABILITA': GESTIONE -->
+    <section id="screen-contab" class="screen hidden">
+      <div class="card">
+        <h2>💰 Contabilità & Previsionale</h2>
+        <p class="hint">Prima nota in mobilità (entrate e uscite, anche offline) + <strong>previsionale a 12 mesi</strong>: budget, cash flow mensile, IVA a saldo e scenari. I dati restano sul dispositivo e i report sono pronti per l'invio e il collegamento futuro a Odoo.</p>
+        <label>Azienda
+          <input id="contab-company" type="text" placeholder="Es. Rossi Metallica Srl">
+        </label>
+      </div>
+      <div class="card">
+        <h2>Nuovo movimento</h2>
+        <div class="row">
+          <label>Data
+            <input id="contab-date" type="date">
+          </label>
+          <label>Tipo
+            <select id="contab-kind"><option value="in">Entrata</option><option value="out">Uscita</option></select>
+          </label>
+        </div>
+        <div class="row">
+          <label>Categoria
+            <select id="contab-cat"></select>
+          </label>
+          <label>Importo € (lordo)
+            <input id="contab-amount" type="text" inputmode="decimal" placeholder="Es. 1.500,00">
+          </label>
+        </div>
+        <div class="row">
+          <label>IVA %
+            <input id="contab-vat" type="text" inputmode="decimal" value="22">
+          </label>
+          <label>Descrizione
+            <input id="contab-desc" type="text" placeholder="Es. fattura n. 12 cliente Bianchi">
+          </label>
+        </div>
+        <button id="btn-contab-mov" class="btn btn-primary">＋ Registra movimento</button>
+        <div id="contab-status-mov" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>Movimenti registrati</h2>
+        <p id="contab-totals" class="hint"></p>
+        <div id="contab-list"></div>
+        <button id="btn-contab-forecast-go" class="btn btn-primary btn-wide">📊 Vai al previsionale a 12 mesi →</button>
+      </div>
+    </section>
+
+    <!-- CONTABILITA': PREVISIONALE -->
+    <section id="screen-contab-forecast" class="screen hidden">
+      <div class="card">
+        <h2>Budget e ipotesi</h2>
+        <p class="hint">Base mensile per il piano a 12 mesi. Lo storico recente della prima nota viene confrontato in automatico.</p>
+        <div class="row">
+          <label>Ricavi base mensili €
+            <input id="contab-rev-monthly" type="text" inputmode="decimal">
+          </label>
+          <label>Crescita mensile %
+            <input id="contab-rev-growth" type="text" inputmode="decimal" value="0">
+          </label>
+        </div>
+        <div class="row">
+          <label>Costi fissi mensili €
+            <input id="contab-fixed" type="text" inputmode="decimal">
+          </label>
+          <label>Costi variabili % ricavi
+            <input id="contab-var" type="text" inputmode="decimal" value="20">
+          </label>
+        </div>
+        <div class="row">
+          <label>IVA %
+            <input id="contab-vat-rate" type="text" inputmode="decimal" value="22">
+          </label>
+          <label>Deviazione scenari ±%
+            <input id="contab-scen" type="text" inputmode="decimal" value="10">
+          </label>
+        </div>
+        <div class="row">
+          <label>Ritardo incassi (mesi)
+            <select id="contab-collect"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+          </label>
+          <label>Ritardo pagamenti (mesi)
+            <select id="contab-pay"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+          </label>
+        </div>
+        <button id="btn-contab-calc" class="btn btn-primary">⚙️ Calcola il piano a 12 mesi</button>
+        <div id="contab-status-calc" class="status hidden"></div>
+      </div>
+      <div class="card hidden" id="card-contab-result">
+        <h2 id="contab-verdict">Cash flow</h2>
+        <p id="contab-verdict-text" class="hint"></p>
+        <div id="contab-kpis" class="bp-kpis"></div>
+        <h2>Cassa mese per mese</h2>
+        <div class="bp-table-wrap">
+          <table class="bp-table" id="contab-table"></table>
+        </div>
+        <h2>Scenari</h2>
+        <div id="contab-scen-cards" class="bp-kpis"></div>
+        <h2>Consigli del piano</h2>
+        <ul id="contab-advice" class="analisi-plan"></ul>
+      </div>
+      <div class="card hidden" id="card-contab-report">
+        <h2>Report enterprise</h2>
+        <p class="hint">Il report PDF (design indaco/oro) viene generato, certificato su blockchain con OpenTimestamps e inviato via email, poi salvato nell'archivio.</p>
+        <label>Destinatario
+          <input id="contab-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="contab-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="contab-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-contab-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia report</button>
+        <button id="btn-contab-download" class="btn btn-secondary btn-wide">⬇️ Scarica il report PDF</button>
+        <div id="contab-status" class="status hidden"></div>
+      </div>
+      <div class="card hidden" id="card-contab-series">
+        <h2>Serie per modelli previsionali (Timestral-ready)</h2>
+        <p class="hint">Esporta la serie mensile in formato pronto per Timestral o altri modelli di previsione (Fase 3: collegamento al motore probabilistico con banda dell'80%).</p>
+        <button id="btn-contab-csv" class="btn btn-secondary btn-wide">⬇️ Esporta serie CSV</button>
+        <button id="btn-contab-json" class="btn btn-secondary btn-wide">⬇️ Esporta serie JSON</button>
+        <label>Endpoint previsionale (opzionale)
+          <input id="contab-ts-url" type="url" placeholder="https://…/forecast">
+        </label>
+        <button id="btn-contab-ts" class="btn btn-secondary btn-wide">🔮 Richiedi previsione all'endpoint</button>
+        <div id="contab-ts-status" class="status hidden"></div>
+        <div id="contab-ts-result" class="hidden"></div>
+      </div>
+    </section>
+
     <!-- EMAIL + INVIO -->
     <section id="screen-email" class="screen hidden">
       <div class="card">

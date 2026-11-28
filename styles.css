@@ -778,3 +778,51 @@ input[type="color"] {
 
 .bp-capex-row .bp-capex-desc { flex: 2; min-width: 0; }
 .bp-capex-row .bp-capex-amount { flex: 1; min-width: 110px; }
+
+/* ---- Contabilità & Previsionale ---- */
+
+.mov-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border, rgba(67, 56, 202, 0.12));
+}
+
+.mov-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mov-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mov-sub {
+  font-size: 0.75rem;
+  color: var(--muted, #667085);
+}
+
+.mov-amount {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mov-in { color: #157a3e; }
+.mov-out { color: #b3261e; }
+
+.mov-del {
+  border: none;
+  background: none;
+  color: var(--muted, #667085);
+  font-size: 1rem;
+  padding: 4px 6px;
+  cursor: pointer;
+}

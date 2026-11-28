@@ -7,6 +7,7 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 | Servizio | Stato | Note |
 |---|---|---|
 | PDF Compilatore | ✅ attivo | Compilazione AcroForm, firma, OpenTimestamps, invio SMTP |
+| Contabilità & Previsionale | ✅ attivo | Prima nota in mobilità + previsionale 12 mesi (cash flow, scenari, IVA), report PDF, OpenTimestamps, serie Timestral-ready — vedi sotto |
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |
 | Business Plan / Project Finance | ✅ attivo | Wizard 5 passi (CAPEX, finanziamento, ricavi, parametri), VAN/TIR/Payback/DSCR, giudizio di sostenibilità, consigli automatici, report PDF enterprise, OpenTimestamps, email — vedi sotto |
 | Analisi aziendale | ✅ attivo | Intervista guidata una domanda alla volta, Matrice di Kairos (Impatto × Prontezza), report PDF enterprise, OpenTimestamps, email — vedi sotto |
@@ -98,3 +99,26 @@ Implementato in autonomia (2026-11), ispirato al servizio project-finance di v6i
 - **Report PDF enterprise**: intestazione indaco+oro, indicatori, tabella flussi annuali, consigli, nota di metodo
 - **Certificazione OpenTimestamps** dell'hash del report, **invio email automatico** (PDF + `.ots`), **archivio** in `Business Plan {Progetto}`
 - Accetta importi in formato italiano (1.200.000 / 1,2 / € 800.000)
+
+---
+
+## Servizio: Contabilità & Previsionale — ✅ attivo
+
+Implementato in autonomia (2026-11). Fase 1 del piano concordato (contabile leggera + previsionale 12 mesi, Timestral-ready):
+
+- **Prima nota**: movimenti entrate/uscite (data, categoria, importo lordo, IVA %, descrizione) in IndexedDB store `movements`, offline-first, eliminabili, totali automatici
+- **Previsionale 12 mesi**: ricavi base + crescita mensile, costi fissi + variabili (% ricavi), IVA a saldo, ritardi incasso/pagamento 0–2 mesi
+- **Cash flow mensile**: saldo cumulato con cassa minima e mese critico; scenari ottimista/base/prudente (±deviazione % ricavi)
+- **Consigli automatici**: copertura necessaria, riserva sottile, EBITDA negativo/contenuto, incassi posticipati, IVA rilevante
+- **Report PDF enterprise** indaco/oro + OpenTimestamps + email + archivio `Contabilità {Azienda}`
+- **Timestral-ready**: export serie mensile CSV/JSON (`{ds, y}`, orizzonte 12, quantili 0,2/0,5/0,8); endpoint previsionale opzionale → banda 80% (mediana/Q10/Q90)
+
+### Fase 3 — collegamento Odoo (futura)
+- Il modulo `erpv6_accounting` della piattaforma espone già `/api/v6/accounting/*` (`prediction`, `suggestions`, `assets`, `dashboard`) e il modello `erpv6.fiscal.prediction` (IVA/IRES/IRAP previste, Kairos score 5–15)
+- Il servizio PWA non duplica l'ERP: prima nota rapida + previsione; contabilità ufficiale e liquidazioni restano su Odoo
+- Sync prevista: export CSV compatibile `account.move`, poi POST verso gateway `/api/v1/*` con JWT magic-link; il previsionale PWA può ricevere la banda probabilistica da Timestral self-hosted (pesi open, CPU)
+
+### Aperto
+- [ ] Mapping piano dei conti PWA ↔ Odoo (account code, journal)
+- [ ] Accessi/CORS del gateway Odoo per la sync
+- [ ] Servizio Python Timestral (modello 5M/28M, CPU) o uso del backend V6

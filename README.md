@@ -66,6 +66,20 @@ Se preferisci servire la PWA da un host statico separato (GitHub Pages, Netlify)
 
 La home mostra una **griglia di icone** (stile iOS) con i servizi attivi. In **Impostazioni → Servizi attivi** scegli quali icone mostrare. Il primo servizio è **PDF Compilatore** (tocca l'icona per andare ai moduli); altri servizi (firma remota, scansione, rubrica) sono già predisposti come "in arrivo" e verranno attivati uno alla volta.
 
+## Contabilità & Previsionale (12 mesi)
+
+Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaforma V6 (Odoo, `erpv6_accounting`):
+
+1. **Prima nota in mobilità**: entrate/uscite con data, categoria, importo lordo, IVA % e descrizione; salvate in IndexedDB (offline), eliminabili, con totali automatici.
+2. **Previsionale a 12 mesi**: ricavi base mensili + crescita, costi fissi e variabili (% ricavi), IVA a saldo, **ritardi di incasso e pagamento** (0–2 mesi).
+3. **Cash flow mese per mese**: ricavi, incassi, costi, pagamenti, IVA versata e saldo di cassa cumulato, con **cassa minima** e mese critico evidenziati.
+4. **Scenari** ottimista / base / prudente (± deviazione % sui ricavi): cassa minima e finale per ciascuno.
+5. **Giudizio e consigli automatici**: copertura necessaria se la cassa va sotto zero, allerte su EBITDA, riserva sottile, incassi posticipati, IVA rilevante.
+6. **Report PDF enterprise** (indaco/oro) + OpenTimestamps + invio email con `.ots` + archivio in `Contabilità {Azienda}`.
+7. **Serie Timestral-ready**: export CSV/JSON della serie mensile (schema `{ds, y}`, orizzonte 12) per modelli di previsione probabilistici; campo **endpoint previsionale opzionale** che invia la serie e mostra la banda dell'80% (mediana/Q10/Q90) quando collegato a un motore Timestral (Fase 3).
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
+
 ## Business Plan / Project Finance
 
 Terzo servizio attivo nell'hub, ispirato a [v6impresa.it/project-finance](https://www.v6impresa.it/project-finance). Wizard guidato in 5 passi:
