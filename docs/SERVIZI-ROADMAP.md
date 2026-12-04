@@ -6,11 +6,14 @@ Stato: ⬜ in arrivo · 🚧 in costruzione · ✅ attivo
 
 | Servizio | Stato | Note |
 |---|---|---|
+| Profilo Azienda (Data Core) | ✅ attivo | Anagrafica azienda unica (ragione sociale, P.IVA, sede, ATECO, destinatario report), rubrica clienti/fornitori con autocompletamento in DDT/riserve/articoli, contesto di lavoro "cliente corrente"; hub a tre piani (Gestione / Studio & consulenza / Strumenti); pronto per la sincronizzazione Odoo res.company/res.partner in Fase 3 |
 | PDF Compilatore | ✅ attivo | Compilazione AcroForm, firma, OpenTimestamps, invio SMTP |
 | Contabilità & Previsionale | ✅ attivo | Prima nota in mobilità + previsionale 12 mesi (cash flow, scenari, IVA), report PDF, OpenTimestamps, serie Timestral-ready — vedi sotto |
 | Valutazione Cassetto Fiscale | ⬜ in arrivo | Specifica sotto, in attesa di checklist e priorità |
 | Business Plan / Project Finance | ✅ attivo | Wizard 5 passi (CAPEX, finanziamento, ricavi, parametri), VAN/TIR/Payback/DSCR, giudizio di sostenibilità, consigli automatici, report PDF enterprise, OpenTimestamps, email — vedi sotto |
 | Analisi aziendale | ✅ attivo | Intervista guidata una domanda alla volta, Matrice di Kairos (Impatto × Prontezza), report PDF enterprise, OpenTimestamps, email — vedi sotto |
+| Magazzino & DDT | ✅ attivo | Articoli, giacenze con scorta minima, movimenti carico/scarico/inventario con allegati, DDT in PDF ai sensi del D.P.R. 472/96, OpenTimestamps, email, collegamento prima nota; multi-magazzino, ubicazioni, carico automatico da fattura fornitore e scarico automatico da fattura in uscita (FatturaPA), EAN-13 e etichette PDF, riserve materiale da preventivo (disponibilità = giacenza − riservato), riordino automatico per fornitore con ordine PDF e email, scan da fotocamera (scarico rapido e posizionamento scaffale LOC:), analisi prezzi e confronto fornitori con benchmark mercato, analisi margini per articolo/categoria con report PDF, previsionale fabbisogno e budget acquisti 3/6/12 mesi con export Timestral-ready — autonomo, allineato a stock.quant/stock.move Odoo |
+| Telefonia IP (Linphone) | ✅ attivo | Deep-link `linphone://` dall'hub verso l'app open source Linphone, suggerimento di installazione se assente; nessun dato attraversa la nostra infrastruttura |
 
 Sito di riferimento: https://www.v6impresa.it (business-plan, analisi-aziendale, ricambio-generazionale, acquisto-tee, esg, team-building, formazione-aziendale, kaizen-lean, project-finance, partnership).
 

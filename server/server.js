@@ -11,6 +11,25 @@ const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
 const MAX_BODY = 25 * 1024 * 1024;
 
+/* CORS: la PWA e' servita anche da www.v6impresa.it/app (Vercel) mentre
+ * l'API di invio resta qui (Render): da quella origine le chiamate sono
+ * cross-origin e senza questi header il browser le blocca. Configurabile
+ * con CORS_ORIGINS (lista separata da virgole); default: dominio del sito. */
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'https://www.v6impresa.it,https://v6impresa.it')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin || !CORS_ORIGINS.includes(origin)) return null;
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Vary': 'Origin',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400'
+  };
+}
+
 const SMTP_HOST = process.env.SMTP_HOST;
 const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
 const SMTP_SECURE = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : SMTP_PORT === 465;
@@ -141,6 +160,14 @@ async function handleSend(req, res) {
 
 const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, 'http://x').pathname;
+  const cors = corsHeaders(req);
+  if (cors) {
+    for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      return res.end();
+    }
+  }
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS) });
   }

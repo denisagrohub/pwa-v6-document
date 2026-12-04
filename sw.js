@@ -1,18 +1,35 @@
-const CACHE = 'pdf-compilatore-v13';
+const CACHE = 'pdf-compilatore-v19';
 const PDFLIB_URL = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const SIGNPAD_URL = 'https://unpkg.com/signature_pad@5/dist/signature_pad.umd.min.js';
+const JSBARCODE_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.ean-upc.min.js';
+const JSBARCODE_ALL_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.all.min.js';
+const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
-  './app.js',
+  './js/core.js',
+  './js/db.js',
+  './js/services.js',
+  './js/compilatore.js',
+  './js/analisi.js',
+  './js/bp.js',
+  './js/contab.js',
+  './js/contab-extra.js',
+  './js/backup.js',
+  './js/profile.js',
+  './js/magazzino.js',
+  './js/main.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   PDFLIB_URL,
-  SIGNPAD_URL
+  SIGNPAD_URL,
+  JSBARCODE_URL,
+  JSBARCODE_ALL_URL,
+  ZXING_URL
 ];
 
 self.addEventListener('install', (event) => {

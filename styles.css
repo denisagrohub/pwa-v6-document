@@ -886,6 +886,33 @@ input[type="color"] {
   color: #676e82;
 }
 
+.stock-badge {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.stock-badge.stock-ok {
+  background: rgba(21, 122, 62, 0.1);
+  border: 1px solid rgba(21, 122, 62, 0.35);
+  color: #157a3e;
+}
+
+.stock-badge.stock-low {
+  background: rgba(196, 145, 8, 0.12);
+  border: 1px solid rgba(196, 145, 8, 0.4);
+  color: #8a6a06;
+}
+
+.stock-badge.stock-out {
+  background: rgba(179, 38, 30, 0.1);
+  border: 1px solid rgba(179, 38, 30, 0.35);
+  color: #b3261e;
+}
+
 .mov-gcal {
   flex: 0 0 auto;
   font-size: 0.8rem;
@@ -908,4 +935,15 @@ input[type="color"] {
   height: 18px;
   accent-color: #4338ca;
   margin: 0 2px;
+}
+
+#mag-scan-video {
+  width: 100%;
+  max-width: 420px;
+  border-radius: 14px;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+  background: #14141f;
+  margin: 10px 0;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
 }

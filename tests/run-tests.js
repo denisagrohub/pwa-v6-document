@@ -24,14 +24,20 @@ function ok(cond, msg) {
 /* ---------- 1. sintassi ---------- */
 
 console.log('\n[1] node --check sui file JS');
-for (const f of ['app.js', 'sw.js', 'server/server.js']) {
+const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'profile.js', 'main.js'];
+for (const f of APP_FILES) {
+  const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
+  const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
+  ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
+}
+for (const f of ['sw.js', 'server/server.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
 
 /* ---------- estrazione funzioni reali da app.js ---------- */
 
-const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+const appSrc = APP_FILES.map((f) => fs.readFileSync(path.join(ROOT, 'js', f), 'utf8')).join('\n\n');
 
 function extractFunction(name) {
   const idx = appSrc.indexOf('function ' + name + '(');
@@ -47,7 +53,7 @@ function extractFunction(name) {
 
 function extractConst(name) {
   const idx = appSrc.indexOf('const ' + name + ' =');
-  if (idx === -1) throw new Error('const non trovata in app.js: ' + name);
+  if (idx === -1) throw new Error('const non trovata nei moduli: ' + name);
   const open = appSrc.search(new RegExp('const ' + name + ' = \\s*[{[]'));
   const start = appSrc.indexOf('{', open) !== -1 && appSrc.indexOf('[', open) !== -1
     ? Math.min(...[appSrc.indexOf('{', open), appSrc.indexOf('[', open)].filter((x) => x !== -1))
@@ -85,6 +91,30 @@ const defs = [
   extractFunction('backupDecode'),
   extractFunction('annuityPayment'),
   extractFunction('irrBisection'),
+  extractFunction('stockQty'),
+  extractFunction('ddtTotal'),
+  extractFunction('formatDdtNumber'),
+  extractFunction('stockStatus'),
+  extractFunction('ean13CheckDigit'),
+  extractFunction('genEan13'),
+  extractFunction('reservedQty'),
+  extractFunction('reorderList'),
+  extractFunction('shelfBarcode'),
+  extractFunction('parseScannedCode'),
+  extractFunction('priceHistory'),
+  extractFunction('priceStats'),
+  extractFunction('supplierPrices'),
+  extractFunction('marketGap'),
+  extractFunction('marginStats'),
+  extractFunction('categoryMargins'),
+  extractFunction('forecastNeeds'),
+  extractFunction('forecastBudget'),
+  extractFunction('forecastMonthlySeries'),
+  extractFunction('forecastCsv'),
+  extractFunction('forecastTimestralJson'),
+  extractFunction('profileFallback'),
+  extractFunction('partyLabel'),
+  extractFunction('partyTermsDays'),
   extractConst('CONTAB_CATEGORIES'),
   extractConst('CONTAB_MONTHS'),
   extractConst('CONTAB_FISCAL'),
@@ -128,7 +158,11 @@ const exportsTail = `
   bpNum, fmtEur, fmtNum, parseReceipt, contabCompute, contabFiscalClass,
   parseFatturaPA, parseBankCsv, contabDeadlines, contabGcalUrl, buildIcs,
   bytesToB64, b64ToBytes, backupEncode, backupDecode, annuityPayment,
-  irrBisection, CONTAB_CATEGORIES, CONTAB_FISCAL, state
+  irrBisection, stockQty, ddtTotal, formatDdtNumber, stockStatus, ean13CheckDigit, genEan13, reservedQty, reorderList,
+  shelfBarcode, parseScannedCode, priceHistory, priceStats, supplierPrices, marketGap, marginStats, categoryMargins,
+  forecastNeeds, forecastBudget, forecastMonthlySeries, forecastCsv, forecastTimestralJson,
+  profileFallback, partyLabel, partyTermsDays,
+  CONTAB_CATEGORIES, CONTAB_FISCAL, state
 });
 `;
 
@@ -287,6 +321,160 @@ ok(Buffer.from(decoded[0].bytes).equals(Buffer.from(sample.bytes)), 'roundtrip b
 ok(decoded[0].meta.vat === 22 && decoded[0].meta.tags[1] === 'b', 'strutture annidate preservate');
 const b64rt = b64ToBytes(bytesToB64(sample.bytes));
 ok(Buffer.from(b64rt).equals(Buffer.from(sample.bytes)), 'bytesToB64/b64ToBytes roundtrip');
+
+/* ---------- 10. magazzino e DDT ---------- */
+
+console.log('\n[10] Magazzino e DDT');
+const its = [{ id: 1, name: 'Lamiera', min: 10 }, { id: 2, name: 'Viti', min: 0 }];
+const mvs = [
+  { itemId: 1, type: 'carico', qty: 50 },
+  { itemId: 1, type: 'scarico', qty: 15 },
+  { itemId: 1, type: 'inventario', delta: -3, qty: 3, counted: 32 },
+  { itemId: 2, type: 'carico', qty: 100 }
+];
+ok(stockQty(mvs, 1) === 32, 'giacenza carico\u2212scarico+rettifica \u2192 ' + stockQty(mvs, 1));
+ok(stockQty(mvs.filter((m) => m.type !== 'inventario'), 1) === 35, 'giacenza senza rettifica \u2192 35');
+ok(stockQty(mvs, 2) === 100, 'solo carico \u2192 100');
+ok(stockQty([], 1) === 0, 'nessun movimento \u2192 0');
+const rws = [
+  { qty: 2, price: 100, vat: 22 },
+  { qty: 1, price: 50, vat: 0 }
+];
+const tt = ddtTotal(rws);
+ok(tt.net === 250, 'netto righe \u2192 ' + tt.net);
+ok(Math.abs(tt.vat - 44) < 0.001, 'IVA documento \u2192 ' + tt.vat);
+ok(Math.abs(tt.total - 294) < 0.001, 'totale documento \u2192 ' + tt.total);
+ok(ddtTotal([]).total === 0, 'DDT senza righe \u2192 0');
+ok(formatDdtNumber(1) === 'DDT-0001', 'numero DDT 1 \u2192 DDT-0001');
+ok(formatDdtNumber(1234) === 'DDT-1234', 'numero DDT 1234 \u2192 DDT-1234');
+ok(formatDdtNumber() === 'DDT-0000', 'numero DDT mancante \u2192 DDT-0000');
+ok(stockStatus(its[0], 0).key === 'out', 'qta 0 \u2192 esaurito');
+ok(stockStatus(its[0], 5).key === 'low', 'qta < scorta minima \u2192 sotto scorta');
+ok(stockStatus(its[0], 12).key === 'ok', 'qta >= scorta minima \u2192 disponibile');
+ok(stockStatus(its[1], 3).key === 'ok', 'senza scorta minima e qta > 0 \u2192 disponibile');
+
+/* ---------- 11. magazzino avanzato: magazzini, EAN-13, righe fattura ---------- */
+
+console.log('\n[11] Magazzino avanzato');
+ok(stockQty([{ itemId: 1, type: 'carico', qty: 10, warehouse: 'Centrale' }, { itemId: 1, type: 'carico', qty: 5, warehouse: 'Deposito Est' }], 1, 'Centrale') === 10, 'giacenza per magazzino Centrale \u2192 10');
+ok(stockQty([{ itemId: 1, type: 'carico', qty: 10, warehouse: 'Centrale' }, { itemId: 1, type: 'carico', qty: 5, warehouse: 'Deposito Est' }], 1) === 15, 'giacenza totale senza filtro \u2192 15');
+ok(ean13CheckDigit('400638133393') === 1, 'cifra di controllo EAN-13 di 400638133393 \u2192 1');
+ok(ean13CheckDigit('200000000000') === 8, 'cifra di controllo interno \u2192 8');
+ok(ean13CheckDigit('123') === null, 'input non a 12 cifre \u2192 null');
+ok(genEan13(1) === '2000000000015', 'barcode articolo 1 \u2192 ' + genEan13(1));
+ok(genEan13(42).length === 13 && genEan13(42).startsWith('2' + String(42).padStart(11, '0')), 'barcode articolo 42 ben formato');
+const fattXml = `<?xml version="1.0" encoding="UTF-8"?>
+<FatturaElettronica xmlns="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2">
+  <FatturaElettronicaHeader><CedentePrestatore><DatiAnagrafici><Anagrafica><Denominazione>Fornitore Verde SRL</Denominazione></Anagrafica></DatiAnagrafici></CedentePrestatore></FatturaElettronicaHeader>
+  <FatturaElettronicaBody>
+    <DatiGeneraliDocumento><TipoDocumento>TD01</TipoDocumento><Numero>77</Numero><Data>2026-03-02</Data><ImportoTotaleDocumento>1.220,00</ImportoTotaleDocumento></DatiGeneraliDocumento>
+    <DatiBeniServizi>
+      <DettaglioLinee><Descrizione>Lamiera zincata 2 mm</Descrizione><Quantita>25.00</Quantita><PrezzoUnitario>10,00</PrezzoUnitario><AliquotaIVA>22.00</AliquotaIVA></DettaglioLinee>
+      <DettaglioLinee><Descrizione>Viti inox M8</Descrizione><Quantita>100.00</Quantita><PrezzoUnitario>0,50</PrezzoUnitario><AliquotaIVA>22.00</AliquotaIVA></DettaglioLinee>
+      <DatiRiepilogo><Aliquota>22.00</Aliquota><Imposta>220.00</Imposta></DatiRiepilogo>
+    </DatiBeniServizi>
+  </FatturaElettronicaBody>
+</FatturaElettronica>`;
+const fatt = parseFatturaPA(fattXml);
+ok(fatt.lines.length === 2, 'righe fattura estratte \u2192 ' + fatt.lines.length);
+ok(fatt.lines[0].desc === 'Lamiera zincata 2 mm' && fatt.lines[0].qty === 25 && fatt.lines[0].unitPrice === 10, 'riga 1: desc/qty/prezzo \u2192 ' + JSON.stringify(fatt.lines[0]));
+ok(fatt.lines[1].unitPrice === 0.5 && fatt.lines[1].vat === 22, 'riga 2: prezzo decimale e IVA \u2192 ' + fatt.lines[1].unitPrice + '/' + fatt.lines[1].vat);
+ok(fatt.supplier === 'Fornitore Verde SRL' && fatt.total === 1220, 'dati fattura invariati con righe');
+
+/* ---------- 12. riserve e riordino automatico ---------- */
+
+console.log('\n[12] Riserve e riordino');
+const rsv = [
+  { itemId: 1, qty: 7, state: 'attiva' },
+  { itemId: 1, qty: 3, state: 'evasa' },
+  { itemId: 2, qty: 20, state: 'attiva' }
+];
+ok(reservedQty(rsv, 1) === 7, 'riservato (solo attive) \u2192 ' + reservedQty(rsv, 1));
+ok(reservedQty([], 1) === 0, 'nessuna riserva \u2192 0');
+const its2 = [
+  { id: 1, name: 'Lamiera', min: 10, uom: 'pz', supplier: 'Fornitore A', supplierEmail: 'a@f.it' },
+  { id: 2, name: 'Viti', min: 5, uom: 'pz', supplier: 'Fornitore B' },
+  { id: 3, name: 'Chiodi', min: 0, uom: 'pz' }
+];
+const mvs2 = [
+  { itemId: 1, type: 'carico', qty: 15, warehouse: 'Centrale' },
+  { itemId: 2, type: 'carico', qty: 30, warehouse: 'Centrale' },
+  { itemId: 3, type: 'carico', qty: 4, warehouse: 'Centrale' }
+];
+const rl = reorderList(its2, mvs2, rsv, 'Centrale');
+ok(rl.length === 1, 'articoli sotto scorta (disponibile < min) \u2192 ' + rl.length);
+const lam = rl.find((r) => r.item.id === 1);
+ok(lam && lam.qty === 15 && lam.reserved === 7 && lam.available === 8, 'lamiera: 15 \u2212 7 riservati \u2192 disponibili 8');
+ok(lam && lam.order === 12, 'da ordinare (min\u00d72 \u2212 disponibile) \u2192 ' + (lam && lam.order));
+ok(!rl.find((r) => r.item.id === 2), 'viti: 30 disponibili sopra min 5 \u2192 escluso');
+ok(!rl.find((r) => r.item.id === 3), 'senza scorta minima \u2192 escluso');
+
+console.log('\n[13] Prezzi, margini, previsionale e scan');
+
+const scItems = [
+  { id: 1, name: 'Lamiera', code: 'ART-001', barcode: '2000000000015', loc: 'A4', price: 25, cost: 12 },
+  { id: 2, name: 'Viti', code: 'ART-002', barcode: '2000000000022', loc: 'B2', price: 5, cost: 5.2 }
+];
+ok(shelfBarcode(' scaffale A4 ') === 'LOC:scaffale A4', 'barcode scaffale LOC: + ubicazione');
+ok(parseScannedCode('2000000000015', scItems).kind === 'item' && parseScannedCode('2000000000015', scItems).item.id === 1, 'scan EAN-13 riconosce l\u2019articolo');
+ok(parseScannedCode('LOC:B2', scItems).kind === 'shelf' && parseScannedCode('LOC:B2', scItems).loc === 'B2', 'scan LOC: riconosce lo scaffale');
+ok(parseScannedCode('123x', scItems).kind === 'unknown', 'codice estraneo \u2192 unknown');
+ok(parseScannedCode('', scItems).kind === 'empty', 'stringa vuota \u2192 empty');
+
+const __today = new Date();
+const dm = (k) => new Date(__today.getFullYear(), __today.getMonth() - k, 5).toISOString().slice(0, 10);
+const pmv = [
+  { itemId: 1, type: 'carico', qty: 10, unitCost: 10, date: dm(4), supplier: 'Fornitore A' },
+  { itemId: 1, type: 'carico', qty: 5, unitCost: 12, date: dm(3), supplier: 'Fornitore A' },
+  { itemId: 1, type: 'carico', qty: 8, unitCost: 9.5, date: dm(2), supplier: 'Fornitore B' },
+  { itemId: 1, type: 'scarico', qty: 4, date: dm(1) },
+  { itemId: 1, type: 'scarico', qty: 10, date: dm(1) },
+  { itemId: 2, type: 'carico', qty: 3, unitCost: 4, date: dm(2), supplier: 'Fornitore C' }
+];
+const ps = priceStats(pmv, 1);
+ok(ps.count === 3 && ps.last === 9.5, 'ultimo costo \u2192 ' + ps.last);
+ok(Math.abs(ps.avg - 10.5) < 1e-9, 'costo medio \u2192 ' + ps.avg);
+ok(ps.min === 9.5 && ps.max === 12, 'min\u2013max \u2192 9,5\u201312');
+ok(priceStats(pmv, 99) === null, 'articolo senza acquisti \u2192 null');
+const sups = supplierPrices(pmv, 1);
+ok(sups.length === 2 && sups[0].supplier === 'Fornitore B' && Math.abs(sups[0].avg - 9.5) < 1e-9, 'miglior fornitore per costo medio \u2192 Fornitore B');
+ok(sups[1].supplier === 'Fornitore A' && Math.abs(sups[1].avg - 11) < 1e-9, 'secondo fornitore medio 11');
+ok(marketGap(ps, 10) === 0.05, 'scostamento mercato: medio 10,5 vs mercato 10 \u2192 +5%');
+ok(marketGap(null, 10) === null && marketGap(ps, 0) === null, 'senza dati mercato \u2192 null');
+
+const mgs = marginStats(scItems);
+ok(mgs.length === 2, 'articoli con prezzo \u2192 ' + mgs.length);
+ok(mgs[0].item.id === 2 && mgs[0].hint === 'loss' && Math.abs(mgs[0].margin - (-0.2)) < 1e-9, 'viti in perdita (5 \u2212 5,2 = \u22120,2)');
+ok(mgs[1].hint === 'ok' && Math.abs(mgs[1].marginPct - 52) < 1e-9, 'lamiera margine 52%');
+const cats = categoryMargins(scItems);
+ok(cats.length === 1, 'senza categoria \u2192 raggruppo in "Senza categoria"');
+ok(Math.abs(cats[0].margin - 12.8) < 1e-9, 'margine categoria \u2192 ' + cats[0].margin);
+
+const fcl = forecastNeeds(pmv, scItems, 12, [{ itemId: 1, qty: 2, state: 'attiva' }]);
+const lam2 = fcl.find((f) => f.item.id === 1);
+ok(lam2 && Math.abs(lam2.monthly - 14 / 6) < 1e-9, 'consumo medio mensile = scarichi ult. 6 mesi / 6 \u2192 ' + (lam2 && lam2.monthly.toFixed(3)));
+ok(lam2 && Math.abs(lam2.unitCost - 9.5) < 1e-9, 'costo previsionale = ultimo costo \u2192 ' + (lam2 && lam2.unitCost));
+ok(lam2 && Math.abs(lam2.available - (9 - 2)) < 1e-9, 'disponibile = giacenza 9 \u2212 riservato 2 \u2192 ' + (lam2 && lam2.available));
+const fser = forecastMonthlySeries(fcl, 12);
+ok(fser.length === 12 && fser.every((s) => /^\d{4}-\d{2}$/.test(s.ds)), 'serie mensile 12 mesi con chiavi aaaa-mm');
+ok(Math.abs(fser.reduce((a, s) => a + s.y, 0) - lam2.budget) < 0.1, 'budget serie = budget totale \u2192 ' + (Math.round(lam2.budget * 100) / 100));
+const csvl = forecastCsv(fcl, 12).trim().split('\n');
+ok(csvl[0] === 'mese;budget_acquisti' && csvl.length === 13, 'CSV Timestral-ready: intestazione + 12 mesi');
+const jf = forecastTimestralJson(fcl, 12, 'Rossi Metallica');
+ok(jf.frequency === 'M' && jf.horizon === 12 && jf.series.length === 12 && jf.detail.length === 1, 'JSON Timestral-ready: frequency/horizon/series/detail');
+ok(forecastBudget(fcl) > 0, 'budget complessivo positivo');
+ok(!forecastNeeds(pmv, scItems, 12, []).find((f) => f.item.id === 2), 'viti senza scarichi e senza fabbisogno \u2192 esclusa dalla previsionale');
+
+console.log('\n[14] Profilo azienda');
+
+const pf = profileFallback({ company: '', piva: 'X' }, { company: 'Contab Srl' }, { company: 'Profilo Srl', piva: 'IT1' });
+ok(pf.company === 'Profilo Srl' && pf.piva === 'IT1', 'profilo ha la precedenza \u2192 ' + pf.company);
+const pf2 = profileFallback({ company: 'Mag Srl' }, { company: 'Contab Srl', piva: 'IT2' }, {});
+ok(pf2.company === 'Mag Srl' && pf2.piva === 'IT2', 'fallback su impostazioni di modulo \u2192 ' + pf2.company);
+ok(profileFallback(null, null, null).company === '', 'nessuna fonte \u2192 stringa vuota');
+ok(partyLabel({ name: 'Bianchi Srl', piva: 'IT098', email: 'a@b.it' }) === 'Bianchi Srl \u00b7 P.IVA IT098 \u00b7 a@b.it', 'etichetta contatto completa');
+ok(partyLabel({ name: 'Rossi' }) === 'Rossi', 'etichetta contatto minima');
+ok(partyTermsDays({ termsDays: '30' }) === 30 && partyTermsDays({ termsDays: 'abc' }) === 0 && partyTermsDays({}) === 0, 'termini pagamento sanitizzati');
 
 /* ---------- esito ---------- */
 

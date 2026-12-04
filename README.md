@@ -87,11 +87,71 @@ Quarto servizio attivo nell'hub, pensato per il collegamento futuro alla piattaf
 
 Attivabile/disattivabile da **Impostazioni → Servizi attivi**.
 
+## Profilo Azienda (Data Core)
+
+Il **secondo piano dell'hub** ("Gestione azienda") si apre con il Profilo Azienda: l'anagrafica unica che tutti i servizi leggono invece di far ridigitare gli stessi dati. Strutturato per la futura sincronizzazione con Odoo (`res.company`/`res.partner`):
+
+1. **Dati azienda**: ragione sociale, P.IVA, sede, settore/ATECO, email, telefono e destinatario predefinito dei report. Magazzino e contabilità precompilano i loro campi dal profilo (che resta la fonte primaria).
+2. **Clienti & fornitori**: rubrica unica con P.IVA, email, termini di pagamento e note; i **clienti** si propongono con l'autocompletamento nel destinatario DDT, nelle riserve materiale e nell'Analisi Aziendale; i **fornitori** nell'anagrafica articoli.
+3. **Contesto di lavoro**: il "cliente corrente" precompila l'Analisi Aziendale — così i servizi di **Studio & consulenza** (Analisi, Business Plan, Cassetto Fiscale) lavorano sui clienti, distinti dalla gestione della propria azienda.
+4. Incluso nel backup/ripristino insieme a tutti gli altri dati.
+
+L'hub è organizzato in **tre piani**: Gestione azienda (Profilo, Contabilità, Magazzino), Studio & consulenza (Analisi, Business Plan, Cassetto Fiscale in arrivo), Strumenti (PDF Compilatore, Telefonia IP). Ogni piano si attiva/disattiva da Impostazioni → Servizi attivi.
+
+## Magazzino & DDT
+
+Quinto servizio attivo nell'hub, autonomo e allineato ai concetti di `stock.quant`/`stock.move` di Odoo per il futuro collegamento:
+
+1. **Articoli**: codice, descrizione, categoria, unità di misura, costo, prezzo di vendita, IVA e scorta minima.
+2. **Giacenze**: calcolate sui movimenti (carico +, scarico −, rettifiche d'inventario) con badge di stato 🟢 disponibile / 🟡 sotto scorta minima / 🔴 esaurito.
+3. **Movimenti**: carico, scarico e inventario (basta la quantità conteggiata: la rettifica viene calcolata), con motivo, documento di riferimento e allegati (foto/file fino a 15 MB, immagini ridimensionate). Il carico può registrarsi in automatico anche in **prima nota** (uscita, materia prima).
+4. **DDT (D.P.R. 472/96)**: numero progressivo automatico, mittente/destinatario con P.IVA e indirizzo, causale del trasporto, aspetto dei beni, numero colli, righe articolo con quantità e IVA, note.
+5. **PDF enterprise**: il DDT viene generato in PDF con tutti i campi obbligatori del D.P.R. 472/96 (progressivo, data, parti, descrizione e quantità dei beni, causale, aspetto, colli), tabella zebra indaco/oro e firme mittente/vettore/destinatario.
+6. **Certificazione e invio**: OpenTimestamps (`.ots`), invio email via SMTP e archivio in `Magazzino DDT {Azienda}`.
+7. **Integrazione contabile opzionale**: il totale del DDT può registrarsi in prima nota (entrata, vendite) con un tocco.
+8. **Più magazzini**: deposito, punto vendita, cantiere… ogni giacenza e movimento è per magazzino (magazzino attivo selezionabile, totale complessivo sempre visibile).
+9. **Ubicazioni**: ogni articolo ha ubicazione (scaffale/cella), mostrata in anagrafica, giacenze ed etichette.
+10. **📥 Carico automatico da fattura fornitore**: importa una FatturaPA XML e le righe di dettaglio diventano articoli (se nuovi, con costo, IVA e codice a barre automatici) e movimenti di carico con le quantità della fattura; registrazione opzionale in prima nota del totale.
+11. **🏷 Etichette & codici a barre**: EAN-13 automatico per articolo (intervallo interno 2xx con cifra di controllo ISO), etichette PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e barcode stampabile ([JsBarcode](https://github.com/lindell/JsBarcode), MIT).
+12. **📩 Riserva materiale da preventivo**: le righe di un preventivo/acquisizione riservano la quantità necessaria per un cliente (con riferimento e data); le giacenze mostrano *riservati → disponibili* e il badge di stato tiene conto della disponibilità reale (giacenza − riservato). Ogni riserva si evada con un tocco (scarico automatico) o si rilascia.
+13. **📤 Scarico automatico da fattura in uscita**: importando una FatturaPA di vendita, le righe registrano i movimenti di scarico degli articoli già presenti (quelli inesistenti vengono segnalati) e il totale può registrarsi in prima nota (entrata, vendite).
+14. **📉 Riordino automatico**: gli articoli sotto scorta *disponibile* (giacenza − riservato) vengono raggruppati per fornitore; per ogni fornitore il sistema genera un ordine in PDF enterprise (con formula di calcolo esplicita `min×2 − disponibile`, minimo `min`) e lo invia via email all'indirizzo del fornitore, con OpenTimestamps e archivio in `Magazzino Ordini {Azienda}`.
+15. **📷 Scan da fotocamera**: movimentazione rapida inquadrando il codice a barre — scarico con evasione automatica della riserva attiva e **posizionamento** inquadra l'articolo poi l'etichetta dello scaffale (`LOC:` Code 128, etichette generabili dal selettore tipo). Motore: `BarcodeDetector` nativa (Chrome/Android) con fallback open source [@zxing/library](https://github.com/zxing-js/library) (Apache-2.0) su iOS/Safari. Funziona offline.
+16. **💹 Analisi prezzi & fornitori**: dallo storico dei carichi — costo ultimo/medio, min–max, trend; confronto tra fornitori con il migliore evidenziato e delta %; prezzo di mercato di riferimento per articolo con badge "sopra/in linea/sotto mercato". Il fornitore viene registrato su ogni carico (anagrafica o fattura FatturaPA).
+17. **📊 Analisi margini**: margine € e % per articolo e per categoria, badge 🔴 in perdita / 🟡 margine sottile (< 10%) / 🟢 sano; report PDF enterprise con "Nota di metodo", OpenTimestamps, invio email e archivio `Magazzino Analisi {Azienda}`.
+18. **🔮 Previsionale fabbisogno & costi**: consumo medio mensile dagli scarichi degli ultimi 6 mesi, fabbisogno e budget acquisti a 3/6/12 mesi al costo più recente, totale complessivo; export serie mensile **Timestral-ready** (CSV `mese;budget` e JSON `frequency/series/detail`) nello stesso formato del previsionale contabile.
+
+Attivabile/disattivabile da **Impostazioni → Servizi attivi** (magazzino).
+
+## Telefonia IP (Linphone)
+
+Sesto servizio attivo nell'hub: un'icona ☎️ **Telefonia IP** che apre l'app open source [Linphone](https://www.linphone.org/) tramite deep-link `linphone://` (chiamate VoIP verso numeri di rete fissa/mobile e altri account SIP). Se l'app non è installata, dopo un attimo l'hub mostra un suggerimento per installarla. Nessun dato passa dalla nostra infrastruttura: la telefonata resta nell'app dedicata.
+
+## Architettura
+
+App 100% client-side, nessun framework e nessun build step: JavaScript vanilla organizzato in **moduli ES** in `js/`:
+
+| Modulo | Contenuto |
+|---|---|
+| `js/core.js` | Stato, helper, impostazioni, tema/logo, loader, server di invio |
+| `js/db.js` | IndexedDB (PDF, archivio, movimenti) |
+| `js/services.js` | Hub servizi, home, schermata impostazioni |
+| `js/compilatore.js` | PDF Compilatore: domande, firma, invio email, archivio |
+| `js/analisi.js` | Analisi Aziendale (Matrice di Kairos) |
+| `js/bp.js` | Business Plan / Project Finance |
+| `js/contab.js` | Contabilità & Previsionale 12 mesi |
+| `js/contab-extra.js` | Import FatturaPA/CSV, ZIP commercialista, relazione spese, scadenze, consulente fiscale |
+| `js/magazzino.js` | Magazzino & DDT: articoli, giacenze, movimenti, documento di trasporto |
+| `js/backup.js` | Backup e ripristino dati |
+| `js/main.js` | Punto di ingresso: binding UI e avvio |
+
+Il service worker precarica tutti i moduli, così l'app resta completamente offline. Le librerie PDF/firma/OCR (pdf-lib, signature_pad, tesseract.js, jszip) vengono caricate da CDN solo quando servite.
+
 ## Qualità e manutenzione
 
-- **Test**: `node tests/run-tests.js` esegue 57 test (sintassi dei file JS + funzionalità reali estratte da `app.js`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup). Nessuna dipendenza, gira con Node ≥ 18.
+- **Test**: `node tests/run-tests.js` esegue 134 test (sintassi di tutti i moduli ES + funzionalità reali estratte da `js/`: parser scontrini, motore previsionale, motore finanziario, FatturaPA, CSV banca con riconciliazione, consulente fiscale, scadenze/ICS, roundtrip backup, magazzino/DDT, EAN-13, righe fattura, riserve e riordino, prezzi/fornitori, margini, previsionale fabbisogno, profilo azienda). Nessuna dipendenza, gira con Node ≥ 18.
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`) esegue la suite a ogni push su `main` e a ogni pull request.
-- **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
+- **Backup dati**: da **Impostazioni → Backup & ripristino dati** si esporta tutto (PDF compilati, archivio progetti, movimenti contabili, articoli e movimenti di magazzino, DDT — con allegati, impostazioni) in un file JSON con allegati in base64; il ripristino sostituisce i dati attuali dopo conferma. Utile per cambio dispositivo e copia di sicurezza periodica.
 
 ## Business Plan / Project Finance
 

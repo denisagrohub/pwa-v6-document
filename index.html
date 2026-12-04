@@ -14,6 +14,7 @@
 <body>
   <header class="topbar">
     <h1 id="screen-title"><img id="brand-logo" src="icons/icon-192.png" alt=""><span id="title-text">PDF Compilatore</span></h1>
+    <button id="btn-home" class="icon-btn hidden" aria-label="Torna all'hub">🏠</button>
     <button id="btn-settings" class="icon-btn" aria-label="Impostazioni">⚙️</button>
   </header>
 
@@ -39,8 +40,12 @@
         </svg>
         <p>Compila i tuoi moduli PDF rispondendo a poche domande e invia tutto via email, direttamente dal telefono.</p>
       </div>
-      <h2 class="services-title">Servizi</h2>
-      <div id="services-grid" class="services-grid"></div>
+      <h2 class="services-title">🏢 Gestione azienda</h2>
+      <div id="services-grid-gestione" class="services-grid"></div>
+      <h2 class="services-title">🧭 Studio &amp; consulenza</h2>
+      <div id="services-grid-studio" class="services-grid"></div>
+      <h2 class="services-title">🔧 Strumenti</h2>
+      <div id="services-grid-util" class="services-grid"></div>
       <div id="card-pdf" class="card">
         <h2>I tuoi moduli PDF</h2>
         <p class="hint">Aggiungi i PDF compilabili una sola volta: restano salvati nell'app anche offline.</p>
@@ -114,7 +119,7 @@
         <h2>🧭 Analisi Aziendale</h2>
         <p class="hint">Prima diagnosi con la <strong>Matrice di Kairos</strong>: raccogli le criticità reali dell’azienda, una alla volta; classificale per impatto e prontezza organizzativa; ottieni il piano di intervento consigliato in un report pronto da inviare.</p>
         <label>Azienda / contesto
-          <input id="analisi-company" type="text" placeholder="Es. Rossi Metallica Srl — reparto produzione">
+          <input id="analisi-company" type="text" list="dl-clienti" placeholder="Es. Rossi Metallica Srl — reparto produzione">
         </label>
         <button id="btn-analisi-start" class="btn btn-primary">▶️ Inizia intervista</button>
       </div>
@@ -426,8 +431,443 @@
       </div>
     </section>
 
+    <!-- MAGAZZINO & DDT -->
+    <section id="screen-magazzino" class="screen hidden">
+      <div class="card">
+        <h2>📦 Magazzino & DDT</h2>
+        <p class="hint">Articoli, giacenze con scorta minima, movimenti di carico/scarico/inventario e <strong>documenti di trasporto</strong> ai sensi del D.P.R. 472/96, pronti per email, archivio e certificazione blockchain. Collegamento diretto alla prima nota.</p>
+        <div class="row">
+          <label>Azienda (mittente)
+            <input id="mag-company" type="text" placeholder="Es. Rossi Metallica Srl">
+          </label>
+          <label>P.IVA mittente
+            <input id="mag-piva" type="text" placeholder="Es. IT01234567890">
+          </label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Nuovo articolo</h2>
+        <div class="row">
+          <label>Codice
+            <input id="mag-item-code" type="text" placeholder="Es. ART-001">
+          </label>
+          <label>Descrizione
+            <input id="mag-item-name" type="text" placeholder="Es. Lamiera zincata 2 mm">
+          </label>
+        </div>
+        <div class="row">
+          <label>Categoria
+            <input id="mag-item-cat" type="text" placeholder="Es. Materiale">
+          </label>
+          <label>Unità di misura
+            <input id="mag-item-uom" type="text" placeholder="pz, kg, m…" value="pz">
+          </label>
+        </div>
+        <div class="row">
+          <label>Ubicazione
+            <input id="mag-item-loc" type="text" placeholder="Es. scaffale A4 / cella 12">
+          </label>
+          <label>Magazzino
+            <input type="text" id="mag-item-wh-hint" readonly>
+          </label>
+        </div>
+        <div class="row">
+          <label>Fornitore
+            <input id="mag-item-supplier" type="text" list="dl-fornitori" placeholder="Es. Fornitore Verde SRL">
+          </label>
+          <label>Email fornitore
+            <input id="mag-item-supemail" type="email" inputmode="email" placeholder="ordini@fornitore.it">
+          </label>
+        </div>
+        <div class="row">
+          <label>Costo unitario €
+            <input id="mag-item-cost" type="text" inputmode="decimal" placeholder="Es. 12,50">
+          </label>
+          <label>Prezzo di vendita €
+            <input id="mag-item-price" type="text" inputmode="decimal" placeholder="Es. 25,00">
+          </label>
+        </div>
+        <div class="row">
+          <label>IVA %
+            <input id="mag-item-vat" type="text" inputmode="decimal" value="22">
+          </label>
+          <label>Scorta minima
+            <input id="mag-item-min" type="text" inputmode="decimal" placeholder="Es. 10">
+          </label>
+        </div>
+        <button id="btn-mag-item-add" class="btn btn-primary">＋ Inserisci articolo</button>
+        <div id="mag-status-item" class="status hidden"></div>
+        <ul id="mag-items-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>🏢 Magazzini</h2>
+        <p class="hint">Più magazzini (deposito, punto vendita, cantiere…): le giacenze e i movimenti si registrano nel magazzino attivo. Ogni articolo ha la sua ubicazione.</p>
+        <ul id="mag-warehouse-list" class="pdf-list"></ul>
+        <div class="row">
+          <label>Nuovo magazzino
+            <input id="mag-warehouse-new" type="text" placeholder="Es. Deposito Est">
+          </label>
+          <button id="btn-mag-warehouse-add" class="btn btn-secondary">＋ Crea magazzino</button>
+        </div>
+        <div id="mag-status-wh" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>Giacenze</h2>
+        <div class="row">
+          <label>Magazzino attivo
+            <select id="mag-warehouse"></select>
+          </label>
+        </div>
+        <p class="hint">Giacenza calcolata sui movimenti del magazzino attivo: carico (+), scarico (−) e rettifiche d'inventario.</p>
+        <ul id="mag-stock-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>Movimento di magazzino</h2>
+        <div class="row">
+          <label>Data
+            <input id="mag-date" type="date">
+          </label>
+          <label>Tipo
+            <select id="mag-mov-type"><option value="carico">Carico</option><option value="scarico">Scarico</option><option value="inventario">Inventario (rettifica)</option></select>
+          </label>
+        </div>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-mov-item"></select>
+          </label>
+          <label id="mag-mov-qty-label">Quantità
+            <input id="mag-mov-qty" type="text" inputmode="decimal" placeholder="Es. 25">
+          </label>
+        </div>
+        <div class="row">
+          <label>Costo unitario € (carico)
+            <input id="mag-mov-unitcost" type="text" inputmode="decimal" placeholder="Vuoto = costo listino">
+          </label>
+          <label>Motivo
+            <input id="mag-mov-reason" type="text" placeholder="Es. acquisto fornitore Verde">
+          </label>
+        </div>
+        <label>Documento di riferimento
+          <input id="mag-mov-ref" type="text" placeholder="Es. fattura n. 142">
+        </label>
+        <label class="check-row">
+          <input id="mag-mov-contab" type="checkbox" checked>
+          <span>💰 Registra anche in prima nota (uscita, materia prima)</span>
+        </label>
+        <div class="row">
+          <button id="btn-mag-attach" class="btn btn-secondary">📷 Allega foto/file</button>
+        </div>
+        <input id="mag-attach-input" type="file" accept="image/*,application/pdf" class="hidden">
+        <div id="mag-attach-preview" class="hidden"></div>
+        <button id="btn-mag-mov-add" class="btn btn-primary">＋ Registra movimento</button>
+        <div id="mag-status-mov" class="status hidden"></div>
+        <ul id="mag-moves-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>📥 Carico automatico da fattura fornitore</h2>
+        <p class="hint">Importa un <strong>XML FatturaPA</strong> e le righe di dettaglio diventano movimenti di magazzino: <strong>Carico</strong> (fattura fornitore: articoli creati con costo, IVA e barcode se nuovi), <strong>Scarico</strong> (fattura in uscita: scarica le quantità dagli articoli corrispondenti) o <strong>Riserva</strong> (preventivo: il materiale viene riservato per il cliente, senza scarico). Registrazione in prima nota opzionale per carico e scarico.</p>
+        <div class="row">
+          <label>Tipo di documento
+            <select id="mag-import-mode">
+              <option value="carico">Carico — fattura fornitore</option>
+              <option value="scarico">Scarico — fattura in uscita</option>
+              <option value="riserva">Riserva — preventivo</option>
+            </select>
+          </label>
+        </div>
+        <button id="btn-mag-import-inv" class="btn btn-secondary btn-wide">📄 Importa fattura / preventivo (XML)</button>
+        <input id="mag-import-inv-input" type="file" accept=".xml,application/xml,text/xml" class="hidden">
+        <div id="mag-status-import" class="status hidden"></div>
+        <ul id="mag-import-list" class="pdf-list"></ul>
+        <label class="check-row">
+          <input id="mag-import-contab" type="checkbox" checked>
+          <span>💰 Registra il totale in prima nota (uscita, materia prima)</span>
+        </label>
+        <button id="btn-mag-import-register" class="btn btn-primary btn-wide hidden">＋ Registra le righe selezionate</button>
+      </div>
+      <div class="card">
+        <h2>🔐 Riserve materiale (preventivi)</h2>
+        <p class="hint">Riserva materiale per un preventivo o un ordine cliente: la **disponibilità** in giacenza diventa giacenza − riservato, così il riordino automatico ne tiene conto. Quando confermi, “Evadi” scarica da magazzino; “Rilascia” annulla la riserva.</p>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-res-item"></select>
+          </label>
+          <label>Quantità
+            <input id="mag-res-qty" type="text" inputmode="decimal" placeholder="Es. 10">
+          </label>
+        </div>
+        <div class="row">
+          <label>Cliente
+            <input id="mag-res-customer" type="text" list="dl-clienti" placeholder="Es. Cliente Bianchi Srl">
+          </label>
+          <label>Riferimento
+            <input id="mag-res-ref" type="text" placeholder="Es. preventivo PR-2026-014">
+          </label>
+        </div>
+        <button id="btn-mag-res-add" class="btn btn-primary">🔒 Riserva il materiale</button>
+        <div id="mag-status-res" class="status hidden"></div>
+        <ul id="mag-res-list" class="pdf-list"></ul>
+      </div>
+      <div class="card">
+        <h2>📉 Riordino automatico</h2>
+        <p class="hint">Articoli con <strong>disponibilità sotto scorta minima</strong> nel magazzino attivo, raggruppati per fornitore. Quantità da ordinare = (scorta minima × 2) − disponibile. L’ordine di acquisto parte via email al fornitore (PDF enterprise, OpenTimestamps, archivio).</p>
+        <ul id="mag-reorder-list" class="pdf-list"></ul>
+        <div id="mag-status-reorder" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>📷 Scan da fotocamera</h2>
+        <p class="hint">Movimenta gli articoli inquadrando il codice a barre con la fotocamera: <strong>scarico rapido</strong> (con evasione automatica della riserva attiva) e <strong>posizionamento</strong> inquadra prima l’articolo poi l’etichetta dello scaffale (LOC:...). Funziona offline, anche con terminale fisso.</p>
+        <div class="row">
+          <label>Modalità
+            <select id="mag-scan-mode">
+              <option value="scarico">Scarico da magazzino</option>
+              <option value="posiziona">Posizionamento su scaffale</option>
+            </select>
+          </label>
+          <label>Quantità
+            <input id="mag-scan-qty" type="text" inputmode="decimal" placeholder="Es. 1">
+          </label>
+        </div>
+        <div class="row">
+          <button id="btn-mag-scan-start" class="btn btn-primary">📷 Avvia la fotocamera</button>
+          <button id="btn-mag-scan-stop" class="btn btn-ghost hidden">⏹ Ferma</button>
+        </div>
+        <video id="mag-scan-video" class="hidden" playsinline muted></video>
+        <ul id="mag-scan-result" class="pdf-list"></ul>
+        <button id="btn-mag-scan-apply" class="btn btn-primary btn-wide hidden">✅ Registra lo scarico</button>
+        <div id="mag-status-scan" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>💹 Analisi prezzi & fornitori</h2>
+        <p class="hint">Costo ultimo, medio e minimo–massimo per articolo dallo storico dei carichi; confronto tra fornitori con il migliore evidenziato e risparmio potenziale; prezzo di mercato di riferimento per verificare se paghi sopra o sotto mercato.</p>
+        <ul id="mag-prices-list" class="pdf-list"></ul>
+        <div id="mag-status-prices" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>📊 Margini per materiale</h2>
+        <p class="hint">Margine € e % per articolo (prezzo di vendita − costo) e per categoria: gli articoli in perdita o con margine sottile (&lt; 10%) sono evidenziati, con report PDF enterprise certificabile e inviabile via email.</p>
+        <ul id="mag-margins-list" class="pdf-list"></ul>
+        <div class="row">
+          <label>Invia report a
+            <input id="mag-margins-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+          </label>
+        </div>
+        <button id="btn-mag-margins-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia l’analisi margini</button>
+        <button id="btn-mag-margins-pdf" class="btn btn-secondary btn-wide">⬇️ Scarica l’analisi in PDF</button>
+        <div id="mag-status-margins" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>🔮 Previsionale fabbisogno & costi</h2>
+        <p class="hint">Consumo medio mensile dagli scarichi degli ultimi 6 mesi, fabbisogno previsto e budget acquisti a 3, 6 o 12 mesi al costo più recente. Export CSV/JSON serie mensile Timestral-ready per il previsionale avanzato.</p>
+        <div class="row">
+          <label>Orizzonte
+            <select id="mag-fc-months">
+              <option value="3">3 mesi</option>
+              <option value="6">6 mesi</option>
+              <option value="12" selected>12 mesi</option>
+            </select>
+          </label>
+        </div>
+        <ul id="mag-fc-list" class="pdf-list"></ul>
+        <button id="btn-mag-fc-csv" class="btn btn-secondary btn-wide">📤 Export serie Timestral (CSV)</button>
+        <button id="btn-mag-fc-json" class="btn btn-secondary btn-wide">📤 Export serie Timestral (JSON)</button>
+        <div id="mag-status-fc" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>🚚 Nuovo DDT</h2>
+        <p class="hint">Numero progressivo automatico. I campi obbligatori del D.P.R. 472/96 (progressivo, data, mittente/destinatario, descrizione e quantità dei beni, causale, aspetto dei beni, colli) sono compilati e riportati nel PDF.</p>
+        <div class="row">
+          <label>Numero
+            <input id="mag-ddt-number" type="text" readonly>
+          </label>
+          <label>Data
+            <input id="mag-ddt-date" type="date">
+          </label>
+        </div>
+        <div class="row">
+          <label>Destinatario
+            <input id="mag-ddt-customer" type="text" list="dl-clienti" placeholder="Es. Cliente Bianchi Srl">
+          </label>
+          <label>P.IVA destinatario
+            <input id="mag-ddt-piva" type="text">
+          </label>
+        </div>
+        <label>Indirizzo destinatario
+          <input id="mag-ddt-addr" type="text" placeholder="Via, CAP, città">
+        </label>
+        <div class="row">
+          <label>Causale del trasporto
+            <select id="mag-ddt-cause"><option>Vendita</option><option>Conto lavorazione</option><option>Reso</option><option>Prestito/uso</option><option>Esposizione</option><option>Sviluppo/riparazione</option></select>
+          </label>
+          <label>Aspetto dei beni
+            <input id="mag-ddt-aspect" type="text" value="A vista">
+          </label>
+        </div>
+        <div class="row">
+          <label>Numero colli
+            <input id="mag-ddt-pkgs" type="text" inputmode="numeric" placeholder="Es. 3">
+          </label>
+          <label>Trasporto a mezzo
+            <input type="text" value="Mittente" readonly>
+          </label>
+        </div>
+        <label>Note
+          <textarea id="mag-ddt-notes" rows="2" placeholder="Note trasporto (opzionale)"></textarea>
+        </label>
+        <div class="row">
+          <label>Articolo
+            <select id="mag-ddt-item"></select>
+          </label>
+          <label>Quantità
+            <input id="mag-ddt-qty" type="text" inputmode="decimal" placeholder="Es. 5">
+          </label>
+        </div>
+        <button id="btn-mag-ddt-row-add" class="btn btn-secondary">＋ Aggiungi riga</button>
+        <ul id="mag-ddt-rows-list" class="pdf-list"></ul>
+        <label class="check-row">
+          <input id="mag-ddt-stock" type="checkbox" checked>
+          <span>📦 Scarica le quantità da magazzino</span>
+        </label>
+        <label class="check-row">
+          <input id="mag-ddt-contab" type="checkbox" checked>
+          <span>💰 Registra il totale in prima nota (entrata, vendite)</span>
+        </label>
+        <button id="btn-mag-ddt-create" class="btn btn-primary">📄 Crea il DDT</button>
+        <div id="mag-status-ddt" class="status hidden"></div>
+        <ul id="mag-ddt-list" class="pdf-list"></ul>
+      </div>
+      <div class="card hidden" id="card-mag-email">
+        <h2>Invio del DDT</h2>
+        <p class="hint">Il PDF viene generato, certificato su blockchain con OpenTimestamps, inviato via email e salvato nell'archivio del progetto.</p>
+        <label>Destinatario
+          <input id="mag-email-to" type="email" inputmode="email" placeholder="destinatario@esempio.it">
+        </label>
+        <label>Oggetto
+          <input id="mag-email-subject" type="text">
+        </label>
+        <label>Messaggio
+          <textarea id="mag-email-body" rows="4"></textarea>
+        </label>
+        <button id="btn-mag-ddt-send" class="btn btn-primary btn-wide">📤 Genera, certifica e invia il DDT</button>
+        <button id="btn-mag-ddt-download" class="btn btn-secondary btn-wide">⬇️ Scarica il DDT in PDF</button>
+        <div id="mag-send-status" class="status hidden"></div>
+      </div>
+      <div class="card">
+        <h2>🏷 Etichette & codici a barre</h2>
+        <p class="hint">Codice <strong>EAN-13</strong> assegnato automaticamente a ogni articolo (intervallo interno 2xx, con cifra di controllo ISO). Etichette pronte in PDF A4 (3 × 8 per foglio) con nome, ubicazione, prezzo e codice a barre stampabile. Le <strong>etichette scaffale</strong> usano Code 128 (LOC:ubicazione) e servono per il posizionamento via fotocamera.</p>
+        <div class="row">
+          <label>Tipo
+            <select id="mag-label-kind">
+              <option value="items">Articoli (EAN-13)</option>
+              <option value="shelves">Scaffali / ubicazioni (Code 128)</option>
+            </select>
+          </label>
+          <label>Articolo
+            <select id="mag-label-item"></select>
+          </label>
+          <label>Copie per articolo
+            <input id="mag-label-copies" type="text" inputmode="numeric" value="1">
+          </label>
+        </div>
+        <button id="btn-mag-labels" class="btn btn-primary btn-wide">🖨️ Genera le etichette (PDF)</button>
+        <div id="mag-status-labels" class="status hidden"></div>
+      </div>
+    </section>
+
+    <datalist id="dl-clienti"></datalist>
+    <datalist id="dl-fornitori"></datalist>
+
+    <!-- PROFILO AZIENDA -->
+    <section id="screen-profile" class="screen hidden">
+
+      <div class="card">
+        <h2>🏢 Dati azienda</h2>
+        <p class="hint">L'anagrafica unica dell'azienda: viene usata automaticamente da tutti i servizi (report, DDT, magazzino, contabilità) invece di riscriverla ogni volta. In Fase 3 sarà sincronizzata con Odoo.</p>
+        <div class="row">
+          <label>Ragione sociale
+            <input id="prof-company" type="text" placeholder="Es. Rossi Metallica Srl">
+          </label>
+          <label>P.IVA
+            <input id="prof-piva" type="text" placeholder="Es. IT01234567890">
+          </label>
+        </div>
+        <div class="row">
+          <label>Sede
+            <input id="prof-address" type="text" placeholder="Via, CAP, città">
+          </label>
+          <label>Settore / ATECO
+            <input id="prof-sector" type="text" placeholder="Es. Metalmeccanica">
+          </label>
+        </div>
+        <div class="row">
+          <label>Email azienda
+            <input id="prof-email" type="email" inputmode="email" placeholder="info@azienda.it">
+          </label>
+          <label>Telefono
+            <input id="prof-phone" type="tel" inputmode="tel" placeholder="Es. +39 0123 456789">
+          </label>
+        </div>
+        <div class="row">
+          <label>Destinatario predefinito report
+            <input id="prof-recipient" type="email" inputmode="email" placeholder="es. commercialista@studio.it">
+          </label>
+        </div>
+        <button id="btn-prof-save" class="btn btn-primary btn-wide">💾 Salva il profilo azienda</button>
+        <div id="prof-status" class="status hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>👥 Clienti &amp; fornitori</h2>
+        <p class="hint">Rubrica unica: i <strong>clienti</strong> si propongono in DDT, riserve e Analisi Aziendale; i <strong>fornitori</strong> nell'anagrafica articoli e negli ordini d'acquisto.</p>
+        <div class="row">
+          <label>Tipo
+            <select id="prof-party-kind">
+              <option value="cliente">Cliente</option>
+              <option value="fornitore">Fornitore</option>
+            </select>
+          </label>
+          <label>Ragione sociale
+            <input id="prof-party-name" type="text" placeholder="Es. Bianchi Costruzioni Srl">
+          </label>
+        </div>
+        <div class="row">
+          <label>P.IVA / Codice fiscale
+            <input id="prof-party-piva" type="text" placeholder="Es. IT09876543210">
+          </label>
+          <label>Email
+            <input id="prof-party-email" type="email" inputmode="email" placeholder="es. amministrazione@bianchi.it">
+          </label>
+        </div>
+        <div class="row">
+          <label>Indirizzo
+            <input id="prof-party-address" type="text" placeholder="Via, CAP, città">
+          </label>
+          <label>Termini pagamento (gg)
+            <input id="prof-party-terms" type="text" inputmode="numeric" placeholder="Es. 30">
+          </label>
+        </div>
+        <label>Note
+          <input id="prof-party-note" type="text" placeholder="Es. listino 2026, sconto 5%">
+        </label>
+        <button id="btn-prof-party-add" class="btn btn-primary">＋ Aggiungi contatto</button>
+        <div id="prof-party-status" class="status hidden"></div>
+        <ul id="prof-party-list" class="pdf-list"></ul>
+      </div>
+
+      <div class="card">
+        <h2>🧭 Contesto di lavoro</h2>
+        <p class="hint">Il <strong>cliente corrente</strong> precompila l'Analisi Aziendale e i documenti di studio: così l'app distingue il lavoro "sui clienti" dalla gestione della propria azienda.</p>
+        <div class="row">
+          <label>Cliente corrente
+            <select id="prof-current-client"></select>
+          </label>
+        </div>
+      </div>
+    </section>
+
     <!-- IMPOSTAZIONI -->
     <section id="screen-settings" class="screen hidden">
+
       <div class="card">
         <h2>Aspetto</h2>
         <p class="hint">Logo e colori dell'app: le modifiche si applicano subito e restano salvate sul dispositivo. Il logo personalizzato viene usato anche come icona dell'app se la reinstalli dalla stessa sessione.</p>
@@ -524,6 +964,6 @@
   </div>
 
   <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js" defer></script>
-  <script src="app.js" defer></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>
