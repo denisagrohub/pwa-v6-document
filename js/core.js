@@ -29,6 +29,8 @@ const PROFILE_KEYS = [
   { key: 'luogodinascita', label: 'Luogo di nascita' }
 ];
 
+const DEFAULT_API_BASE = 'https://v6-document-api.onrender.com';
+
 const LOADER_MESSAGES = [
   'Risveglio del server\u2026',
   'Il server gratuito si accende al primo utilizzo, un attimo\u2026',
@@ -225,6 +227,7 @@ function loadSettings() {
   try {
     const raw = localStorage.getItem('pdf-compilatore-settings');
     if (raw) Object.assign(state.settings, JSON.parse(raw));
+    if (!state.settings.apiBase || !state.settings.apiBase.trim()) state.settings.apiBase = DEFAULT_API_BASE;
     state.settings.theme = Object.assign({ primary: '#4338ca', accent: '#d4af37' }, state.settings.theme || {});
     if (state.settings.signEnabled === undefined) state.settings.signEnabled = true;
     if (state.settings.otsEnabled === undefined) state.settings.otsEnabled = true;
