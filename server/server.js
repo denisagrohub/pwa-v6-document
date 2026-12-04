@@ -6,6 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const nodemailer = require('nodemailer');
+const auth = require('./app-auth.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -39,6 +40,78 @@ const SMTP_FROM = process.env.SMTP_FROM || SMTP_USER;
 
 if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
   console.error('Configurazione SMTP mancante: imposta SMTP_HOST, SMTP_USER, SMTP_PASS (vedi .env.example).');
+}
+
+/* Fase 3 — verifica server-side del lucchetto:
+ * APP_ACCESS_CODE (o APP_ACCESS_CODE_HASH, preferito) + APP_TOKEN_SECRET.
+ * Se mancano, /api/app/login risponde 503 e il client ricade sul controllo locale. */
+const APP_TOKEN_SECRET = process.env.APP_TOKEN_SECRET;
+const APP_TOKEN_DAYS = Number(process.env.APP_TOKEN_DAYS || auth.TOKEN_DAYS_DEFAULT);
+
+/* Anti brute-force: finestra scorrevole in memoria per IP (sufficiente su Render free
+ * a singola istanza; in Fase 3+ si puo' spostare su Redis se si scala). */
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+const loginFailures = new Map();
+
+function loginBlocked(ip) {
+  const rec = loginFailures.get(ip);
+  if (!rec) return false;
+  if (Date.now() > rec.resetAt) { loginFailures.delete(ip); return false; }
+  return rec.count >= LOGIN_MAX_FAILURES;
+}
+
+function recordLoginFailure(ip) {
+  const rec = loginFailures.get(ip);
+  if (!rec || Date.now() > rec.resetAt) {
+    loginFailures.set(ip, { count: 1, resetAt: Date.now() + LOGIN_WINDOW_MS });
+  } else {
+    rec.count += 1;
+  }
+}
+
+function clientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  return (fwd ? String(fwd).split(',')[0].trim() : '') || req.socket.remoteAddress || '?';
+}
+
+async function handleAppLogin(req, res) {
+  if (!auth.appConfigured(process.env)) {
+    return sendJson(res, 503, { ok: false, error: 'Verifica del codice non configurata sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!auth.verifyAccessCode(payload && payload.code, process.env)) {
+    recordLoginFailure(ip);
+    return sendJson(res, 401, { ok: false, error: 'Codice non valido' });
+  }
+  loginFailures.delete(ip);
+  const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS);
+  console.log(`Accesso app concessa da ${ip}`);
+  return sendJson(res, 200, { ok: true, token, expiresInDays: APP_TOKEN_DAYS });
+}
+
+async function handleAppVerify(req, res) {
+  if (!auth.appConfigured(process.env)) {
+    return sendJson(res, 503, { ok: false, error: 'Verifica del token non configurata sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = auth.verifyToken(payload && payload.token, APP_TOKEN_SECRET);
+  if (!check.ok) return sendJson(res, 401, { ok: false, error: 'Token non valido (' + check.reason + ')' });
+  return sendJson(res, 200, { ok: true, exp: check.exp });
 }
 
 const transporter = nodemailer.createTransport({
@@ -169,10 +242,20 @@ const server = http.createServer((req, res) => {
     }
   }
   if (req.method === 'GET' && pathname === '/api/health') {
-    return sendJson(res, 200, { ok: true, smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS) });
+    return sendJson(res, 200, {
+      ok: true,
+      smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
+      app: auth.appConfigured(process.env)
+    });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
     return handleSend(req, res).catch((err) => sendJson(res, 500, { error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/login') {
+    return handleAppLogin(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/verify') {
+    return handleAppVerify(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });
