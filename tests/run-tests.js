@@ -30,7 +30,7 @@ for (const f of APP_FILES) {
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
   ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
-for (const f of ['sw.js', 'server/server.js']) {
+for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
@@ -475,6 +475,36 @@ ok(profileFallback(null, null, null).company === '', 'nessuna fonte \u2192 strin
 ok(partyLabel({ name: 'Bianchi Srl', piva: 'IT098', email: 'a@b.it' }) === 'Bianchi Srl \u00b7 P.IVA IT098 \u00b7 a@b.it', 'etichetta contatto completa');
 ok(partyLabel({ name: 'Rossi' }) === 'Rossi', 'etichetta contatto minima');
 ok(partyTermsDays({ termsDays: '30' }) === 30 && partyTermsDays({ termsDays: 'abc' }) === 0 && partyTermsDays({}) === 0, 'termini pagamento sanitizzati');
+
+console.log('\n[15] Lucchetto server-side (auth)');
+
+const auth = require('../server/app-auth.js');
+const CODE = '48D6-FBAC-AC';
+const CODE_HASH = auth.sha256Hex(CODE);
+
+const envPlain = { APP_ACCESS_CODE: CODE, APP_TOKEN_SECRET: 'segreto-di-test' };
+const envHash = { APP_ACCESS_CODE_HASH: CODE_HASH, APP_TOKEN_SECRET: 'segreto-di-test' };
+ok(auth.verifyAccessCode('48D6-FBAC-AC', envPlain), 'codice esatto accettato (config in chiaro)');
+ok(auth.verifyAccessCode('48d6-fbac-ac', envPlain), 'codice normalizzato in maiuscolo (case-insensitive)');
+ok(auth.verifyAccessCode('  48d6-fbac-ac  ', envPlain), 'spazi intorno al codice tollerati');
+ok(!auth.verifyAccessCode('48D6-FBAC-AA', envPlain), 'codice sbagliato rifiutato');
+ok(!auth.verifyAccessCode('', envPlain), 'codice vuoto rifiutato');
+ok(!auth.verifyAccessCode(CODE, { APP_TOKEN_SECRET: 'x' }), 'senza configurazione → sempre falso (503 lato server)');
+ok(auth.verifyAccessCode(CODE, envHash), 'config con hash SHA-256 accettata');
+ok(!auth.verifyAccessCode(CODE, { APP_ACCESS_CODE_HASH: '0'.repeat(64) }), 'hash diverso rifiutato');
+ok(auth.expectedCodeHash({ APP_ACCESS_CODE: 'ABC' }) === auth.sha256Hex('ABC'), 'hash da chiaro = sha256 del codice normalizzato');
+
+const tok = auth.signToken('segreto-di-test', 30, 1700000000000);
+ok(/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]+$/.test(tok), 'token nel formato payload.mac');
+ok(auth.verifyToken(tok, 'segreto-di-test', 1700000000000 + 1000).ok, 'token valido verificato');
+ok(auth.verifyToken(tok, 'segreto-di-test', 1700000000000 + 30 * 86400000 + 1).reason === 'scaduto', 'token scaduto rifiutato');
+ok(!auth.verifyToken(tok, 'altro-segreto', 1700000000000 + 1).ok, 'token firmato con segreto diverso rifiutato');
+ok(!auth.verifyToken(tok.slice(0, -2) + 'XX', 'segreto-di-test').ok, 'token manomesso rifiutato');
+ok(!auth.verifyToken('non-un-token', 'segreto-di-test').ok, 'token malformato rifiutato');
+ok(!auth.verifyToken(Buffer.from(JSON.stringify({ typ: 'altro', exp: 9e15 })).toString('base64url') + '.x', 'segreto-di-test').ok, 'payload di tipo errato rifiutato');
+const exp = auth.verifyToken(tok, 'segreto-di-test', 1700000000000 + 86400000).exp;
+ok(exp === 1700000000000 + 30 * 86400000, 'scadenza = emissione + giorni configurati');
+ok(auth.appConfigured(envHash) && !auth.appConfigured({ APP_ACCESS_CODE: CODE }), 'appConfigured richiede codice + segreto');
 
 /* ---------- esito ---------- */
 
