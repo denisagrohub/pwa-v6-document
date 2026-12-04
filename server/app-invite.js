@@ -1,0 +1,249 @@
+/* PWA V6 — Inviti di firma (Fase 3).
+ * Token HMAC-SHA256 valido per UN documento, certi campi, con scadenza e uso unico.
+ * Il PDF resta SUL SERVER (RAM, legato al jti, con fallback best-effort su /tmp) e si
+ * scarica SOLO con il token valido: l'email contiene solo il link, nessun allegato.
+ * Modulo puro (nessuna I/O): usato da server/server.js e testabile in tests/run-tests.js.
+ * Nota onesta: su Render free un riavvio puo' comunque perdere il documento; in quel caso
+ * il download risponde 404 e l'admin rinvia l'invito — limite documentato, non un bug.
+ */
+'use strict';
+
+const crypto = require('crypto');
+
+const TOKEN_TYPE = 'v6-invite';
+const JTI_BYTES = 16;
+const INVITE_DAYS_DEFAULT = 5;
+const INVITE_DAYS_MIN = 1;
+const INVITE_DAYS_MAX = 30;
+const PDF_MAX_BYTES = 15 * 1024 * 1024;
+const NOTE_MAX = 500;
+const COMPANY_MAX = 80;
+const PDFNAME_MAX = 200;
+const SIGN_BASE = 'https://www.v6impresa.it/sign/#invito=';
+
+function constantTimeEqual(a, b) {
+  const ba = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function hmacSign(secret, payloadB64url) {
+  return crypto.createHmac('sha256', String(secret)).update(payloadB64url).digest('base64url');
+}
+
+function randomJti() {
+  return crypto.randomBytes(JTI_BYTES).toString('hex');
+}
+
+/* Conia il token invito: payload { typ, jti, doc, name, to, fields, iat, exp } firmato
+ * con APP_TOKEN_SECRET (lo stesso segreto dei token di accesso). Nessun database. */
+function mintInviteToken(opts) {
+  const t = Number.isFinite(opts && opts.now) ? opts.now : Date.now();
+  const days = Number(opts.days) > 0 ? Number(opts.days) : INVITE_DAYS_DEFAULT;
+  const exp = t + days * 86400000;
+  const jti = randomJti();
+  const payload = {
+    typ: TOKEN_TYPE,
+    jti,
+    doc: opts.doc,
+    name: opts.name,
+    to: opts.to,
+    fields: opts.fields,
+    iat: t,
+    exp
+  };
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return { token: body + '.' + hmacSign(opts.secret, body), jti, iat: t, exp };
+}
+
+function verifyInviteToken(token, secret, now) {
+  const t = Number.isFinite(now) ? now : Date.now();
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return { ok: false, reason: 'formato' };
+  const mac = hmacSign(secret, parts[0]);
+  if (!constantTimeEqual(mac, parts[1])) return { ok: false, reason: 'firma' };
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  } catch (_) {
+    return { ok: false, reason: 'payload' };
+  }
+  if (!payload || payload.typ !== TOKEN_TYPE) return { ok: false, reason: 'tipo' };
+  if (!Number.isFinite(payload.exp) || t > payload.exp) return { ok: false, reason: 'scaduto' };
+  return { ok: true, payload };
+}
+
+/* Memoria dei documenti: jti -> { bytes, exp }, piu' i jti consumati. Ogni accesso
+ * rimuove i record scaduti; il consumo rilascia anche i byte del PDF.
+ * clock e' opzionale (default Date.now) per rendere testabili le scadenze. */
+function createInviteStore(clock) {
+  const docs = new Map();
+  const consumed = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sweep() {
+    const t = now();
+    for (const [jti, rec] of docs) if (t > rec.exp) docs.delete(jti);
+    for (const [jti, exp] of consumed) if (t > exp) consumed.delete(jti);
+  }
+  return {
+    save(jti, bytes, exp) {
+      sweep();
+      docs.set(jti, { bytes, exp });
+    },
+    get(jti) {
+      sweep();
+      return docs.get(jti) || null;
+    },
+    release(jti) {
+      sweep();
+      return docs.delete(jti);
+    },
+    consume(jti, exp) {
+      sweep();
+      if (consumed.has(jti)) return false;
+      consumed.set(jti, Number(exp));
+      docs.delete(jti);
+      return true;
+    },
+    isConsumed(jti) {
+      sweep();
+      return consumed.has(jti);
+    },
+    sizes() {
+      sweep();
+      return { docs: docs.size, consumed: consumed.size };
+    }
+  };
+}
+
+function decodePdfBase64(b64) {
+  if (typeof b64 !== 'string') return null;
+  const clean = b64.replace(/^data:[^;,]*;base64,/i, '').replace(/\s+/g, '');
+  if (!clean || clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return null;
+  const bytes = Buffer.from(clean, 'base64');
+  if (!bytes.length || bytes.length > PDF_MAX_BYTES) return null;
+  return bytes;
+}
+
+/* Validazioni del body di POST /api/app/invite. Ritorna { ok, bytes, days } o { ok:false, error }. */
+function validateInviteInput(input) {
+  if (!input || typeof input !== 'object') return { ok: false, error: 'Body non valido' };
+  if (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) {
+    return { ok: false, error: 'Email destinatario non valida' };
+  }
+  const rawDays = input.days === undefined || input.days === null || input.days === '' ? INVITE_DAYS_DEFAULT : input.days;
+  const days = Number(rawDays);
+  if (!Number.isInteger(days) || days < INVITE_DAYS_MIN || days > INVITE_DAYS_MAX) {
+    return { ok: false, error: 'Scadenza non valida: giorni da ' + INVITE_DAYS_MIN + ' a ' + INVITE_DAYS_MAX };
+  }
+  if (!Array.isArray(input.fields) || !input.fields.length) {
+    return { ok: false, error: 'Nessun campo riservato indicato' };
+  }
+  for (const f of input.fields) {
+    const okField = (typeof f === 'string' && !!f.trim()) || !!(f && typeof f === 'object');
+    if (!okField) return { ok: false, error: 'Campo riservato non valido' };
+  }
+  if (typeof input.pdfSha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(input.pdfSha256)) {
+    return { ok: false, error: 'Impronta del PDF (sha256) non valida' };
+  }
+  if (typeof input.pdfName !== 'string' || !input.pdfName.trim() || input.pdfName.trim().length > PDFNAME_MAX) {
+    return { ok: false, error: 'Nome del PDF non valido' };
+  }
+  const bytes = decodePdfBase64(input.pdfBase64);
+  if (!bytes) return { ok: false, error: 'PDF non decodificabile o oltre il limite di 15 MB' };
+  if (typeof input.note === 'string' && input.note.length > NOTE_MAX) {
+    return { ok: false, error: 'Nota troppo lunga (max ' + NOTE_MAX + ' caratteri)' };
+  }
+  if (typeof input.company === 'string' && input.company.length > COMPANY_MAX) {
+    return { ok: false, error: 'Nome azienda troppo lungo (max ' + COMPANY_MAX + ' caratteri)' };
+  }
+  return { ok: true, bytes, days };
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function inviteLink(token) {
+  return SIGN_BASE + encodeURIComponent(token);
+}
+
+function formatDeadline(exp) {
+  try {
+    return new Date(exp).toLocaleString('it-IT', { timeZone: 'Europe/Rome', dateStyle: 'long', timeStyle: 'short' });
+  } catch (_) {
+    return new Date(exp).toISOString();
+  }
+}
+
+function inviteEmailHtml(opts) {
+  const link = inviteLink(opts.token);
+  const scade = formatDeadline(opts.exp);
+  const note = typeof opts.note === 'string' && opts.note.trim()
+    ? '<p style="margin:16px 0;padding:12px 16px;background:#eef2ff;border-left:4px solid #4338ca;">' + escapeHtml(opts.note.trim()) + '</p>'
+    : '';
+  return [
+    '<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;background:#ffffff;color:#1f2937;">',
+    '<h2 style="color:#4338ca;">Invito alla firma — ' + escapeHtml(opts.name) + '</h2>',
+    '<p>Hai ricevuto un documento da firmare: <strong>' + escapeHtml(opts.name) + '</strong>.</p>',
+    '<p style="margin:24px 0;"><a href="' + link + '" style="background:#4338ca;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;display:inline-block;">Apri e firma il documento</a></p>',
+    '<p>Come funziona:</p>',
+    '<ol>',
+    '<li>Apri il link: l\u2019app carica il documento in modo protetto.</li>',
+    '<li>Completa i campi riservati e apponi la tua firma.</li>',
+    '<li>Il documento firmato arriva a V6 Impresa.</li>',
+    '</ol>',
+    '<p><strong>Scadenza:</strong> ' + escapeHtml(scade) + '</p>',
+    '<p><strong>Monouso:</strong> appena invii, l\u2019accesso si chiude.</p>',
+    note,
+    '<p style="color:#6b7280;">— ' + escapeHtml(opts.company || 'V6 Impresa') + '</p>',
+    '</div>'
+  ].join('');
+}
+
+function inviteEmailText(opts) {
+  const scade = formatDeadline(opts.exp);
+  const lines = [
+    'Invito alla firma — ' + opts.name,
+    '',
+    'Hai ricevuto un documento da firmare: ' + opts.name + '.',
+    'Apri questo link per accedere al documento protetto e firmare:',
+    inviteLink(opts.token),
+    '',
+    'Come funziona: apri il link, completa i campi riservati e firma; il documento firmato arriva a V6 Impresa.',
+    'Scadenza: ' + scade,
+    'Monouso: appena invii, l\u2019accesso si chiude.'
+  ];
+  if (typeof opts.note === 'string' && opts.note.trim()) lines.push('', 'Nota: ' + opts.note.trim());
+  lines.push('', '— ' + (opts.company || 'V6 Impresa'));
+  return lines.join('\n');
+}
+
+function safePdfFilename(name) {
+  const clean = String(name || 'documento.pdf').replace(/[\r\n"\\]/g, '_').trim();
+  return clean || 'documento.pdf';
+}
+
+module.exports = {
+  COMPANY_MAX,
+  INVITE_DAYS_DEFAULT,
+  INVITE_DAYS_MAX,
+  INVITE_DAYS_MIN,
+  NOTE_MAX,
+  PDFNAME_MAX,
+  PDF_MAX_BYTES,
+  TOKEN_TYPE,
+  createInviteStore,
+  decodePdfBase64,
+  formatDeadline,
+  inviteEmailHtml,
+  inviteEmailText,
+  inviteLink,
+  mintInviteToken,
+  safePdfFilename,
+  validateInviteInput,
+  verifyInviteToken
+};

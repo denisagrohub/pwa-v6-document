@@ -4,9 +4,11 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const nodemailer = require('nodemailer');
 const auth = require('./app-auth.js');
+const invite = require('./app-invite.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -99,6 +101,172 @@ async function handleAppLogin(req, res) {
   return sendJson(res, 200, { ok: true, token, expiresInDays: APP_TOKEN_DAYS });
 }
 
+function bearerToken(req) {
+  const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+  return m ? m[1].trim() : '';
+}
+
+function inviteTmpPath(jti) {
+  return path.join(os.tmpdir(), 'v6-invite-' + jti + '.pdf');
+}
+
+/* Byte del PDF di un invito: prima la RAM (Map jti -> bytes), poi la copia
+ * best-effort su /tmp scritta alla creazione (sale se la RAM e' stata azzerata).
+ * Su Render free un riavvio puo' comunque perdere tutto: in quel caso 404 e l'admin
+ * rinvia l'invito — limite documentato, non un bug. */
+function inviteDocumentBytes(jti) {
+  const rec = inviteStore.get(jti);
+  if (rec) return rec.bytes;
+  try {
+    const st = fs.statSync(inviteTmpPath(jti));
+    if (!st.isFile() || st.size > invite.PDF_MAX_BYTES) return null;
+    return fs.readFileSync(inviteTmpPath(jti));
+  } catch (_) {
+    return null;
+  }
+}
+
+async function handleAppInvite(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (!access.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso)' });
+  }
+  if (!(SMTP_HOST && SMTP_USER && SMTP_PASS)) {
+    return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = invite.validateInviteInput(payload);
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const pdfName = payload.pdfName.trim();
+  const minted = invite.mintInviteToken({
+    secret: APP_TOKEN_SECRET,
+    doc: payload.pdfSha256.toLowerCase(),
+    name: pdfName,
+    to: payload.email,
+    fields: payload.fields,
+    days: v.days
+  });
+  inviteStore.save(minted.jti, v.bytes, minted.exp);
+  try {
+    fs.writeFileSync(inviteTmpPath(minted.jti), v.bytes);
+  } catch (_) { /* best-effort: resta la RAM */ }
+  const mailOptions = {
+    from: SMTP_FROM,
+    to: payload.email,
+    subject: 'Invito alla firma — ' + pdfName,
+    text: invite.inviteEmailText({ name: pdfName, token: minted.token, exp: minted.exp, note: payload.note, company: payload.company }),
+    html: invite.inviteEmailHtml({ name: pdfName, token: minted.token, exp: minted.exp, note: payload.note, company: payload.company })
+  };
+  try {
+    const info = await transporter.sendMail(mailOptions);
+    console.log(`Invito alla firma inviato a ${payload.email}: ${info.messageId} (${pdfName})`);
+  } catch (err) {
+    console.error('Invito: invio email fallito:', err.message);
+    return sendJson(res, 502, { ok: false, error: 'Invio email fallito: ' + err.message });
+  }
+  return sendJson(res, 200, { ok: true, expiresAt: minted.exp });
+}
+
+/* Esito condiviso dei controlli del token invito per verify/document/consume. */
+function checkInviteToken(payload) {
+  const check = invite.verifyInviteToken(payload && payload.token, APP_TOKEN_SECRET);
+  if (!check.ok) return { status: 401, body: { ok: false, error: 'Invito non valido (' + check.reason + ')' } };
+  if (inviteStore.isConsumed(check.payload.jti)) {
+    return { status: 410, body: { ok: false, error: 'Invito gia\u2019 utilizzato' } };
+  }
+  return { status: 200, payload: check.payload };
+}
+
+async function handleInviteVerify(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = checkInviteToken(payload);
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const p = check.payload;
+  return sendJson(res, 200, {
+    ok: true,
+    email: p.to,
+    doc: { name: p.name, sha256: p.doc },
+    fields: p.fields,
+    exp: p.exp,
+    notifyTo: INVITE_NOTIFY_EMAIL || undefined
+  });
+}
+
+async function handleInviteDocument(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  const token = new URL(req.url, 'http://x').searchParams.get('token');
+  const check = checkInviteToken({ token });
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const bytes = inviteDocumentBytes(check.payload.jti);
+  if (!bytes) {
+    return sendJson(res, 404, { ok: false, error: 'Documento non piu\u2019 disponibile: chiedi un nuovo invito' });
+  }
+  const safeName = invite.safePdfFilename(check.payload.name);
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': bytes.length,
+    'Content-Disposition': 'inline; filename="' + safeName + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(bytes);
+}
+
+async function handleInviteConsume(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = checkInviteToken(payload);
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  inviteStore.consume(check.payload.jti, check.payload.exp);
+  inviteStore.release(check.payload.jti);
+  return sendJson(res, 200, { ok: true });
+}
+
 async function handleAppVerify(req, res) {
   if (!auth.appConfigured(process.env)) {
     return sendJson(res, 503, { ok: false, error: 'Verifica del token non configurata sul server' });
@@ -113,6 +281,9 @@ async function handleAppVerify(req, res) {
   if (!check.ok) return sendJson(res, 401, { ok: false, error: 'Token non valido (' + check.reason + ')' });
   return sendJson(res, 200, { ok: true, exp: check.exp });
 }
+
+const inviteStore = invite.createInviteStore();
+const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
@@ -245,7 +416,8 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, {
       ok: true,
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
-      app: auth.appConfigured(process.env)
+      app: auth.appConfigured(process.env),
+      invites: !!APP_TOKEN_SECRET
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -256,6 +428,18 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/verify') {
     return handleAppVerify(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/invite') {
+    return handleAppInvite(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/invite/document') {
+    return handleInviteDocument(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/invite/verify') {
+    return handleInviteVerify(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/invite/consume') {
+    return handleInviteConsume(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });
