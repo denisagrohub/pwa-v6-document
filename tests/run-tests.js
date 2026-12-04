@@ -30,7 +30,7 @@ for (const f of APP_FILES) {
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
   ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
-for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js']) {
+for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
@@ -505,6 +505,57 @@ ok(!auth.verifyToken(Buffer.from(JSON.stringify({ typ: 'altro', exp: 9e15 })).to
 const exp = auth.verifyToken(tok, 'segreto-di-test', 1700000000000 + 86400000).exp;
 ok(exp === 1700000000000 + 30 * 86400000, 'scadenza = emissione + giorni configurati');
 ok(auth.appConfigured(envHash) && !auth.appConfigured({ APP_ACCESS_CODE: CODE }), 'appConfigured richiede codice + segreto');
+
+console.log('\n[16] Inviti di firma');
+
+const invite = require('../server/app-invite.js');
+const T0 = 1700000000000;
+const DOC_SHA = 'a'.repeat(64);
+const PDF_MINI = Buffer.from('%PDF-1.4 finto').toString('base64');
+
+const minted = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['referral_numero'], days: 5, now: T0 });
+ok(/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]+$/.test(minted.token), 'token invito nel formato payload.mac');
+const chk = invite.verifyInviteToken(minted.token, 'segreto-di-test', T0 + 1000);
+ok(chk.ok && chk.payload.typ === 'v6-invite' && /^[0-9a-f]{32}$/.test(chk.payload.jti), 'token invito verificato (jti = 16 byte esadecimali)');
+ok(chk.ok && chk.payload.exp === T0 + 5 * 86400000, 'scadenza = emissione + giorni configurati');
+ok(chk.ok && chk.payload.doc === DOC_SHA && chk.payload.name === 'Contratto.pdf' && chk.payload.to === 'firma@esempio.it', 'payload porta documento, nome e destinatario');
+ok(!invite.verifyInviteToken(minted.token, 'altro-segreto', T0 + 1000).ok, 'segreto diverso \u2192 invito rifiutato');
+ok(invite.verifyInviteToken(minted.token, 'segreto-di-test', T0 + 5 * 86400000 + 1).reason === 'scaduto', 'invito scaduto rifiutato');
+const minted2 = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['referral_numero'], days: 5, now: T0 });
+ok(minted2.token !== minted.token && minted2.jti !== minted.jti, 'stesso payload con jti diverso \u2192 token diverso');
+ok(!invite.verifyInviteToken(minted.token.split('.')[0] + '.' + minted2.token.split('.')[1], 'segreto-di-test').ok, 'payload di un invito con mac di un altro \u2192 rifiutato');
+ok(!invite.verifyInviteToken(auth.signToken('segreto-di-test', 30, T0), 'segreto-di-test', T0 + 1).ok, 'token di accesso (typ v6-app) non valido come invito');
+ok(!auth.verifyToken(minted.token, 'segreto-di-test', T0 + 1).ok, 'token invito (typ v6-invite) non valido come accesso');
+
+let clockT = T0;
+const store = invite.createInviteStore(() => clockT);
+const pdfBytes = Buffer.from('%PDF-finto');
+store.save('jti1', pdfBytes, T0 + 86400000);
+ok(Buffer.compare(store.get('jti1').bytes, pdfBytes) === 0, 'memoria: documento salvato e rilegto identico');
+store.save('jti2', pdfBytes, T0 + 1000);
+clockT = T0 + 2000;
+ok(store.get('jti2') === null, 'memoria: record scaduto rimosso (eviction)');
+ok(store.consume('jti1', T0 + 86400000) && store.isConsumed('jti1'), 'memoria: jti marcato consumato');
+ok(store.get('jti1') === null, 'memoria: consumato \u2192 byte del PDF rilasciati');
+ok(!store.consume('jti1', T0 + 86400000), 'memoria: doppio consumo rifiutato');
+ok(store.sizes().docs === 0 && store.sizes().consumed === 1, 'memoria: contatori coerenti dopo pulizia');
+
+const goodInput = { email: 'firma@esempio.it', pdfName: 'Contratto.pdf', pdfSha256: DOC_SHA, fields: ['referral_numero'], days: 5, pdfBase64: PDF_MINI };
+ok(invite.validateInviteInput(goodInput).ok, 'input invito valido accettato');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { email: 'non-email' })).ok, 'email non valida \u2192 rifiutata');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { days: 31 })).ok, 'days > 30 \u2192 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { pdfSha256: 'abc' })).ok, 'sha256 corto \u2192 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { fields: [] })).ok, 'fields vuoto \u2192 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { pdfBase64: '###' })).ok, 'pdfBase64 non decodificabile \u2192 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { pdfBase64: Buffer.alloc(invite.PDF_MAX_BYTES + 1).toString('base64') })).ok, 'pdf oltre 15 MB \u2192 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, goodInput, { note: 'x'.repeat(501) })).ok, 'note oltre 500 caratteri \u2192 rifiutata');
+
+const html = invite.inviteEmailHtml({ name: 'Contratto.pdf', token: minted.token, exp: minted.exp, note: 'Leggi prima di firmare.', company: '' });
+const text = invite.inviteEmailText({ name: 'Contratto.pdf', token: minted.token, exp: minted.exp, note: '', company: '' });
+ok(html.includes('#invito=' + encodeURIComponent(minted.token)) && html.indexOf(minted.token) === html.lastIndexOf(minted.token), 'HTML: link con il token, compare solo nell\u2019URL');
+ok(!/attachment/i.test(html) && !/attachment/i.test(text), 'email senza allegati (HTML e text)');
+ok(html.includes('Leggi prima di firmare.') && html.includes('V6 Impresa'), 'HTML: nota dell\u2019admin e firma predefinita');
+ok(text.includes('#invito='), 'text: link presente in alternativa al HTML');
 
 /* ---------- esito ---------- */
 
