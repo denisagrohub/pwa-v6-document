@@ -267,6 +267,62 @@ async function handleInviteConsume(req, res) {
   return sendJson(res, 200, { ok: true });
 }
 
+/* Eventi di firma per il certificato multi-firmatario: email presa dal token,
+ * IP dalla connessione, method/signed_at con default lato server se assenti. */
+async function handleInviteEvent(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = checkInviteToken(payload);
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const p = check.payload;
+  const san = invite.sanitizeEventInput(payload && payload.event);
+  if (!san) return sendJson(res, 400, { ok: false, error: 'Evento non valido' });
+  const ev = {
+    email: p.to,
+    ip,
+    method: san.method || 'firma elettronica',
+    signed_at: san.signed_at || invite.utcTimestamp(Date.now()),
+    signed_sha256: san.signed_sha256
+  };
+  const n = eventStore.append(p.doc, ev, p.exp);
+  if (n === null) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi eventi per questo documento (max ' + invite.EVENTS_MAX_PER_DOC + ')' });
+  }
+  console.log(`Evento di firma #${n} registrato su ${p.name} (${ip})`);
+  return sendJson(res, 200, { ok: true, n, events: eventStore.list(p.doc) });
+}
+
+async function handleInviteEvents(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  const token = new URL(req.url, 'http://x').searchParams.get('token');
+  const check = checkInviteToken({ token });
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  return sendJson(res, 200, { ok: true, events: eventStore.list(check.payload.doc) });
+}
+
 async function handleAppVerify(req, res) {
   if (!auth.appConfigured(process.env)) {
     return sendJson(res, 503, { ok: false, error: 'Verifica del token non configurata sul server' });
@@ -283,6 +339,7 @@ async function handleAppVerify(req, res) {
 }
 
 const inviteStore = invite.createInviteStore();
+const eventStore = invite.createEventStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 const transporter = nodemailer.createTransport({
@@ -440,6 +497,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/invite/consume') {
     return handleInviteConsume(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/invite/event') {
+    return handleInviteEvent(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/invite/events') {
+    return handleInviteEvents(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });
