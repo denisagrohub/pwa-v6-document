@@ -30,7 +30,7 @@ for (const f of APP_FILES) {
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
   ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
-for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js']) {
+for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
@@ -687,6 +687,60 @@ const flEvStore = invite.createEventStore(() => flClock);
 const flN = flEvStore.append('f'.repeat(64), { email: 'firma@esempio.it', ip: '10.1.1.1', method: 'firma elettronica', signed_at: invite.utcTimestamp(T0), signed_sha256: DOC_SHA, auth: flIdStore.get('jti-ev19') }, T0 + 5 * 86400000);
 const flEv = flEvStore.list('f'.repeat(64))[0];
 ok(flN === 1 && !!flEv.auth && flEv.auth.schema === 'SPID' && flEv.auth.sub === 'SPID-ABC123', 'OIDC: attestazione concessa e inclusa come auth nell\u2019evento di firma');
+
+
+/* ---------- [20] Pratiche (fase 3: binding versioni + richieste controparte) ---------- */
+
+console.log('\n[20] Pratiche (fase 3)');
+
+const pratiche = require('../server/app-pratiche.js');
+
+const bindOk = { pdfSha256: DOC_SHA, praticaId: 'pr-abc123', docId: 'pd-xyz789', versioneN: 2, nome: 'Contratto quadro.pdf', email: 'firma@esempio.it' };
+ok(pratiche.validateBindInput(bindOk).ok, 'binding valido accettato');
+ok(pratiche.validateBindInput(bindOk).docSha256 === DOC_SHA, 'binding: sha256 normalizzato in minuscolo');
+ok(!pratiche.validateBindInput(Object.assign({}, bindOk, { pdfSha256: 'abc' })).ok, 'binding: sha256 corto rifiutato');
+ok(!pratiche.validateBindInput(Object.assign({}, bindOk, { praticaId: '' })).ok, 'binding: praticaId vuoto rifiutato');
+ok(!pratiche.validateBindInput(Object.assign({}, bindOk, { docId: ' ' })).ok, 'binding: docId vuoto rifiutato');
+ok(!pratiche.validateBindInput(Object.assign({}, bindOk, { versioneN: 0 })).ok, 'binding: versioneN 0 rifiutata');
+ok(!pratiche.validateBindInput(Object.assign({}, bindOk, { versioneN: 1.5 })).ok, 'binding: versioneN non intera rifiutata');
+ok(!pratiche.validateBindInput(Object.assign({}, bindOk, { email: 'non-email' })).ok, 'binding: email malformata rifiutata');
+ok(pratiche.validateBindInput(Object.assign({}, bindOk, { email: '' })).ok, 'binding: email assente tollerata (informativa)');
+ok(!pratiche.validateBindInput(null).ok, 'binding: payload non oggetto rifiutato');
+
+ok(pratiche.sanitizeCommentInput({ testo: 'Sistemare la clausola 4', richiesta: 'modifica' }).testo === 'Sistemare la clausola 4', 'commento: testo accettato');
+ok(pratiche.sanitizeCommentInput({ testo: 'x' }).richiesta === 'annotazione', 'commento: richiesta assente -> annotazione');
+ok(pratiche.sanitizeCommentInput({ testo: 'x', richiesta: 'modifica' }).richiesta === 'modifica', 'commento: richiesta nota conservata');
+ok(pratiche.sanitizeCommentInput({ testo: 'x', richiesta: 'hack' }).richiesta === 'annotazione', 'commento: richiesta sconosciuta -> annotazione');
+ok(pratiche.sanitizeCommentInput({ testo: 'x'.repeat(1500) }).testo.length === 1000, 'commento: testo troncato a 1000 caratteri');
+ok(pratiche.sanitizeCommentInput({ testo: '   ' }) === null, 'commento: testo vuoto rifiutato');
+ok(pratiche.sanitizeCommentInput(null) === null, 'commento: payload non oggetto rifiutato');
+
+let pClock = T0;
+const pStore = pratiche.createPraticaStore(() => pClock);
+const pExp = T0 + 60 * 86400000;
+const bound = pStore.bind(pratiche.validateBindInput(bindOk), pExp);
+ok(bound.praticaId === 'pr-abc123' && bound.versioneN === 2, 'store: binding salvato e rilegto');
+ok(pStore.resolve(DOC_SHA).docId === 'pd-xyz789', 'store: resolve per sha256');
+ok(pStore.resolve('b'.repeat(64)) === null, 'store: sha256 sconosciuto -> null');
+const pcm1 = pStore.addComment(DOC_SHA, { autore: 'controparte', testo: 'Aggiungere la penale', richiesta: 'aggiunta', email: 'firma@esempio.it' });
+ok(pcm1 && pcm1.autore === 'controparte' && pcm1.n === 1 && pcm1.versione === 2, 'store: commento controparte registrato sulla versione legata');
+ok(pcm1.email === 'firma@esempio.it', 'store: email dal token invito');
+pStore.bind(pratiche.validateBindInput(Object.assign({}, bindOk, { versioneN: 3 })), pExp);
+ok(pStore.listComments(DOC_SHA).length === 1, 'store: nuovo binding sulla stessa versione conserva i commenti');
+const pcm2 = pStore.addComment(DOC_SHA, { autore: 'v6', testo: 'Sistemata, verifica pure', richiesta: 'annotazione', email: '' });
+ok(pcm2.autore === 'v6' && pcm2.n === 2, 'store: commento V6 registrato');
+for (let i = 0; i < pratiche.COMMENTS_MAX_PER_DOC; i++) pStore.addComment(DOC_SHA, { autore: 'controparte', testo: 'r' + i, richiesta: 'annotazione', email: 'f@e.it' });
+ok(pStore.addComment(DOC_SHA, { autore: 'controparte', testo: 'oltre cap', richiesta: 'annotazione', email: 'f@e.it' }) === null, 'store: cap commenti per documento rispettato');
+ok(pStore.listComments(DOC_SHA).every((c) => c.id && c.at), 'store: commenti con id e data');
+pClock = pExp + 1;
+ok(pStore.resolve(DOC_SHA) === null, 'store: binding scaduto rimosso dallo sweep');
+ok(pStore.addComment(DOC_SHA, { autore: 'controparte', testo: 'tardi', richiesta: 'annotazione', email: 'f@e.it' }) === null, 'store: commento su binding scaduto rifiutato');
+ok(pStore.sizes().docs === 0, 'store: contatori coerenti dopo sweep');
+
+ok(pratiche.praticaTtlDays({}) === pratiche.PRATICA_TTL_DAYS_DEFAULT, 'TTL: default 60 giorni');
+ok(pratiche.praticaTtlDays({ PRATICHE_TTL_DAYS: '30' }) === 30, 'TTL: configurabile via env');
+ok(pratiche.praticaTtlDays({ PRATICHE_TTL_DAYS: '999' }) === pratiche.PRATICA_TTL_DAYS_DEFAULT, 'TTL: valore fuori range -> default');
+
 
 /* ---------- esito ---------- */
 
