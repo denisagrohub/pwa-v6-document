@@ -10,6 +10,7 @@ const path = require('path');
 const nodemailer = require('nodemailer');
 const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
+const pratiche = require('./app-pratiche.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -494,6 +495,113 @@ async function handleInviteAuthCallback(req, res) {
   return bounce(flow.token);
 }
 
+/* ---------- Pratiche (fase 3): binding versioni <-> pratiche ----------
+ * Bind: solo V6 (token di accesso). Resolve/commenti: token di accesso OPPURE
+ * token invito (il firmatario vede e commenta solo la versione del suo
+ * token). Fail-open lato client: senza binding tutto continua come prima. */
+
+function praticaAuth(req, sha256) {
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (access.ok) return { ok: true, via: 'admin', email: '' };
+  const raw = new URL(req.url, 'http://x').searchParams.get('token');
+  if (!raw) return { ok: false };
+  const chk = invite.verifyInviteToken(raw, APP_TOKEN_SECRET);
+  if (!chk.ok) return { ok: false };
+  if (sha256 && chk.payload.doc !== sha256) return { ok: false };
+  return { ok: true, via: 'invito', email: chk.payload.to, doc: chk.payload.doc };
+}
+
+async function handlePraticaBind(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Pratiche non configurate sul server' });
+  }
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (!access.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso)' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = pratiche.validateBindInput(payload);
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const exp = Date.now() + pratiche.praticaTtlDays(process.env) * 86400000;
+  praticaStore.bind(v, exp);
+  return sendJson(res, 200, { ok: true, exp });
+}
+
+async function handlePraticaResolve(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Pratiche non configurate sul server' });
+  }
+  const sha256 = new URL(req.url, 'http://x').searchParams.get('sha256') || '';
+  if (!/^[0-9a-fA-F]{64}$/.test(sha256)) {
+    return sendJson(res, 400, { ok: false, error: 'sha256 mancante o non valido' });
+  }
+  const who = praticaAuth(req, sha256.toLowerCase());
+  if (!who.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso o invito)' });
+  }
+  const rec = praticaStore.resolve(sha256.toLowerCase());
+  if (!rec) {
+    return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
+  }
+  return sendJson(res, 200, { ok: true, via: who.via, pratica: { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome } });
+}
+
+async function handlePraticaComment(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Pratiche non configurate sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const cm = pratiche.sanitizeCommentInput(payload);
+  if (!cm) return sendJson(res, 400, { ok: false, error: 'testo mancante o non valido' });
+  let sha256 = '';
+  let autore = 'controparte';
+  let email = '';
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (access.ok) {
+    autore = 'v6';
+    sha256 = typeof payload.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(payload.sha256)
+      ? payload.sha256.toLowerCase() : '';
+    if (!sha256) return sendJson(res, 400, { ok: false, error: 'sha256 mancante o non valido' });
+  } else if (typeof payload.token === 'string' && payload.token) {
+    const chk = invite.verifyInviteToken(payload.token, APP_TOKEN_SECRET);
+    if (!chk.ok) return sendJson(res, 401, { ok: false, error: 'Invito non valido (' + chk.reason + ')' });
+    sha256 = chk.payload.doc;
+    email = chk.payload.to;
+  } else {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso o invito)' });
+  }
+  const saved = praticaStore.addComment(sha256, { autore, testo: cm.testo, richiesta: cm.richiesta, email });
+  if (!saved) {
+    return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
+  }
+  return sendJson(res, 200, { ok: true, comment: saved });
+}
+
+async function handlePraticaComments(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Pratiche non configurate sul server' });
+  }
+  const sha256 = new URL(req.url, 'http://x').searchParams.get('sha256') || '';
+  if (!/^[0-9a-fA-F]{64}$/.test(sha256)) {
+    return sendJson(res, 400, { ok: false, error: 'sha256 mancante o non valido' });
+  }
+  const who = praticaAuth(req, sha256.toLowerCase());
+  if (!who.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso o invito)' });
+  }
+  return sendJson(res, 200, { ok: true, via: who.via, comments: praticaStore.listComments(sha256.toLowerCase()) });
+}
+
 async function handleAppVerify(req, res) {
   if (!auth.appConfigured(process.env)) {
     return sendJson(res, 503, { ok: false, error: 'Verifica del token non configurata sul server' });
@@ -513,6 +621,7 @@ const inviteStore = invite.createInviteStore();
 const eventStore = invite.createEventStore();
 const identityStore = invite.createIdentityStore();
 const authFlowStore = invite.createAuthFlowStore();
+const praticaStore = pratiche.createPraticaStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 const transporter = nodemailer.createTransport({
@@ -648,6 +757,7 @@ const server = http.createServer((req, res) => {
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
       app: auth.appConfigured(process.env),
       invites: !!APP_TOKEN_SECRET,
+      pratiche: !!APP_TOKEN_SECRET,
       identity: IDENTITY_CONFIGURED
     });
   }
@@ -680,6 +790,18 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/invite/auth/start') {
     return handleInviteAuthStart(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/pratica/bind') {
+    return handlePraticaBind(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/pratica/resolve') {
+    return handlePraticaResolve(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/pratica/comment') {
+    return handlePraticaComment(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/pratica/comments') {
+    return handlePraticaComments(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/auth/callback') {
     return handleInviteAuthCallback(req, res).catch(() => {
