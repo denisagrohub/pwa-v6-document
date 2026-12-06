@@ -3,6 +3,7 @@
 'use strict';
 
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -49,6 +50,17 @@ if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
  * Se mancano, /api/app/login risponde 503 e il client ricade sul controllo locale. */
 const APP_TOKEN_SECRET = process.env.APP_TOKEN_SECRET;
 const APP_TOKEN_DAYS = Number(process.env.APP_TOKEN_DAYS || auth.TOKEN_DAYS_DEFAULT);
+
+/* Fase 2 — verifica dell'identita' (SPID/CIE) via proxy OIDC.
+ * Con il connettore configurato l'health mostra "identity": true e l'admin puo'
+ * richiedere la verifica sui singoli inviti (requireIdentity). */
+const SPID_OIDC_CLIENT_ID = process.env.SPID_OIDC_CLIENT_ID;
+const SPID_OIDC_CLIENT_SECRET = process.env.SPID_OIDC_CLIENT_SECRET;
+const SPID_OIDC_REDIRECT_URI = process.env.SPID_OIDC_REDIRECT_URI;
+const SPID_OIDC_ISSUER = (process.env.SPID_OIDC_ISSUER || '').replace(/\/+$/, '');
+const SPID_OIDC_JWKS_URI = process.env.SPID_OIDC_JWKS_URI || (SPID_OIDC_ISSUER ? SPID_OIDC_ISSUER + '/jwks' : '');
+const IDENTITY_CONFIGURED = !!(SPID_OIDC_CLIENT_ID && SPID_OIDC_CLIENT_SECRET && SPID_OIDC_REDIRECT_URI);
+const IDENTITY_FLOW_TTL_MS = 10 * 60 * 1000;
 
 /* Anti brute-force: finestra scorrevole in memoria per IP (sufficiente su Render free
  * a singola istanza; in Fase 3+ si puo' spostare su Redis se si scala). */
@@ -145,6 +157,9 @@ async function handleAppInvite(req, res) {
   }
   const v = invite.validateInviteInput(payload);
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  if (v.requireIdentity && !IDENTITY_CONFIGURED) {
+    return sendJson(res, 400, { ok: false, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) non attiva sul server' });
+  }
   const pdfName = payload.pdfName.trim();
   const minted = invite.mintInviteToken({
     secret: APP_TOKEN_SECRET,
@@ -152,7 +167,8 @@ async function handleAppInvite(req, res) {
     name: pdfName,
     to: payload.email,
     fields: payload.fields,
-    days: v.days
+    days: v.days,
+    requireIdentity: v.requireIdentity
   });
   inviteStore.save(minted.jti, v.bytes, minted.exp);
   try {
@@ -211,6 +227,9 @@ async function handleInviteVerify(req, res) {
     doc: { name: p.name, sha256: p.doc },
     fields: p.fields,
     exp: p.exp,
+    requireIdentity: !!p.idauth,
+    identityActive: IDENTITY_CONFIGURED,
+    identityVerified: !!(p.idauth && identityStore.get(p.jti)),
     notifyTo: INVITE_NOTIFY_EMAIL || undefined
   });
 }
@@ -291,6 +310,13 @@ async function handleInviteEvent(req, res) {
   const p = check.payload;
   const san = invite.sanitizeEventInput(payload && payload.event);
   if (!san) return sendJson(res, 400, { ok: false, error: 'Evento non valido' });
+  let attestation = null;
+  if (p.idauth) {
+    attestation = identityStore.get(p.jti);
+    if (!attestation) {
+      return sendJson(res, 403, { ok: false, error: 'Verifica dell\u2019identit\u00e0 richiesta ma non completata' });
+    }
+  }
   const ev = {
     email: p.to,
     ip,
@@ -298,6 +324,7 @@ async function handleInviteEvent(req, res) {
     signed_at: san.signed_at || invite.utcTimestamp(Date.now()),
     signed_sha256: san.signed_sha256
   };
+  if (attestation) ev.auth = attestation;
   const n = eventStore.append(p.doc, ev, p.exp);
   if (n === null) {
     return sendJson(res, 429, { ok: false, error: 'Troppi eventi per questo documento (max ' + invite.EVENTS_MAX_PER_DOC + ')' });
@@ -323,6 +350,150 @@ async function handleInviteEvents(req, res) {
   return sendJson(res, 200, { ok: true, events: eventStore.list(check.payload.doc) });
 }
 
+/* ---------- Fase 2 — autenticazione SPID/CIE via proxy OIDC ---------- */
+
+const SPID_ACR_VALUES = 'https://www.spid.gov.it/acr/spid-l2';
+
+function requestUrl(method, url, headers, body) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const mod = u.protocol === 'http:' ? http : https;
+    const req = mod.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'http:' ? 80 : 443),
+      path: u.pathname + u.search,
+      method,
+      headers
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.setTimeout(15000, () => req.destroy(new Error('Timeout della richiesta')));
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function exchangeOidcCode(code) {
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    client_id: SPID_OIDC_CLIENT_ID,
+    client_secret: SPID_OIDC_CLIENT_SECRET,
+    redirect_uri: SPID_OIDC_REDIRECT_URI
+  });
+  const body = form.toString();
+  const r = await requestUrl('POST', SPID_OIDC_ISSUER + '/token', {
+    'Content-Type': 'application/x-www-form-urlencoded',
+    'Content-Length': Buffer.byteLength(body)
+  }, body);
+  if (r.status !== 200) throw new Error('token endpoint: HTTP ' + r.status);
+  const data = JSON.parse(r.body);
+  if (!data || !data.id_token) throw new Error('token endpoint: id_token mancante');
+  return data;
+}
+
+async function fetchOidcJwks() {
+  const r = await requestUrl('GET', SPID_OIDC_JWKS_URI, { Accept: 'application/json' });
+  if (r.status !== 200) throw new Error('JWKS: HTTP ' + r.status);
+  const data = JSON.parse(r.body);
+  if (!data || !Array.isArray(data.keys)) throw new Error('JWKS: formato non valido');
+  return data.keys;
+}
+
+async function handleInviteAuthStart(req, res) {
+  if (!APP_TOKEN_SECRET || !IDENTITY_CONFIGURED || !SPID_OIDC_ISSUER) {
+    return sendJson(res, 503, { ok: false, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) non configurata sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu\u2019 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = checkInviteToken(payload);
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const p = check.payload;
+  if (!p.idauth) {
+    return sendJson(res, 400, { ok: false, error: 'Questo invito non richiede la verifica dell\u2019identit\u00e0' });
+  }
+  const flow = authFlowStore.start(p.jti, payload.token, p.exp);
+  if (!flow) return sendJson(res, 400, { ok: false, error: 'Invito non valido' });
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: SPID_OIDC_CLIENT_ID,
+    redirect_uri: SPID_OIDC_REDIRECT_URI,
+    scope: 'openid',
+    state: flow.state,
+    nonce: flow.nonce,
+    acr_values: SPID_ACR_VALUES
+  });
+  console.log(`Avvio verifica identita (SPID/CIE) per un invito (${ip})`);
+  return sendJson(res, 200, { ok: true, authorization_url: SPID_OIDC_ISSUER + '/authorize?' + params.toString(), expiresAt: flow.exp });
+}
+
+async function handleInviteAuthCallback(req, res) {
+  const bounce = (token) => {
+    res.writeHead(302, { Location: token ? invite.inviteLink(token) : 'https://www.v6impresa.it/sign/' });
+    res.end();
+  };
+  if (!APP_TOKEN_SECRET || !IDENTITY_CONFIGURED || !SPID_OIDC_ISSUER) {
+    console.error('Callback SPID/CIE: connettore non configurato');
+    return bounce();
+  }
+  const query = new URL(req.url, 'http://x').searchParams;
+  const flow = query.get('state') ? authFlowStore.take(query.get('state')) : null;
+  if (!flow) {
+    console.error('Callback SPID/CIE: state sconosciuto, scaduto o gia\u2019 usato');
+    return bounce();
+  }
+  try {
+    const tokenData = await exchangeOidcCode(query.get('code'));
+    const jwks = await fetchOidcJwks();
+    const check = invite.verifyIdToken({
+      idToken: tokenData.id_token,
+      jwks,
+      issuer: SPID_OIDC_ISSUER,
+      audience: SPID_OIDC_CLIENT_ID,
+      nonce: flow.nonce
+    });
+    if (!check.ok) {
+      console.error('Callback SPID/CIE: id_token non valido (' + check.reason + ')');
+      return bounce(flow.token);
+    }
+    const claims = check.claims;
+    if (typeof claims.sub !== 'string' || !claims.sub) {
+      console.error('Callback SPID/CIE: claim sub mancante');
+      return bounce(flow.token);
+    }
+    const att = invite.sanitizeIdentityAttestation({
+      schema: 'SPID',
+      level: 2,
+      idp: typeof claims.idp === 'string' ? claims.idp : '',
+      sub: claims.sub,
+      auth_at: Number.isFinite(claims.auth_time) ? claims.auth_time * 1000 : Date.now()
+    });
+    if (!att) {
+      console.error('Callback SPID/CIE: attestazione non valida');
+      return bounce(flow.token);
+    }
+    identityStore.grant(flow.jti, att, flow.inviteExp);
+    console.log('Verifica identita (SPID/CIE) completata per un invito');
+  } catch (err) {
+    console.error('Callback SPID/CIE errore:', err.message);
+  }
+  return bounce(flow.token);
+}
+
 async function handleAppVerify(req, res) {
   if (!auth.appConfigured(process.env)) {
     return sendJson(res, 503, { ok: false, error: 'Verifica del token non configurata sul server' });
@@ -340,6 +511,8 @@ async function handleAppVerify(req, res) {
 
 const inviteStore = invite.createInviteStore();
 const eventStore = invite.createEventStore();
+const identityStore = invite.createIdentityStore();
+const authFlowStore = invite.createAuthFlowStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 const transporter = nodemailer.createTransport({
@@ -474,7 +647,8 @@ const server = http.createServer((req, res) => {
       ok: true,
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
       app: auth.appConfigured(process.env),
-      invites: !!APP_TOKEN_SECRET
+      invites: !!APP_TOKEN_SECRET,
+      identity: IDENTITY_CONFIGURED
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -503,6 +677,15 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/events') {
     return handleInviteEvents(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/invite/auth/start') {
+    return handleInviteAuthStart(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/invite/auth/callback') {
+    return handleInviteAuthCallback(req, res).catch(() => {
+      res.writeHead(302, { Location: 'https://www.v6impresa.it/sign/' });
+      res.end();
+    });
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });
