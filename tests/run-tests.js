@@ -30,7 +30,7 @@ for (const f of APP_FILES) {
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
   ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
-for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js']) {
+for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js', 'server/app-login.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
@@ -740,6 +740,74 @@ ok(pStore.sizes().docs === 0, 'store: contatori coerenti dopo sweep');
 ok(pratiche.praticaTtlDays({}) === pratiche.PRATICA_TTL_DAYS_DEFAULT, 'TTL: default 60 giorni');
 ok(pratiche.praticaTtlDays({ PRATICHE_TTL_DAYS: '30' }) === 30, 'TTL: configurabile via env');
 ok(pratiche.praticaTtlDays({ PRATICHE_TTL_DAYS: '999' }) === pratiche.PRATICA_TTL_DAYS_DEFAULT, 'TTL: valore fuori range -> default');
+
+
+/* ---------- [21] Accesso (fase 4: TOTP + codice email) ---------- */
+
+console.log('\n[21] Accesso (fase 4)');
+
+const login = require('../server/app-login.js');
+
+/* Base32: round-trip e tolleranza alla trascrizione a mano */
+ok(login.base32Encode(Buffer.from('ciao')) === 'MNUWC3Y', 'base32: encoding RFC 4648');
+ok(login.base32Decode('MNUWC3Y').toString('utf8') === 'ciao', 'base32: decoding esatto');
+ok(login.base32Decode('mnu wc-3y=').toString('utf8') === 'ciao', 'base32: spazi/trattini/padding tollerati');
+ok(login.base32Decode('MNU0!') === null, 'base32: carattere fuori alfabeto rifiutato');
+
+/* Segreto: minimo 16 byte, URI otpauth accettato */
+ok(login.parseTotpSecret('MNQWC') === null, 'segreto: troppo corto rifiutato');
+const SECRET_B32 = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+ok(!!login.parseTotpSecret(SECRET_B32), 'segreto: base32 valido accettato');
+const fromUri = login.parseTotpSecret('otpauth://totp/V6:admin?secret=' + SECRET_B32 + '&issuer=V6');
+ok(!!fromUri && fromUri.toString('hex') === login.parseTotpSecret(SECRET_B32).toString('hex'), 'segreto: URI otpauth estratto correttamente');
+
+/* TOTP: vettori RFC 6238 (seed '12345678901234567890', SHA-1, 6 cifre, 30s) */
+const RFC_SEED = SECRET_B32;
+ok(login.totpAt(login.parseTotpSecret(RFC_SEED), 59) === '287082', 'TOTP RFC 6238: T=59 -> 287082');
+ok(login.totpAt(login.parseTotpSecret(RFC_SEED), 1111111109) === '081804', 'TOTP RFC 6238: T=1111111109 -> 081804');
+ok(login.totpAt(login.parseTotpSecret(RFC_SEED), 1234567890) === '005924', 'TOTP RFC 6238: T=1234567890 -> 005924');
+
+/* Finestra +/-1 e replay */
+const verifier = login.createTotpVerifier(RFC_SEED);
+const TOT = 2000000000; // codice atteso 279037
+ok(verifier.verify(login.totpAt(login.parseTotpSecret(RFC_SEED), TOT), TOT).ok, 'TOTP: codice del timestep corrente accettato');
+ok(verifier.verify(login.totpAt(login.parseTotpSecret(RFC_SEED), TOT + 30), (TOT + 30)).ok, 'TOTP: finestra, timestep corrente');
+ok(verifier.verify(login.totpAt(login.parseTotpSecret(RFC_SEED), TOT + 60), (TOT + 30)).ok, 'TOTP: codice del timestep SUCCESSIVO accettato entro la finestra');
+ok(!verifier.verify(login.totpAt(login.parseTotpSecret(RFC_SEED), TOT + 30), (TOT + 30)).ok, 'TOTP: replay dello stesso timestep rifiutato');
+ok(!verifier.verify(login.totpAt(login.parseTotpSecret(RFC_SEED), TOT + 300), (TOT + 30)).ok, 'TOTP: timestep oltre la finestra rifiutato');
+ok(!verifier.verify('28708a', 1000).ok && !verifier.verify('28708', 1000).ok, 'TOTP: formato (6 cifre) richiesto');
+ok(login.createTotpVerifier('corto') === null, 'TOTP: segreto debole -> verificatore null (503 lato server)');
+ok(login.createTotpVerifier('') === null, 'TOTP: segreto assente -> verificatore null (503 lato server)');
+
+/* Email: match con l'indirizzo admin configurato */
+ok(login.emailMatches('Admin@V6.it', ' admin@v6.it '), 'email: match case-insensitive con trim');
+ok(!login.emailMatches('admin@v6.it', 'altro@v6.it'), 'email: indirizzo diverso rifiutato');
+ok(!login.emailMatches('', 'admin@v6.it'), 'email: admin non configurato -> mai match');
+
+/* Store codici email: TTL, monouso, sostituzione, hash (mai chiaro in memoria) */
+let eNow = 1000000;
+const eStore = login.createEmailCodeStore({ clock: () => eNow });
+const code1 = eStore.issue('Admin@V6.it');
+ok(/^\d{6}$/.test(code1), 'email: codice a 6 cifre generato');
+ok(eStore.pending('admin@v6.it'), 'email: codice in attesa (normalizzato)');
+ok(!eStore.verify('admin@v6.it', '000000') || code1 === '000000', 'email: codice errato rifiutato');
+ok(eStore.verify('admin@v6.it', code1), 'email: codice giusto accettato');
+ok(!eStore.verify('admin@v6.it', code1), 'email: monouso, secondo uso rifiutato');
+const code2 = eStore.issue('admin@v6.it');
+eNow += 10 * 60 * 1000 + 1;
+ok(!eStore.verify('admin@v6.it', code2), 'email: codice scaduto (TTL 10 min) rifiutato');
+const code3 = eStore.issue('admin@v6.it');
+const code4 = eStore.issue('admin@v6.it');
+ok(!eStore.verify('admin@v6.it', code3) && eStore.verify('admin@v6.it', code4), 'email: nuova richiesta sostituisce il codice precedente');
+ok(!eStore.issue('non-valida') && !eStore.issue('a@b'), 'email: indirizzo malformato rifiutato');
+eStore.sweep();
+ok(eStore.sizes().codes === 0, 'email: sweep pulisce i codici scaduti');
+
+/* Segreto generato: lunghezza e alfabeto */
+const gen = login.generateTotpSecret(20);
+ok(/^[A-Z2-7]{32}$/.test(gen), 'segreto generato: 32 caratteri base32');
+ok(!!login.parseTotpSecret(gen), 'segreto generato: riese accettato dal parser');
+ok(login.otpauthUri(gen, 'V6', 'admin').startsWith('otpauth://totp/V6%3Aadmin?secret=' + gen), 'otpauth: URI ben formato');
 
 
 /* ---------- esito ---------- */

@@ -11,6 +11,7 @@ const nodemailer = require('nodemailer');
 const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
 const pratiche = require('./app-pratiche.js');
+const login = require('./app-login.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -63,6 +64,45 @@ const SPID_OIDC_JWKS_URI = process.env.SPID_OIDC_JWKS_URI || (SPID_OIDC_ISSUER ?
 const IDENTITY_CONFIGURED = !!(SPID_OIDC_CLIENT_ID && SPID_OIDC_CLIENT_SECRET && SPID_OIDC_REDIRECT_URI);
 const IDENTITY_FLOW_TTL_MS = 10 * 60 * 1000;
 
+/* Fase 4 — metodi di accesso alternativi al codice statico:
+ *  - TOTP: TOTP_SECRET (base32 o URI otpauth://, generato con
+ *    node scripts/generate-totp.js). Se manca, il metodo authenticator
+ *    risponde 503 e il client nasconde il pulsante;
+ *  - codice email: APP_LOGIN_EMAIL e' l'indirizzo admin autorizzato; il
+ *    codice a 6 cifre vale APP_LOGIN_CODE_TTL_MIN minuti (default 10) ed e'
+ *    monouso: la persistenza dell'accesso nel mese sta nel token firmato
+ *    (APP_TOKEN_DAYS), NON nel codice. */
+const TOTP_SECRET = process.env.TOTP_SECRET;
+const APP_LOGIN_EMAIL = process.env.APP_LOGIN_EMAIL;
+const APP_LOGIN_CODE_TTL_MIN = Number(process.env.APP_LOGIN_CODE_TTL_MIN || 10);
+const totpVerifier = login.createTotpVerifier(TOTP_SECRET);
+const emailCodeStore = login.createEmailCodeStore({
+  ttlMs: (APP_LOGIN_CODE_TTL_MIN > 0 && APP_LOGIN_CODE_TTL_MIN <= 60 ? APP_LOGIN_CODE_TTL_MIN : 10) * 60000
+});
+const SMTP_READY = !!(SMTP_HOST && SMTP_USER && SMTP_PASS);
+
+/* Anti abuso dell'invio dei codici email: finestra scorrevole per IP,
+ * come il login (Render free a singola istanza: in memoria basta). */
+const CODE_SEND_WINDOW_MS = 30 * 60 * 1000;
+const CODE_SEND_MAX = 5;
+const codeSendFailures = new Map();
+
+function codeSendBlocked(ip) {
+  const rec = codeSendFailures.get(ip);
+  if (!rec) return false;
+  if (Date.now() > rec.resetAt) { codeSendFailures.delete(ip); return false; }
+  return rec.count >= CODE_SEND_MAX;
+}
+
+function recordCodeSend(ip) {
+  const rec = codeSendFailures.get(ip);
+  if (!rec || Date.now() > rec.resetAt) {
+    codeSendFailures.set(ip, { count: 1, resetAt: Date.now() + CODE_SEND_WINDOW_MS });
+  } else {
+    rec.count += 1;
+  }
+}
+
 /* Anti brute-force: finestra scorrevole in memoria per IP (sufficiente su Render free
  * a singola istanza; in Fase 3+ si puo' spostare su Redis se si scala). */
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -104,14 +144,88 @@ async function handleAppLogin(req, res) {
   } catch (err) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
-  if (!auth.verifyAccessCode(payload && payload.code, process.env)) {
-    recordLoginFailure(ip);
-    return sendJson(res, 401, { ok: false, error: 'Codice non valido' });
+  const method = payload && typeof payload.method === 'string' ? payload.method : 'code';
+  /* Fase 4: il fattore dipende dal metodo scelto. 'code' resta il metodo
+   * storico (e il fallback quando TOTP/email non sono configurati); 'totp'
+   * verifica il codice dell'app authenticator; 'email' il codice monouso
+   * inviato all'indirizzo admin. Un fallimento conta uguale per tutti
+   * (anti brute-force per IP condiviso). */
+  if (method === 'totp') {
+    if (!totpVerifier) {
+      return sendJson(res, 503, { ok: false, error: 'Metodo authenticator non configurato sul server' });
+    }
+    const v = totpVerifier.verify(payload && payload.code);
+    if (!v.ok) {
+      recordLoginFailure(ip);
+      return sendJson(res, 401, { ok: false, error: 'Codice authenticator non valido' });
+    }
+  } else if (method === 'email') {
+    if (!APP_LOGIN_EMAIL) {
+      return sendJson(res, 503, { ok: false, error: 'Metodo email non configurato sul server' });
+    }
+    if (!emailCodeStore.verify(APP_LOGIN_EMAIL, payload && payload.code)) {
+      recordLoginFailure(ip);
+      return sendJson(res, 401, { ok: false, error: 'Codice email non valido o scaduto' });
+    }
+  } else {
+    if (!auth.verifyAccessCode(payload && payload.code, process.env)) {
+      recordLoginFailure(ip);
+      return sendJson(res, 401, { ok: false, error: 'Codice non valido' });
+    }
   }
   loginFailures.delete(ip);
   const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS);
-  console.log(`Accesso app concessa da ${ip}`);
+  console.log(`Accesso app concessa da ${ip} (metodo ${method})`);
   return sendJson(res, 200, { ok: true, token, expiresInDays: APP_TOKEN_DAYS });
+}
+
+/* Fase 4: richiesta del codice di accesso via email. Solo per l'indirizzo
+ * admin configurato; il codice non compare mai nella risposta, parte solo
+ * via SMTP; l'invio e' rate-limitato per IP e il precedente codice attivo
+ * viene sostituito. */
+async function handleLoginEmailRequest(req, res) {
+  if (!SMTP_READY || !APP_LOGIN_EMAIL) {
+    return sendJson(res, 503, { ok: false, error: 'Codice email non configurato sul server' });
+  }
+  const ip = clientIp(req);
+  if (codeSendBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const email = login.normalizeEmail(payload && payload.email);
+  if (!login.validEmail(email)) {
+    return sendJson(res, 400, { ok: false, error: 'Email non valida' });
+  }
+  if (!login.emailMatches(APP_LOGIN_EMAIL, email)) {
+    recordCodeSend(ip);
+    return sendJson(res, 403, { ok: false, error: 'Email non autorizzata' });
+  }
+  const code = emailCodeStore.issue(APP_LOGIN_EMAIL);
+  if (!code) {
+    return sendJson(res, 500, { ok: false, error: 'Generazione del codice fallita' });
+  }
+  const ttlMin = Math.round(emailCodeStore.ttlMs / 60000);
+  try {
+    await transporter.sendMail({
+      from: SMTP_FROM,
+      to: APP_LOGIN_EMAIL,
+      subject: 'Codice di accesso V6',
+      text: 'Il tuo codice di accesso e\u2019: ' + code + '\n\n' +
+        'Vale ' + ttlMin + ' minuti e puo\u2019 essere usato una sola volta.\n' +
+        'Se non hai richiesto questo codice, ignora questa email.\n'
+    });
+  } catch (err) {
+    console.error('Invio codice accesso fallito:', err.message);
+    return sendJson(res, 502, { ok: false, error: 'Invio SMTP fallito: ' + err.message });
+  }
+  recordCodeSend(ip);
+  console.log(`Codice di accesso inviato a ${APP_LOGIN_EMAIL} (richiesta da ${ip})`);
+  return sendJson(res, 200, { ok: true, expiresInMinutes: ttlMin });
 }
 
 function bearerToken(req) {
@@ -758,7 +872,9 @@ const server = http.createServer((req, res) => {
       app: auth.appConfigured(process.env),
       invites: !!APP_TOKEN_SECRET,
       pratiche: !!APP_TOKEN_SECRET,
-      identity: IDENTITY_CONFIGURED
+      identity: IDENTITY_CONFIGURED,
+      totp: !!totpVerifier,
+      emaillogin: !!(APP_LOGIN_EMAIL && SMTP_READY)
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -766,6 +882,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/login') {
     return handleAppLogin(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/login/email') {
+    return handleLoginEmailRequest(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/app/verify') {
     return handleAppVerify(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
