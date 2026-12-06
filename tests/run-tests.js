@@ -635,6 +635,59 @@ ok(invite.verifyInviteToken(idMint.token, 'segreto-di-test', T0 + 1000).payload.
 const idMint2 = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, now: T0 });
 ok(invite.verifyInviteToken(idMint2.token, 'segreto-di-test', T0 + 1000).payload.idauth === undefined, 'inviti: payload senza idauth quando non richiesto');
 
+console.log('\n[19] Autenticazione SPID/CIE (OIDC, fase 2)');
+
+const nodeCrypto = require('crypto');
+const rsa19 = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const rsa19b = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwk19 = rsa19.publicKey.export({ format: 'jwk' });
+jwk19.kid = 'chiave-test-1';
+const jwk19b = rsa19b.publicKey.export({ format: 'jwk' });
+jwk19b.kid = 'chiave-test-2';
+
+function b64urlJson19(obj) {
+  return Buffer.from(JSON.stringify(obj)).toString('base64url');
+}
+function makeIdToken19(claims, key, kid, alg) {
+  const input = b64urlJson19({ alg: alg || 'RS256', typ: 'JWT', kid: kid || 'chiave-test-1' }) + '.' + b64urlJson19(claims);
+  const sig = nodeCrypto.sign('RSA-SHA256', Buffer.from(input), key);
+  return input + '.' + sig.toString('base64url');
+}
+const claims19 = { iss: 'https://identity.esempio.it', aud: 'client-test', sub: 'SPID-ABC123', nonce: 'nonce-123', exp: Math.floor(T0 / 1000) + 600, auth_time: Math.floor(T0 / 1000) - 60 };
+
+ok(invite.verifyIdToken({ idToken: makeIdToken19(claims19, rsa19.privateKey), jwks: [jwk19], issuer: claims19.iss, audience: 'client-test', nonce: 'nonce-123', now: T0 }).ok === true, 'OIDC: id_token RS256 valido verificato via JWKS');
+ok(invite.verifyIdToken({ idToken: makeIdToken19(claims19, rsa19.privateKey), jwks: [jwk19], issuer: claims19.iss, audience: 'client-test', nonce: 'altro', now: T0 }).reason === 'nonce', 'OIDC: nonce errato rifiutato');
+const claims19scad = Object.assign({}, claims19, { exp: Math.floor(T0 / 1000) - 1 });
+ok(invite.verifyIdToken({ idToken: makeIdToken19(claims19scad, rsa19.privateKey), jwks: [jwk19], issuer: claims19.iss, audience: 'client-test', nonce: 'nonce-123', now: T0 }).reason === 'exp', 'OIDC: id_token scaduto rifiutato');
+ok(invite.verifyIdToken({ idToken: makeIdToken19(claims19, rsa19.privateKey), jwks: [jwk19], issuer: claims19.iss, audience: 'altro-client', nonce: 'nonce-123', now: T0 }).reason === 'audience', 'OIDC: audience errata rifiutata');
+ok(invite.verifyIdToken({ idToken: makeIdToken19(claims19, rsa19.privateKey), jwks: [jwk19], issuer: 'https://altro.it', audience: 'client-test', nonce: 'nonce-123', now: T0 }).reason === 'issuer', 'OIDC: issuer errato rifiutato');
+const tampered19 = makeIdToken19(claims19, rsa19.privateKey).slice(0, -2) + 'XX';
+ok(invite.verifyIdToken({ idToken: tampered19, jwks: [jwk19], issuer: claims19.iss, audience: 'client-test', nonce: 'nonce-123', now: T0 }).reason === 'firma', 'OIDC: firma manomessa rifiutata');
+ok(invite.verifyIdToken({ idToken: b64urlJson19({ alg: 'none' }) + '.' + b64urlJson19(claims19) + '.', jwks: [jwk19], issuer: claims19.iss, audience: 'client-test', nonce: 'nonce-123', now: T0 }).reason === 'algoritmo' && invite.verifyIdToken({ idToken: 'abc.def', jwks: [jwk19], issuer: claims19.iss, audience: 'client-test', now: T0 }).reason === 'formato', 'OIDC: algoritmo non RS256 e token malformato rifiutati');
+ok(invite.verifyIdToken({ idToken: makeIdToken19(claims19, rsa19b.privateKey, 'chiave-test-2'), jwks: [jwk19, jwk19b], issuer: claims19.iss, audience: 'client-test', nonce: 'nonce-123', now: T0 }).ok === true, 'OIDC: kid seleziona la chiave giusta nel JWKS');
+
+let flClock = T0;
+const flStore = invite.createAuthFlowStore(() => flClock);
+const fl19 = flStore.start('jti-fl', 'token-invito', T0 + 5 * 86400000);
+ok(/^[0-9a-f]{64}$/.test(fl19.state) && /^[0-9a-f]{32}$/.test(fl19.nonce) && fl19.exp === T0 + 600000, 'OIDC: state 32 byte esadecimali, nonce, TTL 10 minuti');
+const flTaken = flStore.take(fl19.state);
+ok(!!flTaken && flTaken.jti === 'jti-fl' && flTaken.nonce === fl19.nonce && flTaken.token === 'token-invito' && flTaken.inviteExp === T0 + 5 * 86400000, 'OIDC: state porta jti, nonce, token invito e scadenza');
+ok(flStore.take(fl19.state) === null && flStore.take('inventato') === null, 'OIDC: state a uso unico e sconosciuto \u2192 null');
+ok(flStore.start('jti-2', 't2', T0).state !== fl19.state, 'OIDC: stati sempre diversi');
+const flScad = flStore.start('jti-3', 't3', T0);
+flClock = T0 + 601000;
+ok(flStore.take(flScad.state) === null, 'OIDC: state scaduto rifiutato (TTL 10 minuti)');
+
+const flOk = invite.verifyIdToken({ idToken: makeIdToken19(claims19, rsa19.privateKey), jwks: [jwk19, jwk19b], issuer: claims19.iss, audience: 'client-test', nonce: 'nonce-123', now: T0 });
+const att19 = invite.sanitizeIdentityAttestation({ schema: 'SPID', level: 2, idp: String(flOk.claims.idp || 'Proxy OIDC'), sub: flOk.claims.sub, auth_at: flOk.claims.auth_time * 1000 });
+ok(!!att19 && att19.sub === 'SPID-ABC123' && att19.auth_at.endsWith('Z'), 'OIDC: attestazione costruita dai claim e sanificata');
+const flIdStore = invite.createIdentityStore(() => flClock);
+flIdStore.grant('jti-ev19', att19, T0 + 5 * 86400000);
+const flEvStore = invite.createEventStore(() => flClock);
+const flN = flEvStore.append('f'.repeat(64), { email: 'firma@esempio.it', ip: '10.1.1.1', method: 'firma elettronica', signed_at: invite.utcTimestamp(T0), signed_sha256: DOC_SHA, auth: flIdStore.get('jti-ev19') }, T0 + 5 * 86400000);
+const flEv = flEvStore.list('f'.repeat(64))[0];
+ok(flN === 1 && !!flEv.auth && flEv.auth.schema === 'SPID' && flEv.auth.sub === 'SPID-ABC123', 'OIDC: attestazione concessa e inclusa come auth nell\u2019evento di firma');
+
 /* ---------- esito ---------- */
 
 console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');

@@ -24,6 +24,8 @@ const EVENT_METHOD_MAX = 200;
 const IDENTITY_SCHEMAS = ['SPID', 'CIE'];
 const IDENTITY_IDP_MAX = 80;
 const IDENTITY_SUB_MAX = 128;
+const AUTH_STATE_BYTES = 32;
+const AUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const SIGN_BASE = 'https://www.v6impresa.it/sign/#invito=';
 
 function constantTimeEqual(a, b) {
@@ -304,6 +306,87 @@ function createIdentityStore(clock) {
   };
 }
 
+/* Verifica di un id_token OIDC RS256 contro un JWKS (zero dipendenze, node:crypto).
+ * Controlla algoritmo, firma, issuer, audience, scadenza (JWT exp in secondi) e nonce. */
+function verifyIdToken(opts) {
+  const t = Number.isFinite(opts.now) ? opts.now : Date.now();
+  const nowSec = Math.floor(t / 1000);
+  const parts = String(opts.idToken || '').split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1]) return { ok: false, reason: 'formato' };
+  let header;
+  let claims;
+  try {
+    header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  } catch (_) {
+    return { ok: false, reason: 'payload' };
+  }
+  if (!header || header.alg !== 'RS256') return { ok: false, reason: 'algoritmo' };
+  if (!parts[2]) return { ok: false, reason: 'firma' };
+  const keys = Array.isArray(opts.jwks) ? opts.jwks : (opts.jwks && opts.jwks.keys) || [];
+  let jwk = null;
+  if (header.kid) {
+    jwk = keys.find((k) => k && k.kid === header.kid) || null;
+  } else if (keys.length === 1) {
+    jwk = keys[0];
+  }
+  if (!jwk) return { ok: false, reason: 'chiave' };
+  let key;
+  try {
+    key = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  } catch (_) {
+    return { ok: false, reason: 'chiave' };
+  }
+  let signature;
+  try {
+    signature = Buffer.from(parts[2], 'base64url');
+  } catch (_) {
+    return { ok: false, reason: 'firma' };
+  }
+  const signed = Buffer.from(parts[0] + '.' + parts[1], 'utf8');
+  if (!crypto.verify('RSA-SHA256', signed, key, signature)) return { ok: false, reason: 'firma' };
+  if (!claims || claims.iss !== opts.issuer) return { ok: false, reason: 'issuer' };
+  const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (!aud.includes(opts.audience)) return { ok: false, reason: 'audience' };
+  if (!Number.isFinite(claims.exp) || nowSec > claims.exp) return { ok: false, reason: 'exp' };
+  if (opts.nonce !== undefined && claims.nonce !== opts.nonce) return { ok: false, reason: 'nonce' };
+  return { ok: true, claims };
+}
+
+/* Flussi di autenticazione OIDC in corso: state (32 byte random, TTL 10 minuti,
+ * uso unico) legato a jti + nonce e al token dell'invito per il redirect finale. */
+function createAuthFlowStore(clock) {
+  const byState = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sweep() {
+    const t = now();
+    for (const [state, rec] of byState) if (t > rec.exp) byState.delete(state);
+  }
+  return {
+    start(jti, token, inviteExp) {
+      sweep();
+      if (typeof jti !== 'string' || !jti) return null;
+      const state = crypto.randomBytes(AUTH_STATE_BYTES).toString('hex');
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const exp = now() + AUTH_STATE_TTL_MS;
+      byState.set(state, { jti, nonce, token: String(token || ''), inviteExp: Number(inviteExp) || 0, exp });
+      return { state, nonce, exp };
+    },
+    take(state) {
+      sweep();
+      const key = String(state || '');
+      const rec = byState.get(key);
+      if (!rec) return null;
+      byState.delete(key);
+      return { jti: rec.jti, nonce: rec.nonce, token: rec.token, inviteExp: rec.inviteExp };
+    },
+    sizes() {
+      sweep();
+      return byState.size;
+    }
+  };
+}
+
 /* Eventi di firma per documento, raggruppati per hash del PDF originale (doc del token):
  * piu' inviti sullo stesso documento condividono la lista (certificato multi-firmatario).
  * Memoria volatile come i documenti: sweep a scadenza a ogni accesso. Gli eventi
@@ -345,6 +428,8 @@ function createEventStore(clock) {
 }
 
 module.exports = {
+  AUTH_STATE_BYTES,
+  AUTH_STATE_TTL_MS,
   COMPANY_MAX,
   EVENT_METHOD_MAX,
   EVENTS_MAX_PER_DOC,
@@ -358,6 +443,7 @@ module.exports = {
   PDFNAME_MAX,
   PDF_MAX_BYTES,
   TOKEN_TYPE,
+  createAuthFlowStore,
   createEventStore,
   createIdentityStore,
   createInviteStore,
@@ -372,5 +458,6 @@ module.exports = {
   sanitizeIdentityAttestation,
   utcTimestamp,
   validateInviteInput,
+  verifyIdToken,
   verifyInviteToken
 };
