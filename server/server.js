@@ -50,6 +50,17 @@ if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
 const APP_TOKEN_SECRET = process.env.APP_TOKEN_SECRET;
 const APP_TOKEN_DAYS = Number(process.env.APP_TOKEN_DAYS || auth.TOKEN_DAYS_DEFAULT);
 
+/* Fase 2 — verifica dell'identita' (SPID/CIE) via proxy OIDC.
+ * Con il connettore configurato l'health mostra "identity": true e l'admin puo'
+ * richiedere la verifica sui singoli inviti (requireIdentity). */
+const SPID_OIDC_CLIENT_ID = process.env.SPID_OIDC_CLIENT_ID;
+const SPID_OIDC_CLIENT_SECRET = process.env.SPID_OIDC_CLIENT_SECRET;
+const SPID_OIDC_REDIRECT_URI = process.env.SPID_OIDC_REDIRECT_URI;
+const SPID_OIDC_ISSUER = (process.env.SPID_OIDC_ISSUER || '').replace(/\/+$/, '');
+const SPID_OIDC_JWKS_URI = process.env.SPID_OIDC_JWKS_URI || (SPID_OIDC_ISSUER ? SPID_OIDC_ISSUER + '/jwks' : '');
+const IDENTITY_CONFIGURED = !!(SPID_OIDC_CLIENT_ID && SPID_OIDC_CLIENT_SECRET && SPID_OIDC_REDIRECT_URI);
+const IDENTITY_FLOW_TTL_MS = 10 * 60 * 1000;
+
 /* Anti brute-force: finestra scorrevole in memoria per IP (sufficiente su Render free
  * a singola istanza; in Fase 3+ si puo' spostare su Redis se si scala). */
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -145,6 +156,9 @@ async function handleAppInvite(req, res) {
   }
   const v = invite.validateInviteInput(payload);
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  if (v.requireIdentity && !IDENTITY_CONFIGURED) {
+    return sendJson(res, 400, { ok: false, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) non attiva sul server' });
+  }
   const pdfName = payload.pdfName.trim();
   const minted = invite.mintInviteToken({
     secret: APP_TOKEN_SECRET,
@@ -152,7 +166,8 @@ async function handleAppInvite(req, res) {
     name: pdfName,
     to: payload.email,
     fields: payload.fields,
-    days: v.days
+    days: v.days,
+    requireIdentity: v.requireIdentity
   });
   inviteStore.save(minted.jti, v.bytes, minted.exp);
   try {
@@ -211,6 +226,9 @@ async function handleInviteVerify(req, res) {
     doc: { name: p.name, sha256: p.doc },
     fields: p.fields,
     exp: p.exp,
+    requireIdentity: !!p.idauth,
+    identityActive: IDENTITY_CONFIGURED,
+    identityVerified: !!(p.idauth && identityStore.get(p.jti)),
     notifyTo: INVITE_NOTIFY_EMAIL || undefined
   });
 }
@@ -291,6 +309,13 @@ async function handleInviteEvent(req, res) {
   const p = check.payload;
   const san = invite.sanitizeEventInput(payload && payload.event);
   if (!san) return sendJson(res, 400, { ok: false, error: 'Evento non valido' });
+  let attestation = null;
+  if (p.idauth) {
+    attestation = identityStore.get(p.jti);
+    if (!attestation) {
+      return sendJson(res, 403, { ok: false, error: 'Verifica dell\u2019identit\u00e0 richiesta ma non completata' });
+    }
+  }
   const ev = {
     email: p.to,
     ip,
@@ -298,6 +323,7 @@ async function handleInviteEvent(req, res) {
     signed_at: san.signed_at || invite.utcTimestamp(Date.now()),
     signed_sha256: san.signed_sha256
   };
+  if (attestation) ev.auth = attestation;
   const n = eventStore.append(p.doc, ev, p.exp);
   if (n === null) {
     return sendJson(res, 429, { ok: false, error: 'Troppi eventi per questo documento (max ' + invite.EVENTS_MAX_PER_DOC + ')' });
@@ -340,6 +366,8 @@ async function handleAppVerify(req, res) {
 
 const inviteStore = invite.createInviteStore();
 const eventStore = invite.createEventStore();
+const identityStore = invite.createIdentityStore();
+const authFlowStore = invite.createAuthFlowStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 const transporter = nodemailer.createTransport({
@@ -474,7 +502,8 @@ const server = http.createServer((req, res) => {
       ok: true,
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
       app: auth.appConfigured(process.env),
-      invites: !!APP_TOKEN_SECRET
+      invites: !!APP_TOKEN_SECRET,
+      identity: IDENTITY_CONFIGURED
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {

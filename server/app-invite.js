@@ -21,6 +21,9 @@ const COMPANY_MAX = 80;
 const PDFNAME_MAX = 200;
 const EVENTS_MAX_PER_DOC = 20;
 const EVENT_METHOD_MAX = 200;
+const IDENTITY_SCHEMAS = ['SPID', 'CIE'];
+const IDENTITY_IDP_MAX = 80;
+const IDENTITY_SUB_MAX = 128;
 const SIGN_BASE = 'https://www.v6impresa.it/sign/#invito=';
 
 function constantTimeEqual(a, b) {
@@ -39,7 +42,8 @@ function randomJti() {
 }
 
 /* Conia il token invito: payload { typ, jti, doc, name, to, fields, iat, exp } firmato
- * con APP_TOKEN_SECRET (lo stesso segreto dei token di accesso). Nessun database. */
+ * con APP_TOKEN_SECRET (lo stesso segreto dei token di accesso). Nessun database.
+ * Con requireIdentity il payload porta idauth: true (obbligo verifica identita' SPID/CIE). */
 function mintInviteToken(opts) {
   const t = Number.isFinite(opts && opts.now) ? opts.now : Date.now();
   const days = Number(opts.days) > 0 ? Number(opts.days) : INVITE_DAYS_DEFAULT;
@@ -55,6 +59,7 @@ function mintInviteToken(opts) {
     iat: t,
     exp
   };
+  if (opts.requireIdentity) payload.idauth = true;
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   return { token: body + '.' + hmacSign(opts.secret, body), jti, iat: t, exp };
 }
@@ -160,7 +165,11 @@ function validateInviteInput(input) {
   if (typeof input.company === 'string' && input.company.length > COMPANY_MAX) {
     return { ok: false, error: 'Nome azienda troppo lungo (max ' + COMPANY_MAX + ' caratteri)' };
   }
-  return { ok: true, bytes, days };
+  const requireIdentity = input.requireIdentity === undefined ? false : input.requireIdentity;
+  if (typeof requireIdentity !== 'boolean') {
+    return { ok: false, error: 'requireIdentity non valido (booleano atteso)' };
+  }
+  return { ok: true, bytes, days, requireIdentity };
 }
 
 function escapeHtml(s) {
@@ -253,6 +262,48 @@ function sanitizeEventInput(raw) {
   return { method, signed_at: signedAt, signed_sha256: sha };
 }
 
+/* Attestazione di verifica dell'identita' (SPID/CIE): schema ammesso, livello 2 o 3,
+ * idp/sub con limiti di lunghezza, data di autenticazione obbligatoria in UTC.
+ * null se manca lo schema, il livello o una data valida. */
+function sanitizeIdentityAttestation(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const schema = IDENTITY_SCHEMAS.includes(raw.schema) ? raw.schema : null;
+  const levelNum = Number(raw.level);
+  const level = levelNum === 2 || levelNum === 3 ? levelNum : null;
+  if (!schema || !level) return null;
+  if (raw.auth_at === undefined || raw.auth_at === null || raw.auth_at === '') return null;
+  const d = new Date(raw.auth_at);
+  if (isNaN(d.getTime())) return null;
+  const idp = typeof raw.idp === 'string' ? raw.idp.trim().slice(0, IDENTITY_IDP_MAX) : '';
+  const sub = typeof raw.sub === 'string' ? raw.sub.trim().slice(0, IDENTITY_SUB_MAX) : '';
+  return { schema, level, idp, sub, auth_at: utcTimestamp(d.getTime()) };
+}
+
+/* Attestazioni di identita' per invito (jti), in memoria: il connettore SPID/CIE
+ * le concede dopo l'autenticazione; l'evento di firma le include come auth.
+ * Memoria volatile, sweep a scadenza a ogni accesso. */
+function createIdentityStore(clock) {
+  const byJti = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sweep() {
+    const t = now();
+    for (const [jti, rec] of byJti) if (t > rec.exp) byJti.delete(jti);
+  }
+  return {
+    grant(jti, attestation, exp) {
+      sweep();
+      if (typeof jti !== 'string' || !jti) return false;
+      byJti.set(jti, { attestation, exp: Number(exp) });
+      return true;
+    },
+    get(jti) {
+      sweep();
+      const rec = byJti.get(jti);
+      return rec ? Object.assign({}, rec.attestation) : null;
+    }
+  };
+}
+
 /* Eventi di firma per documento, raggruppati per hash del PDF originale (doc del token):
  * piu' inviti sullo stesso documento condividono la lista (certificato multi-firmatario).
  * Memoria volatile come i documenti: sweep a scadenza a ogni accesso. Gli eventi
@@ -297,6 +348,9 @@ module.exports = {
   COMPANY_MAX,
   EVENT_METHOD_MAX,
   EVENTS_MAX_PER_DOC,
+  IDENTITY_IDP_MAX,
+  IDENTITY_SUB_MAX,
+  IDENTITY_SCHEMAS,
   INVITE_DAYS_DEFAULT,
   INVITE_DAYS_MAX,
   INVITE_DAYS_MIN,
@@ -305,6 +359,7 @@ module.exports = {
   PDF_MAX_BYTES,
   TOKEN_TYPE,
   createEventStore,
+  createIdentityStore,
   createInviteStore,
   decodePdfBase64,
   formatDeadline,
@@ -314,6 +369,7 @@ module.exports = {
   mintInviteToken,
   safePdfFilename,
   sanitizeEventInput,
+  sanitizeIdentityAttestation,
   utcTimestamp,
   validateInviteInput,
   verifyInviteToken

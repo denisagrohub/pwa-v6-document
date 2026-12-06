@@ -602,6 +602,39 @@ ok(evStore.list(evDocA).length === 2, 'eventi: la lista sopravvive al consume de
 evClock = T0 + 2 * 86400000;
 ok(evStore.list(evDocA).length === 0 && evStore.sizes().docs === 0 && evStore.sizes().events === 0, 'eventi: sweep a scadenza (memoria volatile, come i documenti)');
 
+console.log('\n[18] Verifica identita (SPID/CIE) sugli inviti');
+
+const idSan = invite.sanitizeIdentityAttestation({ schema: 'SPID', level: 2, idp: '  Poste Italiane  ', sub: 'XYZ-123', auth_at: '2026-12-05T10:00:00Z' });
+ok(!!idSan && idSan.schema === 'SPID' && idSan.level === 2, 'identita: attestazione SPID livello 2 valida');
+ok(idSan.idp === 'Poste Italiane' && idSan.sub === 'XYZ-123' && idSan.auth_at === '2026-12-05 10:00:00Z', 'identita: idp/sub puliti e auth_at normalizzata UTC');
+ok(invite.sanitizeIdentityAttestation({ schema: 'CIE', level: 3, auth_at: '2026-12-05T10:00:00Z' }).level === 3, 'identita: CIE livello 3 valida (idp/sub opzionali)');
+ok(invite.sanitizeIdentityAttestation({ schema: 'SPID', level: '3', auth_at: '2026-12-05T10:00:00Z' }).level === 3, 'identita: livello accettato anche come cifra');
+let idLong = invite.sanitizeIdentityAttestation({ schema: 'SPID', level: 2, idp: 'i'.repeat(100), sub: 's'.repeat(200), auth_at: '2026-12-05T10:00:00Z' });
+ok(idLong.idp.length === invite.IDENTITY_IDP_MAX && idLong.sub.length === invite.IDENTITY_SUB_MAX, 'identita: idp e sub oltre i limiti troncati');
+ok(!invite.sanitizeIdentityAttestation({ schema: 'Facebook', level: 2, auth_at: '2026-12-05T10:00:00Z' }) && !invite.sanitizeIdentityAttestation({ schema: 'SPID', level: 1, auth_at: '2026-12-05T10:00:00Z' }), 'identita: schema non SPID/CIE e livello 1 rifiutati');
+ok(!invite.sanitizeIdentityAttestation({ schema: 'SPID', level: 2 }) && !invite.sanitizeIdentityAttestation({ schema: 'SPID', level: 2, auth_at: 'boh' }), 'identita: auth_at mancante o invalida \u2192 null');
+
+let idClock = T0;
+const idStore = invite.createIdentityStore(() => idClock);
+const idAtt = { schema: 'CIE', level: 3, idp: 'Ministero', sub: 'CIE-9', auth_at: '2026-12-05 09:00:00Z' };
+ok(idStore.grant('jti-id', idAtt, T0 + 86400000) && idStore.get('jti-id').schema === 'CIE', 'identita: attestazione concessa e leggibile per jti');
+const idCopy = idStore.get('jti-id');
+idCopy.sub = 'manomesso';
+ok(idStore.get('jti-id').sub === 'CIE-9', 'identita: get() restituisce copie non manomissibili');
+ok(idStore.get('jti-inesistente') === null, 'identita: jti senza attestazione \u2192 null');
+idClock = T0 + 2 * 86400000;
+ok(idStore.get('jti-id') === null, 'identita: sweep alla scadenza');
+
+const idBase = { email: 'firma@esempio.it', pdfName: 'Contratto.pdf', pdfSha256: DOC_SHA, fields: ['firma'], pdfBase64: PDF_MINI };
+ok(invite.validateInviteInput(idBase).requireIdentity === false, 'inviti: requireIdentity default false');
+ok(invite.validateInviteInput(Object.assign({}, idBase, { requireIdentity: true })).requireIdentity === true, 'inviti: requireIdentity true accettato');
+ok(!invite.validateInviteInput(Object.assign({}, idBase, { requireIdentity: 'si' })).ok && !invite.validateInviteInput(Object.assign({}, idBase, { requireIdentity: 1 })).ok, 'inviti: requireIdentity non booleano rifiutato');
+
+const idMint = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, now: T0, requireIdentity: true });
+ok(invite.verifyInviteToken(idMint.token, 'segreto-di-test', T0 + 1000).payload.idauth === true, 'inviti: payload con idauth: true quando richiesto');
+const idMint2 = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, now: T0 });
+ok(invite.verifyInviteToken(idMint2.token, 'segreto-di-test', T0 + 1000).payload.idauth === undefined, 'inviti: payload senza idauth quando non richiesto');
+
 /* ---------- esito ---------- */
 
 console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
