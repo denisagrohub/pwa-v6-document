@@ -557,6 +557,51 @@ ok(!/attachment/i.test(html) && !/attachment/i.test(text), 'email senza allegati
 ok(html.includes('Leggi prima di firmare.') && html.includes('V6 Impresa'), 'HTML: nota dell\u2019admin e firma predefinita');
 ok(text.includes('#invito='), 'text: link presente in alternativa al HTML');
 
+console.log('\n[17] Eventi di firma (certificato multi-firmatario)');
+
+let evClock = T0;
+const evStore = invite.createEventStore(() => evClock);
+const evDocA = 'b'.repeat(64);
+const evDocB = 'c'.repeat(64);
+const evBuild = (method) => ({ email: 'firma@esempio.it', ip: '10.0.0.1', method, signed_at: invite.utcTimestamp(T0), signed_sha256: DOC_SHA });
+
+ok(evStore.append(evDocA, evBuild('firma 1'), T0 + 86400000) === 1 && evStore.append(evDocA, evBuild('firma 2'), T0 + 86400000) === 2, 'eventi: n progressivo con ordine di arrivo');
+const evListA = evStore.list(evDocA);
+ok(evListA.length === 2 && evListA[0].n === 1 && evListA[1].n === 2 && evListA[0].method === 'firma 1', 'eventi: lista del documento in ordine di firma');
+ok(evListA[0].email === 'firma@esempio.it' && evListA[0].ip === '10.0.0.1', 'eventi: email dal token e IP dalla connessione registrati');
+ok(evStore.append(evDocB, evBuild('firma B'), T0 + 86400000) === 1 && evStore.list(evDocB).length === 1 && evStore.list(evDocA).length === 2, 'eventi: raggruppamento per documento, liste separate');
+ok(JSON.stringify(evStore.list('d'.repeat(64))) === '[]', 'eventi: documento sconosciuto \u2192 lista vuota');
+const evCopies = evStore.list(evDocA);
+evCopies[0].n = 99;
+evCopies.push({ n: 100 });
+evCopies[1].method = 'manomesso';
+ok(evStore.list(evDocA).length === 2 && evStore.list(evDocA)[0].n === 1 && evStore.list(evDocA)[1].method === 'firma 2', 'eventi: list() restituisce copie non manomissibili');
+
+const evLimited = invite.createEventStore(() => evClock);
+const evDocMax = 'e'.repeat(64);
+let evLastN = 0;
+for (let i = 0; i < invite.EVENTS_MAX_PER_DOC; i++) evLastN = evLimited.append(evDocMax, evBuild('firma ' + (i + 1)), T0 + 86400000);
+ok(evLastN === invite.EVENTS_MAX_PER_DOC, 'eventi: fino al limite di ' + invite.EVENTS_MAX_PER_DOC + ' per documento');
+ok(evLimited.append(evDocMax, evBuild('uno di troppo'), T0 + 86400000) === null, 'eventi: oltre il limite \u2192 append rifiutato (429 lato server)');
+
+const evSan = invite.sanitizeEventInput({ method: '  App V6 Sign  ', signed_at: '2026-12-04T15:30:00Z', signed_sha256: 'AB'.repeat(32) });
+ok(evSan.method === 'App V6 Sign' && evSan.signed_at === '2026-12-04 15:30:00Z' && evSan.signed_sha256 === 'ab'.repeat(32), 'evento: trim del metodo, data normalizzata UTC, sha256 minuscolo');
+const evSanNo = invite.sanitizeEventInput({ method: 'x', email: 'spia@esempio.it', ip: '192.168.1.1', admin: true, fake: 1 });
+ok(!('email' in evSanNo) && !('ip' in evSanNo) && !('admin' in evSanNo) && !('fake' in evSanNo), 'evento: email, IP e campi estranei mai accettati dal client');
+ok(invite.sanitizeEventInput('non-un-oggetto') === null && invite.sanitizeEventInput(null) === null && invite.sanitizeEventInput(['x']) === null, 'evento: raw non-oggetto (o array) \u2192 null');
+ok(invite.sanitizeEventInput({ method: 'm'.repeat(300) }).method.length === invite.EVENT_METHOD_MAX, 'evento: metodo oltre ' + invite.EVENT_METHOD_MAX + ' caratteri troncato');
+ok(invite.sanitizeEventInput({ signed_at: 'data-assurda' }).signed_at === '', 'evento: data invalida \u2192 stringa vuota');
+const evEmpty = invite.sanitizeEventInput({});
+ok(evEmpty.method === '' && evEmpty.signed_at === '' && evEmpty.signed_sha256 === '', 'evento: oggetto vuoto \u2192 campi vuoti (default lato server)');
+ok(invite.utcTimestamp(1700000000000) === '2023-11-14 22:13:20Z', 'evento: formato UTC YYYY-MM-DD HH:MM:SSZ');
+
+const evInviteStore = invite.createInviteStore(() => evClock);
+evInviteStore.save('jti-ev', pdfBytes, T0 + 86400000);
+evInviteStore.consume('jti-ev', T0 + 86400000);
+ok(evStore.list(evDocA).length === 2, 'eventi: la lista sopravvive al consume dell\u2019invito');
+evClock = T0 + 2 * 86400000;
+ok(evStore.list(evDocA).length === 0 && evStore.sizes().docs === 0 && evStore.sizes().events === 0, 'eventi: sweep a scadenza (memoria volatile, come i documenti)');
+
 /* ---------- esito ---------- */
 
 console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');

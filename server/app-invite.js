@@ -19,6 +19,8 @@ const PDF_MAX_BYTES = 15 * 1024 * 1024;
 const NOTE_MAX = 500;
 const COMPANY_MAX = 80;
 const PDFNAME_MAX = 200;
+const EVENTS_MAX_PER_DOC = 20;
+const EVENT_METHOD_MAX = 200;
 const SIGN_BASE = 'https://www.v6impresa.it/sign/#invito=';
 
 function constantTimeEqual(a, b) {
@@ -227,8 +229,74 @@ function safePdfFilename(name) {
   return clean || 'documento.pdf';
 }
 
+/* Data in UTC nel formato YYYY-MM-DD HH:MM:SSZ (usato per signed_at). */
+function utcTimestamp(ms) {
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ') + 'Z';
+}
+
+/* Input dell'evento firmato dal client: SOLO method, signed_at e signed_sha256.
+ * Email, IP e qualunque campo estraneo NON sono mai accettati dal client: email e IP
+ * vengono aggiunti dal server (dal token e dalla connessione). */
+function sanitizeEventInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  let method = '';
+  if (typeof raw.method === 'string') method = raw.method.trim().slice(0, EVENT_METHOD_MAX);
+  let signedAt = '';
+  if (raw.signed_at !== undefined && raw.signed_at !== null && raw.signed_at !== '') {
+    const d = new Date(raw.signed_at);
+    if (!isNaN(d.getTime())) signedAt = utcTimestamp(d.getTime());
+  }
+  let sha = '';
+  if (typeof raw.signed_sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(raw.signed_sha256)) {
+    sha = raw.signed_sha256.toLowerCase();
+  }
+  return { method, signed_at: signedAt, signed_sha256: sha };
+}
+
+/* Eventi di firma per documento, raggruppati per hash del PDF originale (doc del token):
+ * piu' inviti sullo stesso documento condividono la lista (certificato multi-firmatario).
+ * Memoria volatile come i documenti: sweep a scadenza a ogni accesso. Gli eventi
+ * sopravvivono al consume dell'invito. */
+function createEventStore(clock) {
+  const byDoc = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sweep() {
+    const t = now();
+    for (const [doc, rec] of byDoc) if (t > rec.exp) byDoc.delete(doc);
+  }
+  return {
+    append(doc, ev, exp) {
+      sweep();
+      if (typeof doc !== 'string' || !doc) return null;
+      let rec = byDoc.get(doc);
+      if (!rec) {
+        rec = { events: [], exp: 0 };
+        byDoc.set(doc, rec);
+      }
+      if (rec.events.length >= EVENTS_MAX_PER_DOC) return null;
+      if (Number(exp) > rec.exp) rec.exp = Number(exp);
+      const entry = Object.assign({ n: rec.events.length + 1 }, ev);
+      rec.events.push(entry);
+      return entry.n;
+    },
+    list(doc) {
+      sweep();
+      const rec = byDoc.get(doc);
+      return rec ? rec.events.map((e) => Object.assign({}, e)) : [];
+    },
+    sizes() {
+      sweep();
+      let events = 0;
+      for (const rec of byDoc.values()) events += rec.events.length;
+      return { docs: byDoc.size, events };
+    }
+  };
+}
+
 module.exports = {
   COMPANY_MAX,
+  EVENT_METHOD_MAX,
+  EVENTS_MAX_PER_DOC,
   INVITE_DAYS_DEFAULT,
   INVITE_DAYS_MAX,
   INVITE_DAYS_MIN,
@@ -236,6 +304,7 @@ module.exports = {
   PDFNAME_MAX,
   PDF_MAX_BYTES,
   TOKEN_TYPE,
+  createEventStore,
   createInviteStore,
   decodePdfBase64,
   formatDeadline,
@@ -244,6 +313,8 @@ module.exports = {
   inviteLink,
   mintInviteToken,
   safePdfFilename,
+  sanitizeEventInput,
+  utcTimestamp,
   validateInviteInput,
   verifyInviteToken
 };
