@@ -1027,8 +1027,10 @@ async function handleChatUtente(req, res) {
     puoCreareEsterni: chatMod.puoCreareEsterni(ruolo),
     puoGestireRuoli: chatMod.puoGestireRuoli(ruolo)
   };
-  /* La rubrica (chi esiste e con che livello) serve a chi compone i tavoli. */
-  if (out.puoCreareTavolo) {
+  /* La rubrica aziendale (chi esiste e con che ruolo) serve a tutti gli
+   * utenti dell'app, non solo a chi compone i tavoli: e' l'elenco dei
+   * colleghi con cui si puo' aprire una chat diretta. */
+  {
     const registro = await chatMod.leggiRegistro(process.env);
     const contatti = new Map();
     for (const voce of chatMod.listaFondazione(process.env)) contatti.set(voce.utente, voce);
@@ -1037,11 +1039,11 @@ async function handleChatUtente(req, res) {
         if (!contatti.has(u)) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto });
       }
     }
-    /* L'amministratore di reparto vede la rubrica del proprio reparto; il
-     * superadmin vede tutto. */
+    /* L'amministratore di reparto vede la rubrica del proprio reparto; gli
+     * altri utenti e il superadmin vedono tutta l'azienda. */
     out.contatti = [...contatti.values()].filter((c) => {
-      if (ruolo === 'superadmin') return true;
-      return !c.reparto || c.reparto === out.reparto || c.ruolo === 'superadmin';
+      if (ruolo === 'admin') return !c.reparto || c.reparto === out.reparto || c.ruolo === 'superadmin';
+      return true;
     });
   }
   /* Statistiche organizzazione: superadmin vede tutti i reparti, l'amministratore
