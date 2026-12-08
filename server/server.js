@@ -15,6 +15,7 @@ const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
 const sendMod = require('./app-send.js');
 const chatMod = require('./app-chat.js');
+const debriefMod = require('./app-debrief.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -1004,6 +1005,7 @@ const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 const CHAT_HOMESERVER = process.env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
 const V6CHAT_REGISTRATION_SECRET = process.env.V6CHAT_REGISTRATION_SECRET;
 const chatCreaLimiter = sendMod.createSendLimiter();
+const debriefLimiter = sendMod.createSendLimiter();
 
 async function handleChatUtente(req, res) {
   let payload;
@@ -1027,6 +1029,10 @@ async function handleChatUtente(req, res) {
     puoCreareEsterni: chatMod.puoCreareEsterni(ruolo),
     puoGestireRuoli: chatMod.puoGestireRuoli(ruolo)
   };
+  /* L'identita' del bot serve all'app per invitarlo in ogni nuova chat: e'
+   * lui che legge i transcript e scrive i debrief. */
+  const bot = await chatMod.utenteBot(process.env);
+  if (bot) out.bot = bot;
   /* La rubrica aziendale (chi esiste e con che ruolo) serve a tutti gli
    * utenti dell'app, non solo a chi compone i tavoli: e' l'elenco dei
    * colleghi con cui si puo' aprire una chat diretta. */
@@ -1093,6 +1099,57 @@ async function handleChatRuolo(req, res) {
   }
   console.log(`Ruolo assegnato: ${target} -> ${nuovoRuolo} (${nuovoReparto || 'nessun reparto'}) da ${chk.utente}`);
   return sendJson(res, 200, { ok: true, utente: target, ruolo: nuovoRuolo, reparto: nuovoReparto });
+}
+
+/* Debrief di chat: il bot legge il transcript e prepara il riassunto (o la
+ * versione aggiornata). Costoso (chiamata AI) e potenzialmente abusabile:
+ * rate limit per IP come l'invio email. */
+async function handleChatDebrief(req, res) {
+  const ip = clientIp(req);
+  if (debriefLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi debrief: riprova piu\' tardi.' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  debriefLimiter.record(ip);
+  const esito = await debriefMod.creaDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!esito.ok) {
+    const status = esito.motivo === 'ai_non_configurata' ? 503 : esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Debrief non riuscito: ' + esito.motivo });
+  }
+  console.log('Debrief: ' + (payload.roomId || '?') + ' v' + esito.versione + ' da ' + chk.utente);
+  return sendJson(res, 200, esito);
+}
+
+/* Il bot annuncia in chat l'avvio e la fine di una call: la fine e' uno dei
+ * gate del debrief. */
+async function handleChatCall(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const azione = payload.azione === 'terminata' ? 'terminata' : 'avviata';
+  const link = String(payload.link || '').slice(0, 300);
+  const esito = await debriefMod.registraCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, azione, link);
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Segnalazione call non riuscita: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
 }
 
 async function handleChatUtenteCrea(req, res) {
@@ -1395,6 +1452,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/ruolo') {
     return handleChatRuolo(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief') {
+    return handleChatDebrief(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/call') {
+    return handleChatCall(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
     return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

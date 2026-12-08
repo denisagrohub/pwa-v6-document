@@ -379,6 +379,22 @@ function filtraStat(dati, filtroReparto) {
   };
 }
 
+let botCache = null;
+
+/* Identità del bot (whoami del token, in cache 1h): l'app la usa per invitare
+ * il bot in ogni nuova chat, cosi' puo' leggere i transcript e scrivere i
+ * debrief. Null se il bot non e' configurato. */
+async function utenteBot(env) {
+  if (!env.V6CHAT_BOT_TOKEN) return null;
+  if (botCache && botCache.token === env.V6CHAT_BOT_TOKEN && Date.now() - botCache.ts < 3600000) {
+    return botCache.utente;
+  }
+  const who = await verificaTokenMatrix(env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com', env.V6CHAT_BOT_TOKEN);
+  const utente = who && who.ok ? who.utente : null;
+  botCache = { ts: Date.now(), token: env.V6CHAT_BOT_TOKEN, utente };
+  return utente;
+}
+
 module.exports = {
   RUOLI,
   TIPO_EVENTO_RUOLO,
@@ -398,8 +414,10 @@ module.exports = {
   puoGestireRuoli,
   puoAssegnare,
   verificaTokenMatrix,
+  utenteBot,
+  richiestaJson,
   macRegistrazione,
   creaUtenteMatrix,
   statisticheOrganizzazione,
-  resetCacheTest: () => { registroCache = null; statCache = null; }
+  resetCacheTest: () => { registroCache = null; statCache = null; botCache = null; }
 };

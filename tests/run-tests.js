@@ -967,10 +967,49 @@ ok(/^[0-9a-f]{64}$/.test(macTest), 'chat: MAC registrazione in hex');
 ok(macTest === nodeCrypto.createHmac('sha256', 'segreto').update('nonce-1\x00rossi\x00passwordlunga\x00false').digest('hex'), 'chat: MAC identico allo script shell');
 ok(chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', true, 'segreto') !== macTest, 'chat: MAC cambia con flag admin');
 
+console.log('\n[25] V6 Chat: debrief di chat (gate, versioni, prompt)');
+
+const debriefMod = require('../server/app-debrief.js');
+
+ok(debriefMod.nomeDaUtente('@mario.rossi:server') === 'Mario Rossi', 'debrief: nome leggibile dall ID Matrix');
+
+const convo = [
+  { da: '@mario.rossi:s', tipo: 'normale', versione: null, testo: 'Chiudiamo a 1.200 euro', ts: 1 },
+  { da: '@anna:s', tipo: 'call', versione: null, testo: '📞 Call terminata', ts: 2 },
+  { da: '@bot:s', tipo: 'debrief', versione: 1, testo: 'DEBRIEF V1', ts: 3 },
+  { da: '@mario.rossi:s', tipo: 'normale', versione: null, testo: 'Il cliente ha detto si', ts: 4 },
+  { da: '@bot:s', tipo: 'debrief', versione: 2, testo: 'DEBRIEF V2', ts: 5 }
+];
+ok(debriefMod.contaDebrief(convo) === 2, 'debrief: conta le versioni pubblicate');
+ok(debriefMod.ultimoDebrief(convo).versione === 2 && debriefMod.ultimoDebrief(convo).testo === 'DEBRIEF V2', 'debrief: individua l ultimo (v2)');
+ok(debriefMod.ultimoDebrief(convo.slice(0, 2)) === null, 'debrief: nessun debrief se non c e');
+
+const righeTutte = debriefMod.righeConversazione(convo, 0);
+ok(righeTutte.indexOf('Mario Rossi: Chiudiamo a 1.200 euro') !== -1, 'debrief: righe nome:testo');
+ok(righeTutte.indexOf('[📞 Call terminata]') !== -1, 'debrief: call come nota tra parentesi');
+ok(righeTutte.indexOf('DEBRIEF') === -1, 'debrief: i debrief precedenti non rientrano nella trascrizione');
+const righeNuove = debriefMod.righeConversazione(convo, 4);
+ok(righeNuove === '', 'debrief: dopo l ultimo debrief non ci sono messaggi nuovi');
+const righeAggiornamento = debriefMod.righeConversazione(convo, 3);
+ok(righeAggiornamento === 'Mario Rossi: Il cliente ha detto si', 'debrief: l aggiornamento parte dall ultimo debrief');
+
+const p1 = debriefMod.promptDebrief(righeAggiornamento, null, 1);
+ok(p1.length === 2 && p1[0].role === 'system', 'debrief: prompt base con system + user');
+ok(p1[1].content.indexOf("versione 1") !== -1, 'debrief: prompt base cita la versione');
+ok(p1[1].content.indexOf('AGGIORNATO') === -1, 'debrief: prompt base non parla di aggiornamento');
+const p2 = debriefMod.promptDebrief(righeAggiornamento, 'DEBRIEF V1', 2);
+ok(p2[1].content.indexOf('DEBRIEF V1') !== -1 && p2[1].content.indexOf('AGGIORNATO') !== -1, 'debrief: prompt di aggiornamento include il precedente');
+ok(p2[1].content.indexOf('Mario Rossi: Il cliente ha detto si') !== -1, 'debrief: prompt di aggiornamento include i nuovi messaggi');
+
+const t25Async = (async () => {
+  ok((await debriefMod.chiamataMistrale({}, [{ role: 'user', content: 'x' }])) === null, 'debrief: senza chiave AI risponde null senza chiamare');
+  ok((await debriefMod.creaDebrief({}, 'https://127.0.0.1:1', 'tok', '!x:s')).ok === false, 'debrief: senza rete fallisce senza lanciare');
+})();
+
 
 /* ---------- esito ---------- */
 
-t24Async.then(() => {
+Promise.all([t24Async, t25Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
