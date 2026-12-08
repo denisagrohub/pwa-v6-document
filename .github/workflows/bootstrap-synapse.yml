@@ -1,4 +1,4 @@
-name: Bootstrap Synapse (TEMPORANEO) — crea bot e utente admin
+name: Bootstrap Synapse (TEMPORANEO) — crea bot e utente admin su v6-impresa-ai-new-1
 
 on:
   push:
@@ -14,6 +14,6 @@ jobs:
         with:
           node-version: 20
       - name: Crea il bot (admin del server)
-        run: node scripts/crea-utente-synapse.js https://v6chat-synapse.onrender.com 58e75d275cbade359a1af9f9424681fb3bb7ce5c8c149771 v6bot 'MRQ2ozQpICH6x6Vn' --admin
+        run: node scripts/crea-utente-synapse.js https://v6-impresa-ai-new-1.onrender.com 58e75d275cbade359a1af9f9424681fb3bb7ce5c8c149771 v6bot 'MRQ2ozQpICH6x6Vn' --admin
       - name: Crea l'utente amministratore
-        run: node scripts/crea-utente-synapse.js https://v6chat-synapse.onrender.com 58e75d275cbade359a1af9f9424681fb3bb7ce5c8c149771 denis.deste 'qiCU-pgt2ym90YuZ'
+        run: node scripts/crea-utente-synapse.js https://v6-impresa-ai-new-1.onrender.com 58e75d275cbade359a1af9f9424681fb3bb7ce5c8c149771 denis.deste 'qiCU-pgt2ym90YuZ'
