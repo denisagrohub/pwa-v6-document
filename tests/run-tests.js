@@ -1022,10 +1022,53 @@ const t25Async = (async () => {
   ok(salva.ok === false, 'ai: salvataggio senza registro fallisce senza lanciare');
 })();
 
+console.log('\n[26] V6 Chat: messaggi programmati, audit, export PDF e debrief per Sign');
+
+ok(debriefMod.TIPO_STATO_MSG === 'it.v6.msg.programmato', 'programmato: tipo di stato dedicato');
+const t26Async = (async () => {
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '', 'ciao', Date.now() + 60000)).motivo === 'stanza', 'programmato: stanza assente rifiutata');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', '   ', Date.now() + 60000)).motivo === 'testo', 'programmato: testo vuoto rifiutato');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', 'ciao', 'non-numero')).motivo === 'orario', 'programmato: ora non valida rifiutata');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', 'ciao', Date.now() - 3600000)).motivo === 'orario', 'programmato: ora nel passato rifiutata');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', 'ciao', Date.now() + 60000)).motivo === 'fuori_dalla_chat', 'programmato: chi non e in chat rifiutato (senza rete)');
+  ok((await debriefMod.inviaMessaggiProgrammati({}, 'https://127.0.0.1:1')).ok === false, 'programmato: sweeper senza bot token fallisce dolcemente');
+
+const statoAudit = [
+  { type: 'it.v6.chat.ruolo', state_key: '@mario:server', content: { ruolo: 'chief', reparto: 'Commerciale', da: '@denis:server', ts: 100 } },
+  { type: 'it.v6.chat.ai', state_key: 'Commerciale', content: { provider: 'groq', model: 'llama-3.3-70b-versatile', da: '@denis:server', ts: 200 } },
+  { type: 'it.v6.chat.ai', state_key: 'default', content: { provider: '', da: '@denis:server', ts: 300 } },
+  { type: 'm.room.name', state_key: '', content: { name: 'x' } }
+];
+const auditAdmin = debriefMod.estraiAudit(statoAudit, false);
+ok(auditAdmin.length === 1 && auditAdmin[0].tipo === 'ruolo' && auditAdmin[0].utente === '@mario:server', 'audit: admin vede solo i ruoli');
+ok(auditAdmin[0].dettaglio.indexOf('chief') !== -1 && auditAdmin[0].dettaglio.indexOf('Commerciale') !== -1, 'audit: voce ruolo con reparto');
+const auditSuper = debriefMod.estraiAudit(statoAudit, true);
+ok(auditSuper.length === 3 && auditSuper[0].ts === 300, 'audit: superadmin vede anche le AI, ordinate per ts desc');
+ok(auditSuper[1].tipo === 'ai' && auditSuper[1].dettaglio.indexOf('groq') !== -1, 'audit: config AI con provider e modello');
+ok(auditSuper[0].dettaglio === 'config AI rimossa', 'audit: rimozione config AI dichiarata');
+ok(debriefMod.estraiAudit(null, true).length === 0, 'audit: stato vuoto = nessuna voce');
+
+})();
+
+const t26PdfAsync = (async () => {
+  const exportVuoto = await debriefMod.pdfTranscriptSync('Chat vuota', [], 'oggi');
+  ok(exportVuoto.ok && exportVuoto.bytes.slice(0, 5).toString() === '%PDF-', 'export: PDF anche senza messaggi');
+  const exportPdf = await debriefMod.pdfTranscriptSync('Trattativa Rossi', [
+    { da: '@mario.rossi:server', tipo: 'normale', versione: null, testo: 'Buongiorno, confermiamo la consegna della merce prevista per martedi con il mezzo questo e lo sconto del dieci per cento come concordato in sede di trattativa precedente, resto in attesa.', ts: 1 },
+    { da: '@bot:server', tipo: 'call', versione: null, testo: 'Call terminata', ts: 2 },
+    { da: '@bot:server', tipo: 'debrief', versione: 1, testo: 'Contesto: trattativa di rinnovo.\nDecisioni: sconto 10%.', ts: 3 }
+  ], 'oggi');
+  ok(exportPdf.ok && exportPdf.bytes.length > 1000, 'export: transcript in PDF generato');
+  ok((await debriefMod.pdfExport({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'export: fuori dalla chat rifiutato');
+  const firmabile = await debriefMod.pdfDaTestoSync('Debrief v1', 'Contesto: prova.\nDecisioni: si.', 'Chat: Trattativa Rossi');
+  ok(firmabile.ok && firmabile.bytes.slice(0, 5).toString() === '%PDF-', 'sign: PDF del debrief da testo generato');
+  ok((await debriefMod.pdfDebriefFirmabile({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'sign: fuori dalla chat rifiutato');
+})();
+
 
 /* ---------- esito ---------- */
 
-Promise.all([t24Async, t25Async]).then(() => {
+Promise.all([t24Async, t25Async, t26Async, t26PdfAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

@@ -1314,6 +1314,125 @@ async function handleChatUtenteCrea(req, res) {
   return sendJson(res, 200, { ok: true, utente: creato.utente });
 }
 
+/* Messaggio programmato in chat: il bot lo invia quando arriva l'ora
+ * (sweeper su /api/health, precisione a minuti). */
+async function handleChatMessaggioProgrammato(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await debriefMod.salvaMessaggioProgrammato(
+    process.env,
+    CHAT_HOMESERVER,
+    payload.token,
+    payload && payload.roomId,
+    payload && payload.testo,
+    payload && payload.inviaAlle
+  );
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'orario' || esito.motivo === 'testo' || esito.motivo === 'stanza' ? 400 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Programmazione non riuscita: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Registro modifiche (audit log): superadmin vede ruoli + config AI, gli
+ * amministratori i cambi di ruolo. */
+async function handleChatAudit(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!chatMod.puoGestireRuoli(dettaglio.ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore vedono il registro modifiche' });
+  }
+  const esito = await debriefMod.auditLog(process.env, CHAT_HOMESERVER, dettaglio.ruolo === 'superadmin');
+  if (!esito.ok) {
+    return sendJson(res, 502, { ok: false, motivo: esito.motivo, error: 'Registro non disponibile: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Dal debrief a V6 Sign: genera il PDF dell'ultimo debrief e apre un invito
+ * di firma (stesso meccanismo degli inviti email, senza email): ritorna il
+ * link pronto da condividere in chat. */
+async function handleDebriefFirma(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'V6 Sign non e\u2019 configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const pdf = await debriefMod.pdfDebriefFirmabile(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!pdf.ok) {
+    const status = pdf.motivo === 'fuori_dalla_chat' ? 403 : pdf.motivo === 'senza_debrief' ? 400 : pdf.motivo === 'pdf_lib' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: pdf.motivo, error: 'PDF del debrief non riuscito: ' + pdf.motivo });
+  }
+  const sha = crypto.createHash('sha256').update(pdf.bytes).digest('hex');
+  const minted = invite.mintInviteToken({
+    secret: APP_TOKEN_SECRET,
+    doc: sha,
+    name: pdf.nome || 'debrief.pdf',
+    to: chk.utente,
+    fields: ['firma'],
+    days: 5
+  });
+  inviteStore.save(minted.jti, pdf.bytes, minted.exp);
+  signedStore.putBase(sha, pdf.bytes, minted.exp);
+  try {
+    fs.writeFileSync(inviteTmpPath(minted.jti), pdf.bytes);
+  } catch (_) { /* best-effort: resta la RAM */ }
+  console.log('Debrief -> V6 Sign: ' + (pdf.nome || '?') + ' da ' + chk.utente);
+  return sendJson(res, 200, { ok: true, link: invite.inviteLink(minted.token), scadenza: minted.exp });
+}
+
+/* Export della conversazione in PDF (transcript con debrief evidenziati). */
+async function handleChatExport(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await debriefMod.pdfExport(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'pdf_lib' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Export non riuscito: ' + esito.motivo });
+  }
+  const nome = 'v6-chat-' + new Date().toISOString().slice(0, 10) + '.pdf';
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': esito.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(esito.bytes);
+}
+
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,
@@ -1505,6 +1624,7 @@ const server = http.createServer((req, res) => {
     if (Date.now() - ultimaSweepCall > 60000) {
       ultimaSweepCall = Date.now();
       void debriefMod.promemoriaCall(process.env, CHAT_HOMESERVER).catch(() => null);
+      void debriefMod.inviaMessaggiProgrammati(process.env, CHAT_HOMESERVER).catch(() => null);
     }
     return sendJson(res, 200, {
       ok: true,
@@ -1597,6 +1717,18 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
     return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/messaggio/programmato') {
+    return handleChatMessaggioProgrammato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/audit') {
+    return handleChatAudit(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief/firma') {
+    return handleDebriefFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/export') {
+    return handleChatExport(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/auth/callback') {
     return handleInviteAuthCallback(req, res).catch(() => {

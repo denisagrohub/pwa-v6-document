@@ -20,6 +20,8 @@ const TIPO_STATO_CALL = 'it.v6.call.programmata';
 /* Configurazione AI per reparto (superadmin, dall'app): evento di stato nel
  * registro, state_key = nome reparto (o 'default'). Persistente su Synapse. */
 const TIPO_EVENTO_AI = 'it.v6.chat.ai';
+const TIPO_EVENTO_RUOLO = 'it.v6.chat.ruolo';
+const TIPO_STATO_MSG = 'it.v6.msg.programmato';
 const MISTRALE_URL = 'https://api.mistral.ai/v1/chat/completions';
 const MODELLO = 'mistral-small-latest';
 /* Groq (llama, endpoint OpenAI-compatibile, free tier): il primo provider
@@ -522,6 +524,272 @@ async function salvaAiReparto(env, homeserver, reparto, provider, chiave, model,
   return { ok: true };
 }
 
+/* Messaggio programmato: conservato come evento di stato (chat + registro)
+ * con l'ora di invio; lo sweeper lo invia in chat quando l'ora e' passata e
+ * lo marca come evaso. Sender visibile: il bot (limite onesto dichiarato). */
+async function salvaMessaggioProgrammato(env, homeserver, tokenRichiedente, roomId, testo, inviaAlle) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  const body = String(testo || '').trim().slice(0, 3000);
+  const quando = Number(inviaAlle);
+  if (!body) return { ok: false, motivo: 'testo' };
+  if (!Number.isFinite(quando) || quando < Date.now() - 60000) return { ok: false, motivo: 'orario' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const stateKey = 'msg-' + quando + '-' + Math.floor(Math.random() * 1000000);
+  const contenuto = { roomId, testo: body, inviaAlle: quando, da: nomeDaUtente(tokenRichiedente), inviato: false };
+  const scritto = await putStato(env, homeserver, roomId, TIPO_STATO_MSG, stateKey, contenuto);
+  if (!scritto.ok) return { ok: false, motivo: 'invio' };
+  /* Copia nel registro: e' da li' che lo sweeper lo ritrova anche dopo un
+   * riavvio (RAM volatile, disco Synapse persistente). */
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (registro) {
+    await putStato(env, homeserver, registro, TIPO_STATO_MSG, stateKey, contenuto);
+  }
+  return { ok: true, id: stateKey };
+}
+
+/* Sweeper dei messaggi programmati: come promemoriaCall, gira a ogni health
+ * (throttato) e invia i messaggi arrivati a scadenza, poi li marca. */
+async function inviaMessaggiProgrammati(env, homeserver, ora) {
+  const adesso = Number.isFinite(ora) ? ora : Date.now();
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot_non_configurato' };
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return { ok: true, inviati: 0 };
+  const stato = await statoStanza(env, homeserver, registro);
+  if (!stato) return { ok: true, inviati: 0 };
+  let inviati = 0;
+  for (const ev of stato) {
+    if (!ev || ev.type !== TIPO_STATO_MSG || !ev.content) continue;
+    const c = ev.content;
+    if (c.inviato || !c.roomId || !Number.isFinite(c.inviaAlle)) continue;
+    if (adesso < c.inviaAlle) continue;
+    const esito = await inviaMessaggioBot(env, homeserver, c.roomId, {
+      msgtype: 'm.text',
+      body: '\u23F0 Messaggio programmato' + (c.da ? ' da ' + c.da : '') + ': ' + c.testo
+    });
+    if (esito.ok) {
+      await putStato(env, homeserver, registro, TIPO_STATO_MSG, ev.state_key, Object.assign({}, c, {
+        inviato: true,
+        inviatoTs: adesso
+      }));
+      inviati += 1;
+    }
+  }
+  return { ok: true, inviati };
+}
+
+/* Voci di audit da uno stato gia' letto (funzione pura): cambi di ruolo
+ * (it.v6.chat.ruolo) e, per il superadmin, anche le config AI per reparto. */
+function estraiAudit(stato, superadmin) {
+  const voci = [];
+  for (const ev of stato || []) {
+    if (!ev || !ev.content) continue;
+    if (ev.type === TIPO_EVENTO_RUOLO && ev.state_key) {
+      voci.push({
+        tipo: 'ruolo',
+        utente: ev.state_key,
+        dettaglio: 'ruolo ' + (ev.content.ruolo || '?') + (ev.content.reparto ? ' (reparto ' + ev.content.reparto + ')' : ''),
+        da: String(ev.content.da || ''),
+        ts: ev.content.ts || 0
+      });
+    } else if (superadmin && ev.type === TIPO_EVENTO_AI && ev.state_key) {
+      voci.push({
+        tipo: 'ai',
+        utente: ev.state_key === 'default' ? '' : ev.state_key,
+        reparto: ev.state_key === 'default' ? '' : ev.state_key,
+        dettaglio: ev.content.provider
+          ? 'AI ' + ev.content.provider + (ev.content.model ? ' (' + ev.content.model + ')' : '')
+          : 'config AI rimossa',
+        da: String(ev.content.da || ''),
+        ts: ev.content.ts || 0
+      });
+    }
+  }
+  voci.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  return voci;
+}
+
+/* Registro modifiche (audit log) letto dal registro su Synapse. */
+async function auditLog(env, homeserver, superadmin) {
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot_non_configurato' };
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return { ok: true, voci: [] };
+  const stato = await statoStanza(env, homeserver, registro);
+  if (!stato) return { ok: true, voci: [] };
+  return { ok: true, voci: estraiAudit(stato, superadmin) };
+}
+
+/* Scrive una riga di testo con a-capo automatico (word wrap): ritorna la y
+ * della riga successiva. pdf-lib non ha layout: lo facciamo a mano. */
+function rigaPdf(pagina, testo, x, y, larghezza, size, font, interlinea) {
+  const parole = String(testo || '').split(/\s+/).filter(Boolean);
+  let riga = '';
+  let yy = y;
+  for (const parola of parole) {
+    const prova = riga ? riga + ' ' + parola : parola;
+    if (font.widthOfTextAtSize(prova, size) > larghezza && riga) {
+      pagina.drawText(riga, { x, y: yy, size, font });
+      yy -= interlinea;
+      riga = parola;
+    } else {
+      riga = prova;
+    }
+  }
+  if (riga) {
+    pagina.drawText(riga, { x, y: yy, size, font });
+    yy -= interlinea;
+  }
+  return yy;
+}
+
+/* Transcript della chat in PDF (export della pratica): intestazione, righe
+ * "Nome: testo" con wrap, debrief evidenziati in grassetto, impaginazione. */
+function pdfTranscriptSync(chatNome, messaggi, generatoIl) {
+  let lib;
+  try {
+    lib = require('pdf-lib');
+  } catch (_) {
+    return { ok: false, motivo: 'pdf_lib' };
+  }
+  const { PDFDocument, StandardFonts, rgb } = lib;
+  return PDFDocument.create().then(async (documento) => {
+    const font = await documento.embedFont(StandardFonts.Helvetica);
+    const fontBold = await documento.embedFont(StandardFonts.HelveticaBold);
+    const scuro = rgb(0.12, 0.15, 0.25);
+    const grigio = rgb(0.45, 0.47, 0.52);
+    let pagina = documento.addPage([595, 842]);
+    let y = 800;
+    pagina.drawText('V6 Chat \u2014 Export della conversazione', { x: 50, y, size: 16, font: fontBold, color: scuro });
+    pagina.drawText('Chat: ' + (chatNome || 'Chat di lavoro') + ' \u2014 generato il ' + generatoIl, { x: 50, y: y - 20, size: 9, font, color: grigio });
+    y -= 44;
+    const LARGHEZZA = 495;
+    let totali = 0;
+    for (const m of messaggi || []) {
+      const riga = m.tipo === 'call' ? '[' + m.testo + ']' : nomeDaUtente(m.da) + ': ' + m.testo;
+      const grassetto = m.tipo === 'debrief';
+      const size = grassetto ? 10 : 9.5;
+      const fnt = grassetto ? fontBold : font;
+      const colore = grassetto ? rgb(0.85, 0.42, 0.12) : scuro;
+      const intestazione = grassetto ? 'DEBRIEF' + (m.versione ? ' v' + m.versione : '') : '';
+      const blocco = (intestazione ? intestazione + '\n' : '') + riga;
+      for (const pezzo of blocco.split('\n')) {
+        let yy = y;
+        const parole = pezzo.split(/\s+/).filter(Boolean);
+        let rigaTesto = '';
+        for (const parola of parole) {
+          const prova = rigaTesto ? rigaTesto + ' ' + parola : parola;
+          if (fnt.widthOfTextAtSize(prova, size) > LARGHEZZA && rigaTesto) {
+            pagina.drawText(rigaTesto, { x: 50, y: yy, size, font: fnt, color: colore });
+            yy -= 13;
+            rigaTesto = parola;
+          } else {
+            rigaTesto = prova;
+          }
+        }
+        if (rigaTesto) {
+          pagina.drawText(rigaTesto, { x: 50, y: yy, size, font: fnt, color: colore });
+          yy -= 13;
+        }
+        y = yy;
+      }
+      y -= 3;
+      totali += 1;
+      if (y < 60) {
+        pagina = documento.addPage([595, 842]);
+        y = 790;
+      }
+    }
+    if (!totali) {
+      pagina.drawText('Nessun messaggio nella conversazione.', { x: 50, y, size: 10, font, color: grigio });
+    }
+    pagina.drawText('Export V6 Chat \u2014 documento interno della trattativa', { x: 50, y: 40, size: 8, font, color: grigio });
+    const bytes = await documento.save();
+    return { ok: true, bytes: Buffer.from(bytes) };
+  });
+}
+
+async function pdfExport(env, homeserver, tokenRichiedente, roomId) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return lettura;
+  const stato = await statoStanza(env, homeserver, roomId);
+  let chatNome = '';
+  if (stato) {
+    for (const ev of stato) {
+      if (ev && ev.type === 'm.room.name' && ev.content && ev.content.name) chatNome = ev.content.name;
+    }
+  }
+  const generatoIl = new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const pdf = await pdfTranscriptSync(chatNome, lettura.messaggi, generatoIl);
+  if (pdf.ok) pdf.chatNome = chatNome;
+  return pdf;
+}
+
+/* PDF del debrief pronto per V6 Sign: pagina con il testo del debrief
+ * (ultima versione) in forma firmabile. Ritorna i byte + metadati. */
+function pdfDaTestoSync(titolo, testo, sottotitolo) {
+  let lib;
+  try {
+    lib = require('pdf-lib');
+  } catch (_) {
+    return { ok: false, motivo: 'pdf_lib' };
+  }
+  const { PDFDocument, StandardFonts, rgb } = lib;
+  return PDFDocument.create().then(async (documento) => {
+    const font = await documento.embedFont(StandardFonts.Helvetica);
+    const fontBold = await documento.embedFont(StandardFonts.HelveticaBold);
+    const scuro = rgb(0.12, 0.15, 0.25);
+    const grigio = rgb(0.45, 0.47, 0.52);
+    let pagina = documento.addPage([595, 842]);
+    let y = 800;
+    pagina.drawText('V6 Chat \u2014 ' + (titolo || 'Debrief'), { x: 50, y, size: 16, font: fontBold, color: scuro });
+    if (sottotitolo) {
+      pagina.drawText(String(sottotitolo).slice(0, 110), { x: 50, y: y - 20, size: 9, font, color: grigio });
+      y -= 40;
+    } else {
+      y -= 36;
+    }
+    for (const riga of String(testo || '').split('\n')) {
+      y = rigaPdf(pagina, riga, 50, y, 495, 10, font, 14);
+      if (y < 60) {
+        pagina = documento.addPage([595, 842]);
+        y = 790;
+      }
+    }
+    pagina.drawText('Debrief generato da V6 Chat \u2014 firmato elettronicamente con V6 Sign', { x: 50, y: 40, size: 8, font, color: grigio });
+    const bytes = await documento.save();
+    return { ok: true, bytes: Buffer.from(bytes) };
+  });
+}
+
+/* Base del debrief per V6 Sign: verifica chi chiede, legge l'ultimo debrief e
+ * ne fa il PDF. La coniazione dell'invito resta a server.js (ha il segreto). */
+async function pdfDebriefFirmabile(env, homeserver, tokenRichiedente, roomId) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return lettura;
+  const ultimo = ultimoDebrief(lettura.messaggi);
+  if (!ultimo) return { ok: false, motivo: 'senza_debrief' };
+  const stato = await statoStanza(env, homeserver, roomId);
+  let chatNome = '';
+  if (stato) {
+    for (const ev of stato) {
+      if (ev && ev.type === 'm.room.name' && ev.content && ev.content.name) chatNome = ev.content.name;
+    }
+  }
+  const generatoIl = new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const pdf = await pdfDaTestoSync('Debrief della trattativa v' + (ultimo.versione || 1), ultimo.testo, 'Chat: ' + (chatNome || 'Chat di lavoro') + ' \u2014 ' + generatoIl);
+  if (pdf.ok) pdf.nome = 'debrief-' + (chatNome || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) + '-v' + (ultimo.versione || 1) + '.pdf';
+  return pdf;
+}
+
 module.exports = {
   MSGTYPE_DEBRIEF,
   MSGTYPE_CALL,
@@ -541,9 +809,20 @@ module.exports = {
   configAi,
   calendario,
   TIPO_EVENTO_AI,
+  TIPO_EVENTO_RUOLO,
+  TIPO_STATO_MSG,
   leggiConfigAi,
   aiAttiva,
   salvaAiReparto,
+  salvaMessaggioProgrammato,
+  inviaMessaggiProgrammati,
+  estraiAudit,
+  auditLog,
+  rigaPdf,
+  pdfTranscriptSync,
+  pdfExport,
+  pdfDaTestoSync,
+  pdfDebriefFirmabile,
   registraCall,
   salvaCall,
   promemoriaCall,
