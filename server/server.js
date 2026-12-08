@@ -1061,6 +1061,20 @@ async function handleChatUtente(req, res) {
       ruolo === 'superadmin' ? null : out.reparto
     );
   }
+  /* Configurazione AI per reparto (solo superadmin): senza mai restituire le
+   * chiavi — per cambiarle si riscrivono. */
+  if (ruolo === 'superadmin') {
+    out.aiBase = (debriefMod.configAi(process.env) || {}).nome || null;
+    const configurazioni = await debriefMod.leggiConfigAi(process.env);
+    if (configurazioni) {
+      out.ai = [...configurazioni.entries()].map(([reparto, c]) => ({
+        reparto: reparto === 'default' ? '' : reparto,
+        provider: c.provider,
+        model: c.model || '',
+        conChiave: !!c.key
+      }));
+    }
+  }
   return sendJson(res, 200, out);
 }
 
@@ -1121,7 +1135,10 @@ async function handleChatDebrief(req, res) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
   debriefLimiter.record(ip);
-  const esito = await debriefMod.creaDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  /* L'AI del debrief e' quella del reparto di chi la chiede (config del
+   * superadmin nel registro; fallback: default e poi env). */
+  const dettaglioDebrief = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const esito = await debriefMod.creaDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, dettaglioDebrief.reparto);
   if (!esito.ok) {
     const status = esito.motivo === 'ai_non_configurata' ? 503 : esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Debrief non riuscito: ' + esito.motivo });
@@ -1163,6 +1180,64 @@ async function handleChatCall(req, res) {
   if (!esito.ok) {
     const status = esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Segnalazione call non riuscita: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Configurazione AI per reparto (solo superadmin, dall'app): provider groq
+ * o mistral, chiave (vuota = usa quella di env del provider), modello. */
+async function handleChatAi(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (dettaglio.ruolo !== 'superadmin') {
+    return sendJson(res, 403, { ok: false, error: 'Solo il super amministratore configura l\'AI dei reparti' });
+  }
+  const provider = String(payload.provider || '').trim();
+  if (provider && provider !== 'groq' && provider !== 'mistral') {
+    return sendJson(res, 400, { ok: false, error: 'Provider non valido: groq o mistral' });
+  }
+  const esito = await debriefMod.salvaAiReparto(
+    process.env,
+    CHAT_HOMESERVER,
+    payload.reparto,
+    provider,
+    provider ? payload.key : '',
+    payload.model,
+    chk.utente
+  );
+  if (!esito.ok) {
+    return sendJson(res, 502, { ok: false, motivo: esito.motivo, error: 'Salvataggio AI non riuscito: ' + esito.motivo });
+  }
+  console.log('AI reparto: ' + (payload.reparto || 'default') + ' -> ' + (provider || 'rimossa') + ' da ' + chk.utente);
+  return sendJson(res, 200, { ok: true });
+}
+
+/* Calendario V6: le call programmate del registro che riguardano l'utente,
+ * con il loro ID. Il superadmin vede tutte. */
+async function handleChatCalendario(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const esito = await debriefMod.calendario(process.env, CHAT_HOMESERVER, chk.utente, dettaglio.ruolo === 'superadmin');
+  if (!esito.ok) {
+    return sendJson(res, 502, { ok: false, motivo: esito.motivo, error: 'Calendario non disponibile: ' + esito.motivo });
   }
   return sendJson(res, 200, esito);
 }
@@ -1442,7 +1517,7 @@ const server = http.createServer((req, res) => {
       totp: !!totpVerifier,
       emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY),
       chat: !!process.env.V6CHAT_BOT_TOKEN,
-      ai: !!process.env.MISTRAL_API_KEY
+      ai: !!(process.env.GROQ_API_KEY || process.env.MISTRAL_API_KEY)
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -1510,6 +1585,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/call') {
     return handleChatCall(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/ai') {
+    return handleChatAi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/calendario') {
+    return handleChatCalendario(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/pdf') {
     return handleDebriefPdf(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

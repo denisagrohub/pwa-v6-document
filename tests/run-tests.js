@@ -1007,6 +1007,19 @@ const t25Async = (async () => {
   const pdf = await debriefMod.pdfDebriefSync('Trattativa Rossi', { titolo: 'Call cliente', inizio: Date.now(), fine: Date.now() + 3600000, partecipanti: ['Mario', 'Anna'] }, 'oggi');
   ok(pdf.ok && pdf.bytes.slice(0, 5).toString() === '%PDF-', 'debrief: PDF compilabile generato');
   ok(pdf.ok && pdf.bytes.length > 1000, 'debrief: PDF non vuoto');
+  ok(debriefMod.configAi({ GROQ_API_KEY: 'k' }).nome === 'groq', 'debrief: provider Groq selezionato con GROQ_API_KEY');
+  ok(debriefMod.configAi({ GROQ_API_KEY: 'k', GROQ_MODEL: 'm' }).model === 'm', 'debrief: GROQ_MODEL sovrascrive il modello');
+  ok(debriefMod.configAi({ MISTRAL_API_KEY: 'k' }).nome === 'mistral', 'debrief: Mistral resta la via di riserva');
+  ok(debriefMod.configAi({}) === null, 'debrief: nessun provider senza chiavi');
+  const cal = await debriefMod.calendario({}, 'https://127.0.0.1:1', '@u:s', false);
+  ok(cal.ok === false || (cal.ok === true && Array.isArray(cal.call)), 'debrief: calendario senza rete non lancia');
+  ok((await debriefMod.calendario({ V6CHAT_BOT_TOKEN: 'b' }, 'https://127.0.0.1:1', '', false)).ok === false, 'debrief: calendario senza utente rifiuta');
+  ok((await debriefMod.leggiConfigAi({})) === null, 'ai: senza bot token nessuna configurazione');
+  ok((await debriefMod.aiAttiva({ GROQ_API_KEY: 'k' }, 'https://127.0.0.1:1', 'Commerciale')).nome === 'groq', 'ai: senza registro cade sulle env del provider');
+  ok((await debriefMod.aiAttiva({ MISTRAL_API_KEY: 'k' }, 'https://127.0.0.1:1', 'Commerciale')).nome === 'mistral', 'ai: fallback Mistral da env');
+  ok((await debriefMod.aiAttiva({}, 'https://127.0.0.1:1', '')) === null, 'ai: nessuna AI senza config');
+  const salva = await debriefMod.salvaAiReparto({}, 'https://127.0.0.1:1', 'Commerciale', 'groq', 'k', '', '@u:s');
+  ok(salva.ok === false, 'ai: salvataggio senza registro fallisce senza lanciare');
 })();
 
 

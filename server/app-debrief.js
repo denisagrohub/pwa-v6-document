@@ -6,9 +6,10 @@
  *      aggiornata che evidenzia cosa e' cambiato (l'AI riceve il precedente);
  *   3. call — l'agente avvia una call e quando la termina il bot lo annuncia:
  *      e' il momento del debrief con le decisioni prese.
- * La bozza la scrive un'AI (API Mistral, env MISTRAL_API_KEY): senza chiave
- * l'endpoint risponde ai_non_configurata e l'agente scrive il debrief a mano
- * (il client lo pubblica come debrief manuale). Tutto fail-open, mai reject.
+ * La bozza la scrive un'AI (provider plugabile: Groq con GROQ_API_KEY,
+ * altrimenti Mistral con MISTRAL_API_KEY): senza chiave l'endpoint risponde
+ * ai_non_configurata e l'agente scrive il debrief a mano (il client lo
+ * pubblica come debrief manuale). Tutto fail-open, mai reject.
  */
 
 const chatMod = require('./app-chat.js');
@@ -16,8 +17,15 @@ const chatMod = require('./app-chat.js');
 const MSGTYPE_DEBRIEF = 'it.v6.debrief';
 const MSGTYPE_CALL = 'it.v6.call';
 const TIPO_STATO_CALL = 'it.v6.call.programmata';
+/* Configurazione AI per reparto (superadmin, dall'app): evento di stato nel
+ * registro, state_key = nome reparto (o 'default'). Persistente su Synapse. */
+const TIPO_EVENTO_AI = 'it.v6.chat.ai';
 const MISTRALE_URL = 'https://api.mistral.ai/v1/chat/completions';
 const MODELLO = 'mistral-small-latest';
+/* Groq (llama, endpoint OpenAI-compatibile, free tier): il primo provider
+ * controllato, Mistral resta la via di riserva. GROQ_MODEL cambia modello. */
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODELLO = 'llama-3.3-70b-versatile';
 const TRANSCRIPT_LIMITE = 300;
 /* Il bot ricorda il debrief mezz'ora dopo la fine della call programmata. */
 const PROMEMORIA_DOPO_MS = 30 * 60 * 1000;
@@ -117,19 +125,75 @@ function promptDebrief(righe, precedente, versione) {
   return [{ role: 'system', content: sistema }, { role: 'user', content: utente }];
 }
 
-async function chiamataMistrale(env, messaggi) {
-  if (!env.MISTRAL_API_KEY) return null;
+/* Configurazione AI attiva (o null): chiave, url e modello del provider.
+ * E' il fallback ambientale: la scelta per reparto (registro) vince sopra. */
+function configAi(env) {
+  if (env.GROQ_API_KEY) {
+    return { nome: 'groq', url: GROQ_URL, chiave: env.GROQ_API_KEY, model: env.GROQ_MODEL || GROQ_MODELLO };
+  }
+  if (env.MISTRAL_API_KEY) {
+    return { nome: 'mistral', url: MISTRALE_URL, chiave: env.MISTRAL_API_KEY, model: MODELLO };
+  }
+  return null;
+}
+
+/* Legge le configurazioni AI per reparto dal registro: reparto ->
+ * {provider, key, model}. Fail-open: senza registro restituisce null. */
+async function leggiConfigAi(env) {
+  if (!env.V6CHAT_BOT_TOKEN) return null;
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return null;
+  const stato = await statoStanza(env, env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com', registro);
+  if (!stato) return null;
+  const mappa = new Map();
+  for (const ev of stato) {
+    if (!ev || ev.type !== TIPO_EVENTO_AI || !ev.state_key || !ev.content) continue;
+    const provider = ev.content.provider === 'mistral' ? 'mistral' : 'groq';
+    mappa.set(ev.state_key, {
+      provider,
+      key: String(ev.content.key || ''),
+      model: String(ev.content.model || '')
+    });
+  }
+  return mappa;
+}
+
+/* Risolve l'AI per una chat: config del reparto, poi 'default', poi le env.
+ * La chiave vuota nella config significa "usa la chiave di env di quel
+ * provider" (il superadmin sceglie il motore senza incollare la chiave). */
+async function aiAttiva(env, homeserver, reparto) {
+  const r = String(reparto || '').trim();
+  const configurazioni = await leggiConfigAi(env);
+  if (configurazioni) {
+    const specifica = r && configurazioni.get(r);
+    const base = configurazioni.get('default');
+    for (const c of [specifica, base]) {
+      if (!c) continue;
+      const envKey = c.provider === 'mistral' ? env.MISTRAL_API_KEY : env.GROQ_API_KEY;
+      const chiave = c.key || envKey;
+      if (!chiave) continue;
+      const url = c.provider === 'mistral' ? MISTRALE_URL : GROQ_URL;
+      const model = c.model || (c.provider === 'mistral' ? MODELLO : GROQ_MODELLO);
+      return { nome: c.provider, url, chiave, model };
+    }
+  }
+  return configAi(env);
+}
+
+async function chiamataMistrale(env, messaggi, aiPreparata) {
+  const ai = aiPreparata || (await aiAttiva(env, null, ''));
+  if (!ai) return null;
   const res = await chatMod.richiestaJson(
-    MISTRALE_URL,
+    ai.url,
     {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer ' + env.MISTRAL_API_KEY,
+        Authorization: 'Bearer ' + ai.chiave,
         'Content-Type': 'application/json'
       },
       timeoutMs: 30000
     },
-    JSON.stringify({ model: MODELLO, messages: messaggi, temperature: 0.3, max_tokens: 600 })
+    JSON.stringify({ model: ai.model, messages: messaggi, temperature: 0.3, max_tokens: 600 })
   );
   if (!res.ok || !res.json || !Array.isArray(res.json.choices) || !res.json.choices[0]) return null;
   const testo = res.json.choices[0].message && res.json.choices[0].message.content;
@@ -159,7 +223,7 @@ async function verificaPartecipante(env, homeserver, token, roomId) {
 
 /* Crea (o aggiorna) il debrief della chat: transcript → AI → messaggio del
  * bot in chat. Ritorna sempre {ok} senza mai lanciare. */
-async function creaDebrief(env, homeserver, tokenRichiedente, roomId) {
+async function creaDebrief(env, homeserver, tokenRichiedente, roomId, reparto) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
@@ -176,7 +240,10 @@ async function creaDebrief(env, homeserver, tokenRichiedente, roomId) {
   const righe = righeConversazione(lettura.messaggi, aggiornamento && ultimo ? ultimo.indice + 1 : 0);
   if (!righe.trim()) return { ok: false, motivo: 'vuota' };
 
-  const testo = await chiamataMistrale(env, promptDebrief(righe, aggiornamento ? ultimo.testo : null, versione));
+  /* L'AI la decide il reparto (config del superadmin nel registro): la chat
+   * eredita il reparto di chi la chiede. */
+  const ai = await aiAttiva(env, homeserver, reparto);
+  const testo = await chiamataMistrale(env, promptDebrief(righe, aggiornamento ? ultimo.testo : null, versione), ai);
   if (!testo) return { ok: false, motivo: 'ai_non_configurata', versione };
 
   const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
@@ -295,7 +362,7 @@ async function promemoriaCall(env, homeserver, ora) {
   if (!registro) return { ok: true, inviate: 0 };
   const stato = await statoStanza(env, homeserver, registro);
   if (!stato) return { ok: true, inviate: 0 };
-  const conAI = !!env.MISTRAL_API_KEY;
+  const conAI = !!configAi(env);
   let inviate = 0;
   for (const ev of stato) {
     if (!ev || ev.type !== TIPO_STATO_CALL || !ev.content) continue;
@@ -405,6 +472,56 @@ async function pdfDebrief(env, homeserver, tokenRichiedente, roomId) {
   return pdfDebriefSync(chatNome, call, compilatoIl);
 }
 
+/* Calendario V6: le call programmate del registro che riguardano l'utente
+ * (creatore o partecipante), ognuna con il suo ID di registro (state_key).
+ * Il superadmin vede tutte. E' il calendario in-app che affianca quello
+ * personale (il link Google resta una comodita', la fonte verita' e' qui). */
+async function calendario(env, homeserver, utente, vedeTutto) {
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot_non_configurato' };
+  if (!utente) return { ok: false, motivo: 'utente' };
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return { ok: true, call: [] };
+  const stato = await statoStanza(env, homeserver, registro);
+  if (!stato) return { ok: true, call: [] };
+  const call = [];
+  for (const ev of stato) {
+    if (!ev || ev.type !== TIPO_STATO_CALL || !ev.content) continue;
+    const c = ev.content;
+    const mia = c.da === utente || (Array.isArray(c.partecipanti) && c.partecipanti.indexOf(utente) !== -1);
+    if (!mia && !vedeTutto) continue;
+    call.push({
+      callId: ev.state_key,
+      roomId: c.roomId,
+      titolo: c.titolo,
+      inizio: c.inizio,
+      fine: c.fine,
+      partecipanti: Array.isArray(c.partecipanti) ? c.partecipanti : [],
+      note: c.note || '',
+      da: c.da || '',
+      stato: c.stato || 'programmata',
+      promemoria: !!c.promemoria
+    });
+  }
+  call.sort((a, b) => (a.inizio || 0) - (b.inizio || 0));
+  return { ok: true, call };
+}
+
+/* Salva la configurazione AI di un reparto nel registro (superadmin, dall'app).
+ * provider vuoto = rimuovi la config del reparto (torna il default/env). */
+async function salvaAiReparto(env, homeserver, reparto, provider, chiave, model, da) {
+  const r = String(reparto || '').trim().slice(0, 60);
+  const stateKey = r || 'default';
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot_non_configurato' };
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return { ok: false, motivo: 'registro' };
+  const contenuto = provider
+    ? { provider: provider === 'mistral' ? 'mistral' : 'groq', key: String(chiave || '').slice(0, 200), model: String(model || '').slice(0, 80), da: da || '', ts: Date.now() }
+    : { provider: '', key: '', model: '', da: da || '', ts: Date.now() };
+  const inviato = await putStato(env, homeserver, registro, TIPO_EVENTO_AI, stateKey, contenuto);
+  if (!inviato.ok) return { ok: false, motivo: 'invio' };
+  return { ok: true };
+}
+
 module.exports = {
   MSGTYPE_DEBRIEF,
   MSGTYPE_CALL,
@@ -421,6 +538,12 @@ module.exports = {
   inviaMessaggioBot,
   verificaPartecipante,
   creaDebrief,
+  configAi,
+  calendario,
+  TIPO_EVENTO_AI,
+  leggiConfigAi,
+  aiAttiva,
+  salvaAiReparto,
   registraCall,
   salvaCall,
   promemoriaCall,
