@@ -272,9 +272,10 @@ function verificaTokenMatrix(homeserver, accessToken, timeoutMs) {
 }
 
 function macRegistrazione(nonce, username, password, isAdmin, secret) {
+  /* Synapse: HMAC-SHA1 su nonce\0username\0password\0('admin'|'notadmin'). */
   return crypto
-    .createHmac('sha256', String(secret))
-    .update(String(nonce) + '\x00' + String(username) + '\x00' + String(password) + '\x00' + (isAdmin ? 'true' : 'false'))
+    .createHmac('sha1', String(secret))
+    .update(String(nonce) + '\x00' + String(username) + '\x00' + String(password) + '\x00' + (isAdmin ? 'admin' : 'notadmin'))
     .digest('hex');
 }
 
@@ -287,7 +288,7 @@ async function creaUtenteMatrix(homeserver, sharedSecret, username, password, is
   const nonceRes = await richiestaJson(new URL('/_synapse/admin/v1/register', homeserver).toString(), { method: 'GET' });
   if (!nonceRes.ok || !nonceRes.json || !nonceRes.json.nonce) return { ok: false, motivo: 'nonce' };
 
-  const admin = isAdmin ? 'true' : 'false';
+  const admin = isAdmin;
   const mac = macRegistrazione(nonceRes.json.nonce, nome, password, isAdmin, sharedSecret);
   const regRes = await richiestaJson(
     new URL('/_synapse/admin/v1/register', homeserver).toString(),

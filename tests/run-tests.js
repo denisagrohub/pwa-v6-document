@@ -961,10 +961,10 @@ ok(chatMod.puoGestireRuoli('admin') && chatMod.puoGestireRuoli('superadmin') && 
 ok(chatMod.nomeUtenteValido('rossi.trattativa'), 'chat: nome utente valido');
 ok(!chatMod.nomeUtenteValido('A') && !chatMod.nomeUtenteValido('ciao ciao') && !chatMod.nomeUtenteValido('nome/strano'), 'chat: nomi non validi rifiutati');
 
-/* MAC di registrazione: stesso schema di create_user.sh (nonce\0user\0pass\0admin) */
+/* MAC di registrazione: schema Synapse (HMAC-SHA1 su nonce\0user\0pass\0admin|notadmin) */
 const macTest = chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', false, 'segreto');
-ok(/^[0-9a-f]{64}$/.test(macTest), 'chat: MAC registrazione in hex');
-ok(macTest === nodeCrypto.createHmac('sha256', 'segreto').update('nonce-1\x00rossi\x00passwordlunga\x00false').digest('hex'), 'chat: MAC identico allo script shell');
+ok(/^[0-9a-f]{40}$/.test(macTest), 'chat: MAC registrazione in hex');
+ok(macTest === nodeCrypto.createHmac('sha1', 'segreto').update('nonce-1\x00rossi\x00passwordlunga\x00notadmin').digest('hex'), 'chat: MAC identico allo script shell');
 ok(chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', true, 'segreto') !== macTest, 'chat: MAC cambia con flag admin');
 
 console.log('\n[25] V6 Chat: debrief di chat (gate, versioni, prompt)');

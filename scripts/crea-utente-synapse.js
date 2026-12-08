@@ -62,7 +62,7 @@ async function main() {
       nonce: nonceRes.json.nonce,
       username: String(username).trim().toLowerCase(),
       password,
-      admin: isAdmin ? 'true' : 'false',
+      admin: isAdmin,
       mac
     })
   );
