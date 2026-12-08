@@ -42,6 +42,10 @@ const SMTP_SECURE = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true'
 const SMTP_USER = process.env.SMTP_USER;
 const SMTP_PASS = process.env.SMTP_PASS;
 const SMTP_FROM = process.env.SMTP_FROM || SMTP_USER;
+/* Brevo API HTTPS (porta 443): i servizi free di Render bloccano le porte SMTP
+ * 25/465/587 in uscita dal 26/9/2025, quindi l'invio via SMTP non puo' partire. */
+const BREVO_API_KEY = process.env.BREVO_API_KEY;
+const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
 if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
   console.error('Configurazione SMTP mancante: imposta SMTP_HOST, SMTP_USER, SMTP_PASS (vedi .env.example).');
@@ -80,6 +84,7 @@ const emailCodeStore = login.createEmailCodeStore({
   ttlMs: (APP_LOGIN_CODE_TTL_MIN > 0 && APP_LOGIN_CODE_TTL_MIN <= 60 ? APP_LOGIN_CODE_TTL_MIN : 10) * 60000
 });
 const SMTP_READY = !!(SMTP_HOST && SMTP_USER && SMTP_PASS);
+const EMAIL_READY = SMTP_READY || !!BREVO_API_KEY;
 
 /* Anti abuso dell'invio dei codici email: finestra scorrevole per IP,
  * come il login (Render free a singola istanza: in memoria basta). */
@@ -184,7 +189,7 @@ async function handleAppLogin(req, res) {
  * via SMTP; l'invio e' rate-limitato per IP e il precedente codice attivo
  * viene sostituito. */
 async function handleLoginEmailRequest(req, res) {
-  if (!SMTP_READY || !APP_LOGIN_EMAIL) {
+  if (!EMAIL_READY || !APP_LOGIN_EMAIL) {
     return sendJson(res, 503, { ok: false, error: 'Codice email non configurato sul server' });
   }
   const ip = clientIp(req);
@@ -211,7 +216,7 @@ async function handleLoginEmailRequest(req, res) {
   }
   const ttlMin = Math.round(emailCodeStore.ttlMs / 60000);
   try {
-    await transporter.sendMail({
+    await sendEmail({
       from: SMTP_FROM,
       to: APP_LOGIN_EMAIL,
       subject: 'Codice di accesso V6',
@@ -261,7 +266,7 @@ async function handleAppInvite(req, res) {
   if (!access.ok) {
     return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso)' });
   }
-  if (!(SMTP_HOST && SMTP_USER && SMTP_PASS)) {
+  if (!EMAIL_READY) {
     return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' });
   }
   let payload;
@@ -297,7 +302,7 @@ async function handleAppInvite(req, res) {
     html: invite.inviteEmailHtml({ name: pdfName, token: minted.token, exp: minted.exp, note: payload.note, company: payload.company })
   };
   try {
-    const info = await transporter.sendMail(mailOptions);
+    const info = await sendEmail(mailOptions);
     console.log(`Invito alla firma inviato a ${payload.email}: ${info.messageId} (${pdfName})`);
   } catch (err) {
     console.error('Invito: invio email fallito:', err.message);
@@ -745,6 +750,40 @@ const transporter = nodemailer.createTransport({
   auth: SMTP_USER && SMTP_PASS ? { user: SMTP_USER, pass: SMTP_PASS } : undefined
 });
 
+/* Invio email unico: con BREVO_API_KEY passa dall'API HTTPS di Brevo, altrimenti
+ * dal trasporto SMTP classico. Accetta i messaggi nel formato nodemailer
+ * { from, to, subject, text, html?, attachments? } e ritorna { messageId }. */
+async function sendEmail(mail) {
+  if (!BREVO_API_KEY) return transporter.sendMail(mail);
+  const bareEmail = (s) => {
+    const m = /<([^>]+)>/.exec(String(s || ''));
+    return (m ? m[1] : String(s || '')).trim();
+  };
+  const body = {
+    sender: { email: bareEmail(mail.from) },
+    to: [{ email: bareEmail(mail.to) }],
+    subject: String(mail.subject || ''),
+    textContent: String(mail.text || '')
+  };
+  if (mail.html) body.htmlContent = String(mail.html);
+  const attachment = (mail.attachments || []).map((a) => ({
+    name: String(a.filename || 'allegato'),
+    content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : String(a.content)
+  }));
+  if (attachment.length) body.attachment = attachment;
+  const res = await fetch(BREVO_API_URL, {
+    method: 'POST',
+    headers: { 'api-key': BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error('Brevo ' + res.status + (detail ? ': ' + detail.slice(0, 300) : ''));
+  }
+  const out = await res.json().catch(() => ({}));
+  return { messageId: out.messageId || 'brevo' };
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -846,7 +885,7 @@ async function handleSend(req, res) {
   };
 
   try {
-    const info = await transporter.sendMail(mail);
+    const info = await sendEmail(mail);
     console.log(`Email inviata a ${to}: ${info.messageId} (${attachments.length} allegati)`);
     sendJson(res, 200, { ok: true, messageId: info.messageId });
   } catch (err) {
@@ -869,12 +908,13 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, {
       ok: true,
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
+      brevo: !!BREVO_API_KEY,
       app: auth.appConfigured(process.env),
       invites: !!APP_TOKEN_SECRET,
       pratiche: !!APP_TOKEN_SECRET,
       identity: IDENTITY_CONFIGURED,
       totp: !!totpVerifier,
-      emaillogin: !!(APP_LOGIN_EMAIL && SMTP_READY)
+      emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY)
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
