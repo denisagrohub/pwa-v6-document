@@ -762,7 +762,7 @@ async function sendEmail(mail) {
   };
   const body = {
     sender: { email: bareEmail(mail.from) },
-    to: [{ email: bareEmail(mail.to) }],
+    to: [].concat(mail.to || []).map((e) => ({ email: bareEmail(e) })),
     subject: String(mail.subject || ''),
     textContent: String(mail.text || '')
   };
@@ -858,14 +858,19 @@ async function handleSend(req, res) {
     return sendJson(res, 400, { error: err.message });
   }
 
-  const to = payload.to;
+  /* Destinatario singolo o lista (es. firmatario + amministrazione in copia):
+   * si normalizza, si validano tutti e si limita a 5 indirizzi. */
+  const rawTo = Array.isArray(payload.to) ? payload.to : [payload.to];
+  const to = [...new Set(rawTo.map((s) => String(s || '').trim()).filter(Boolean))];
   const subject = typeof payload.subject === 'string' && payload.subject.trim()
     ? payload.subject.trim()
     : 'Moduli PDF compilati';
   const body = typeof payload.body === 'string' ? payload.body : '';
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
 
-  if (!validEmail(to)) return sendJson(res, 400, { error: 'Destinatario non valido' });
+  if (!to.length || to.length > 5 || to.some((e) => !validEmail(e))) {
+    return sendJson(res, 400, { error: 'Destinatario non valido' });
+  }
   if (!attachments.length) return sendJson(res, 400, { error: 'Nessun allegato' });
   for (const a of attachments) {
     if (!a || !/\.(pdf|ots)$/i.test(String(a.filename || '')) || !/^[A-Za-z0-9+/=\r\n]+$/.test(String(a.content || ''))) {
