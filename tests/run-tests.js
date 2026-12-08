@@ -877,6 +877,48 @@ ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'
 ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'a'.repeat(64), signs: [{ name: 'x', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: '###' }] }).signs.length === 0, 'signed: firma con PNG non valido scartata');
 
 
+console.log('\n[23] Invio allegati (/api/send): credenziale e anti-abuso');
+
+const sendMod = require('../server/app-send.js');
+const SEND_SEGRETO = 'segreto-di-test';
+
+/* Credenziale obbligatoria */
+ok(!sendMod.verifySendAuth({}, SEND_SEGRETO, 'admin@v6.it').ok, 'send: senza token rifiutato');
+ok(!sendMod.verifySendAuth({ token: '' }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token vuoto rifiutato');
+ok(!sendMod.verifySendAuth({ token: 'giocattolo.marcato' }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token inventato rifiutato');
+ok(!sendMod.verifySendAuth({ token: 'a.b' }, null, 'admin@v6.it').ok, 'send: senza segreto configurato rifiutato (503 lato server)');
+
+/* Token admin: destinatari liberi (invio aziendale dal compilatore).
+ * Qui i token devono essere validi ORA (verify usa Date.now reale). */
+const ORA = Date.now();
+const adminTok = auth.signToken(SEND_SEGRETO, 30, ORA);
+ok(sendMod.verifySendAuth({ token: adminTok }, null, 'admin@v6.it').ok === false, 'send: segreto null -> nessuna identita accettata');
+const adminAuth = sendMod.verifySendAuth({ token: adminTok }, SEND_SEGRETO, 'admin@v6.it');
+ok(adminAuth.ok && adminAuth.scope === 'admin', 'send: token admin accettato, scope admin');
+
+/* Token invito: solo firmatario e amministrazione */
+const sendInv = invite.mintInviteToken({ secret: SEND_SEGRETO, doc: DOC_SHA, name: 'Contratto.pdf', to: 'Firma@Esempio.it', fields: ['firma'], days: 5, now: ORA });
+const invAuth = sendMod.verifySendAuth({ token: sendInv.token }, SEND_SEGRETO, 'Admin@V6.it');
+ok(invAuth.ok && invAuth.scope === 'invite', 'send: token invito accettato, scope invite');
+ok(invAuth.ammessi.has('firma@esempio.it') && invAuth.ammessi.has('admin@v6.it'), 'send: ammessi = destinatario invito (normalizzato) + notify');
+ok(sendMod.destinatariAmmessi(['FIRMA@esempio.it', 'admin@v6.it'], invAuth.ammessi), 'send: lista firmatario+admin ammessa (case-insensitive)');
+ok(!sendMod.destinatariAmmessi(['firma@esempio.it', 'estraneo@altro.it'], invAuth.ammessi), 'send: destinatario fuori invito rifiutato');
+ok(sendMod.destinatariAmmessi(['firma@esempio.it '], invAuth.ammessi), 'send: spazi intorno al destinatario tollerati');
+/* T0 e' nel passato: l'invito mintato li' e' gia' scaduto per verifyInviteToken (ora reale) */
+const invScaduto = invite.mintInviteToken({ secret: SEND_SEGRETO, doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 1, now: T0 });
+ok(!sendMod.verifySendAuth({ token: invScaduto.token }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token invito scaduto rifiutato');
+
+/* Rate limit per IP */
+let sendClock = T0;
+const limiter = sendMod.createSendLimiter(() => sendClock);
+ok(!limiter.blocked('1.2.3.4'), 'send: IP nuovo non bloccato');
+for (let i = 0; i < sendMod.SEND_MAX; i++) limiter.record('1.2.3.4');
+ok(limiter.blocked('1.2.3.4'), 'send: al limite l IP viene bloccato');
+ok(!limiter.blocked('5.6.7.8'), 'send: altro IP non toccato');
+sendClock = T0 + sendMod.SEND_WINDOW_MS + 1;
+ok(!limiter.blocked('1.2.3.4'), 'send: alla scadenza della finestra si riapre');
+
+
 /* ---------- esito ---------- */
 
 console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');

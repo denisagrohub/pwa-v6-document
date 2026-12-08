@@ -13,6 +13,7 @@ const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
 const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
+const sendMod = require('./app-send.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -46,7 +47,7 @@ const SMTP_FROM = process.env.SMTP_FROM || SMTP_USER;
 /* Brevo API HTTPS (porta 443): i servizi free di Render bloccano le porte SMTP
  * 25/465/587 in uscita dal 26/9/2025, quindi l'invio via SMTP non puo' partire. */
 const BREVO_API_KEY = process.env.BREVO_API_KEY;
-const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+const BREVO_API_URL = process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email';
 
 if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
   console.error('Configurazione SMTP mancante: imposta SMTP_HOST, SMTP_USER, SMTP_PASS (vedi .env.example).');
@@ -1103,12 +1104,26 @@ function validEmail(value) {
   return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
+/* Anti abuso dell'invio allegati (finestra scorrevole per IP) + credenziale
+ * obbligatoria: token admin (invio aziendale, destinatari liberi) oppure token
+ * invito (solo i destinatari dell'invito). Logica in server/app-send.js. */
+const sendLimiter = sendMod.createSendLimiter();
+
 async function handleSend(req, res) {
+  const ip = clientIp(req);
+  if (sendLimiter.blocked(ip)) {
+    return sendJson(res, 429, { error: 'Troppi invii da questo indirizzo, riprova piu\u2019 tardi' });
+  }
   let payload;
   try {
     payload = await readJsonBody(req);
   } catch (err) {
     return sendJson(res, 400, { error: err.message });
+  }
+  const authz = sendMod.verifySendAuth(payload, APP_TOKEN_SECRET, INVITE_NOTIFY_EMAIL);
+  if (!authz.ok) {
+    sendLimiter.record(ip);
+    return sendJson(res, 403, { error: authz.error });
   }
 
   /* Destinatario singolo o lista (es. firmatario + amministrazione in copia):
@@ -1123,6 +1138,9 @@ async function handleSend(req, res) {
 
   if (!to.length || to.length > 5 || to.some((e) => !validEmail(e))) {
     return sendJson(res, 400, { error: 'Destinatario non valido' });
+  }
+  if (authz.scope === 'invite' && !sendMod.destinatariAmmessi(to, authz.ammessi)) {
+    return sendJson(res, 403, { error: 'Destinatario non previsto da questo invito' });
   }
   if (!attachments.length) return sendJson(res, 400, { error: 'Nessun allegato' });
   for (const a of attachments) {
@@ -1143,9 +1161,10 @@ async function handleSend(req, res) {
     }))
   };
 
+  sendLimiter.record(ip);
   try {
     const info = await sendEmail(mail);
-    console.log(`Email inviata a ${to}: ${info.messageId} (${attachments.length} allegati)`);
+    console.log(`Email inviata a ${to}: ${info.messageId} (${attachments.length} allegati, scope ${authz.scope})`);
     sendJson(res, 200, { ok: true, messageId: info.messageId });
   } catch (err) {
     console.error('Invio fallito:', err.message);
