@@ -1168,7 +1168,7 @@ async function handleChatCall(req, res) {
       fine: payload.fine,
       partecipanti: payload.partecipanti,
       note: payload.note
-    });
+    }, chk.utente);
     if (!esito.ok) {
       const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'orario' || esito.motivo === 'titolo' ? 400 : 502;
       return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Programmazione non riuscita: ' + esito.motivo });
@@ -1176,7 +1176,7 @@ async function handleChatCall(req, res) {
     return sendJson(res, 200, esito);
   }
   const link = String(payload.link || '').slice(0, 300);
-  const esito = await debriefMod.registraCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, azione, link);
+  const esito = await debriefMod.registraCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, azione, link, chk.utente);
   if (!esito.ok) {
     const status = esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Segnalazione call non riuscita: ' + esito.motivo });
@@ -1333,7 +1333,8 @@ async function handleChatMessaggioProgrammato(req, res) {
     payload.token,
     payload && payload.roomId,
     payload && payload.testo,
-    payload && payload.inviaAlle
+    payload && payload.inviaAlle,
+    chk.utente
   );
   if (!esito.ok) {
     const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'orario' || esito.motivo === 'testo' || esito.motivo === 'stanza' ? 400 : 502;

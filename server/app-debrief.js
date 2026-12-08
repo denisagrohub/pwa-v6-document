@@ -260,12 +260,12 @@ async function creaDebrief(env, homeserver, tokenRichiedente, roomId, reparto) {
 
 /* Il bot annuncia la call in chat (avviata con link Meet, o terminata: e' il
  * momento del debrief). */
-async function registraCall(env, homeserver, tokenRichiedente, roomId, azione, link) {
+async function registraCall(env, homeserver, tokenRichiedente, roomId, azione, link, utente) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
   }
-  const chi = nomeDaUtente(tokenRichiedente);
+  const chi = nomeDaUtente(utente || tokenRichiedente);
   const body =
     azione === 'avviata'
       ? '📞 Call avviata da ' + chi + (link ? ' \u2014 ' + link : '') + '. Buon lavoro: alla fine la chat vi chiede il debrief.'
@@ -296,7 +296,7 @@ async function statoStanza(env, homeserver, roomId) {
  * stato DUE volte: nella chat (il documento della call) e nella stanza-registro
  * (e' da li' che lo sweeper la trova per il promemoria, anche dopo un riavvio
  * del servizio: Synapse ha il disco persistente). */
-async function salvaCall(env, homeserver, tokenRichiedente, roomId, call) {
+async function salvaCall(env, homeserver, tokenRichiedente, roomId, call, utente) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   const titolo = String((call && call.titolo) || '').trim().slice(0, 120);
   const inizio = Number(call && call.inizio);
@@ -309,7 +309,7 @@ async function salvaCall(env, homeserver, tokenRichiedente, roomId, call) {
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
   }
-  const chi = nomeDaUtente(tokenRichiedente);
+  const chi = nomeDaUtente(utente || tokenRichiedente);
   const contenuto = {
     roomId,
     titolo,
@@ -527,7 +527,7 @@ async function salvaAiReparto(env, homeserver, reparto, provider, chiave, model,
 /* Messaggio programmato: conservato come evento di stato (chat + registro)
  * con l'ora di invio; lo sweeper lo invia in chat quando l'ora e' passata e
  * lo marca come evaso. Sender visibile: il bot (limite onesto dichiarato). */
-async function salvaMessaggioProgrammato(env, homeserver, tokenRichiedente, roomId, testo, inviaAlle) {
+async function salvaMessaggioProgrammato(env, homeserver, tokenRichiedente, roomId, testo, inviaAlle, utente) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   const body = String(testo || '').trim().slice(0, 3000);
   const quando = Number(inviaAlle);
@@ -537,7 +537,7 @@ async function salvaMessaggioProgrammato(env, homeserver, tokenRichiedente, room
     return { ok: false, motivo: 'fuori_dalla_chat' };
   }
   const stateKey = 'msg-' + quando + '-' + Math.floor(Math.random() * 1000000);
-  const contenuto = { roomId, testo: body, inviaAlle: quando, da: nomeDaUtente(tokenRichiedente), inviato: false };
+  const contenuto = { roomId, testo: body, inviaAlle: quando, da: nomeDaUtente(utente || tokenRichiedente), inviato: false };
   const scritto = await putStato(env, homeserver, roomId, TIPO_STATO_MSG, stateKey, contenuto);
   if (!scritto.ok) return { ok: false, motivo: 'invio' };
   /* Copia nel registro: e' da li' che lo sweeper lo ritrova anche dopo un
