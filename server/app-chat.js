@@ -416,6 +416,7 @@ module.exports = {
   verificaTokenMatrix,
   utenteBot,
   richiestaJson,
+  trovaStanzaRegistro,
   macRegistrazione,
   creaUtenteMatrix,
   statisticheOrganizzazione,

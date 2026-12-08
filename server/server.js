@@ -1006,6 +1006,7 @@ const CHAT_HOMESERVER = process.env.V6CHAT_HOMESERVER || 'https://v6chat-synapse
 const V6CHAT_REGISTRATION_SECRET = process.env.V6CHAT_REGISTRATION_SECRET;
 const chatCreaLimiter = sendMod.createSendLimiter();
 const debriefLimiter = sendMod.createSendLimiter();
+let ultimaSweepCall = 0;
 
 async function handleChatUtente(req, res) {
   let payload;
@@ -1142,7 +1143,21 @@ async function handleChatCall(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
-  const azione = payload.azione === 'terminata' ? 'terminata' : 'avviata';
+  const azione = payload.azione === 'terminata' ? 'terminata' : payload.azione === 'programmata' ? 'programmata' : 'avviata';
+  if (azione === 'programmata') {
+    const esito = await debriefMod.salvaCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, {
+      titolo: payload.titolo,
+      inizio: payload.inizio,
+      fine: payload.fine,
+      partecipanti: payload.partecipanti,
+      note: payload.note
+    });
+    if (!esito.ok) {
+      const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'orario' || esito.motivo === 'titolo' ? 400 : 502;
+      return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Programmazione non riuscita: ' + esito.motivo });
+    }
+    return sendJson(res, 200, esito);
+  }
   const link = String(payload.link || '').slice(0, 300);
   const esito = await debriefMod.registraCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, azione, link);
   if (!esito.ok) {
@@ -1150,6 +1165,34 @@ async function handleChatCall(req, res) {
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Segnalazione call non riuscita: ' + esito.motivo });
   }
   return sendJson(res, 200, esito);
+}
+
+/* Debrief compilabile in PDF (senza AI): intestazione precompilata con chat,
+ * call e partecipanti; campi AcroForm vuoti da compilare. */
+async function handleDebriefPdf(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await debriefMod.pdfDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'pdf_lib' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'PDF non riuscito: ' + esito.motivo });
+  }
+  const nome = 'debrief-' + new Date().toISOString().slice(0, 10) + '.pdf';
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': esito.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(esito.bytes);
 }
 
 async function handleChatUtenteCrea(req, res) {
@@ -1381,6 +1424,13 @@ const server = http.createServer((req, res) => {
     }
   }
   if (req.method === 'GET' && pathname === '/api/health') {
+    /* Sweeper dei promemoria call (debrief): girato al piu' ogni 60s a ogni
+     * health. Chi tiene caldo il server (monitor, keep-alive) fa girare anche
+     * i promemoria del bot: la precisione e' di qualche minuto, non al secondo. */
+    if (Date.now() - ultimaSweepCall > 60000) {
+      ultimaSweepCall = Date.now();
+      void debriefMod.promemoriaCall(process.env, CHAT_HOMESERVER).catch(() => null);
+    }
     return sendJson(res, 200, {
       ok: true,
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
@@ -1390,7 +1440,9 @@ const server = http.createServer((req, res) => {
       pratiche: !!APP_TOKEN_SECRET,
       identity: IDENTITY_CONFIGURED,
       totp: !!totpVerifier,
-      emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY)
+      emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY),
+      chat: !!process.env.V6CHAT_BOT_TOKEN,
+      ai: !!process.env.MISTRAL_API_KEY
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -1458,6 +1510,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/call') {
     return handleChatCall(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief/pdf') {
+    return handleDebriefPdf(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
     return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

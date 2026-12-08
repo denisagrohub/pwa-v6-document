@@ -1004,6 +1004,9 @@ ok(p2[1].content.indexOf('Mario Rossi: Il cliente ha detto si') !== -1, 'debrief
 const t25Async = (async () => {
   ok((await debriefMod.chiamataMistrale({}, [{ role: 'user', content: 'x' }])) === null, 'debrief: senza chiave AI risponde null senza chiamare');
   ok((await debriefMod.creaDebrief({}, 'https://127.0.0.1:1', 'tok', '!x:s')).ok === false, 'debrief: senza rete fallisce senza lanciare');
+  const pdf = await debriefMod.pdfDebriefSync('Trattativa Rossi', { titolo: 'Call cliente', inizio: Date.now(), fine: Date.now() + 3600000, partecipanti: ['Mario', 'Anna'] }, 'oggi');
+  ok(pdf.ok && pdf.bytes.slice(0, 5).toString() === '%PDF-', 'debrief: PDF compilabile generato');
+  ok(pdf.ok && pdf.bytes.length > 1000, 'debrief: PDF non vuoto');
 })();
 
 

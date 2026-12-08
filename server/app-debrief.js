@@ -15,9 +15,12 @@ const chatMod = require('./app-chat.js');
 
 const MSGTYPE_DEBRIEF = 'it.v6.debrief';
 const MSGTYPE_CALL = 'it.v6.call';
+const TIPO_STATO_CALL = 'it.v6.call.programmata';
 const MISTRALE_URL = 'https://api.mistral.ai/v1/chat/completions';
 const MODELLO = 'mistral-small-latest';
 const TRANSCRIPT_LIMITE = 300;
+/* Il bot ricorda il debrief mezz'ora dopo la fine della call programmata. */
+const PROMEMORIA_DOPO_MS = 30 * 60 * 1000;
 
 function nomeDaUtente(u) {
   const locale = String(u || '').split(':')[0].replace(/^@/, '');
@@ -207,10 +210,207 @@ async function registraCall(env, homeserver, tokenRichiedente, roomId, azione, l
   return { ok: true };
 }
 
+/* Legge lo stato completo di una stanza col token del bot. */
+async function statoStanza(env, homeserver, roomId) {
+  if (!env.V6CHAT_BOT_TOKEN) return null;
+  const url =
+    homeserver.replace(/\/$/, '') +
+    '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/state';
+  const res = await chatMod.richiestaJson(url, {
+    method: 'GET',
+    headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN }
+  });
+  return res.ok && Array.isArray(res.json) ? res.json : null;
+}
+
+/* Call programmata: il bot la annuncia in chat e la registra come evento di
+ * stato DUE volte: nella chat (il documento della call) e nella stanza-registro
+ * (e' da li' che lo sweeper la trova per il promemoria, anche dopo un riavvio
+ * del servizio: Synapse ha il disco persistente). */
+async function salvaCall(env, homeserver, tokenRichiedente, roomId, call) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  const titolo = String((call && call.titolo) || '').trim().slice(0, 120);
+  const inizio = Number(call && call.inizio);
+  const fine = Number(call && call.fine);
+  const partecipanti = Array.isArray(call && call.partecipanti)
+    ? call.partecipanti.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 12)
+    : [];
+  if (!titolo) return { ok: false, motivo: 'titolo' };
+  if (!Number.isFinite(inizio) || !Number.isFinite(fine) || fine <= inizio) return { ok: false, motivo: 'orario' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const chi = nomeDaUtente(tokenRichiedente);
+  const contenuto = {
+    roomId,
+    titolo,
+    inizio,
+    fine,
+    partecipanti,
+    note: String((call && call.note) || '').slice(0, 400),
+    da: chi,
+    stato: 'programmata',
+    promemoria: false
+  };
+  const stateKey = 'call-' + inizio + '-' + Math.floor(Math.random() * 1000000);
+  const inviato = await putStato(env, homeserver, roomId, TIPO_STATO_CALL, stateKey, contenuto);
+  if (!inviato.ok) return { ok: false, motivo: inviato.status === 403 ? 'bot_assente' : 'invio' };
+  /* Copia nel registro per lo sweeper: fail-open se il registro non c'e'. */
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (registro) {
+    await putStato(env, homeserver, registro, TIPO_STATO_CALL, stateKey, contenuto);
+  }
+  const quando = new Date(inizio).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  await inviaMessaggioBot(env, homeserver, roomId, {
+    msgtype: MSGTYPE_CALL,
+    body:
+      '\uD83D\uDCC5 Call programmata da ' + chi + ': "' + titolo + '" \u2014 ' + quando +
+      (partecipanti.length ? ' \u2014 con ' + partecipanti.join(', ') : '') +
+      '. Il bot ricorder\u00e0 il debrief mezz\u2019ora dopo la fine.',
+    azione: 'programmata',
+    callId: stateKey
+  });
+  return { ok: true, callId: stateKey };
+}
+
+async function putStato(env, homeserver, roomId, tipo, stateKey, content) {
+  const url =
+    homeserver.replace(/\/$/, '') +
+    '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) +
+    '/state/' + encodeURIComponent(tipo) + '/' + encodeURIComponent(stateKey);
+  return chatMod.richiestaJson(url, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN, 'Content-Type': 'application/json' }
+  }, JSON.stringify(content));
+}
+
+/* Sweeper dei promemoria: cerca nel registro le call scadute da almeno
+ * PROMEMORIA_DOPO_MS senza promemoria, manda il promemoria in chat e marca
+ * l'evento come evaso. Lo chiama il server a ogni health (throttato):
+ * la precisione dipende dai ping, non e' al secondo. */
+async function promemoriaCall(env, homeserver, ora) {
+  const adesso = Number.isFinite(ora) ? ora : Date.now();
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot_non_configurato' };
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return { ok: true, inviate: 0 };
+  const stato = await statoStanza(env, homeserver, registro);
+  if (!stato) return { ok: true, inviate: 0 };
+  const conAI = !!env.MISTRAL_API_KEY;
+  let inviate = 0;
+  for (const ev of stato) {
+    if (!ev || ev.type !== TIPO_STATO_CALL || !ev.content) continue;
+    const c = ev.content;
+    if (c.promemoria || !c.roomId || !Number.isFinite(c.fine)) continue;
+    if (adesso < c.fine + PROMEMORIA_DOPO_MS) continue;
+    const body = conAI
+      ? '\u23F0 La call "' + c.titolo + '" \u00e8 finita: la chat vi propone di preparare il debrief.'
+      : '\u23F0 La call "' + c.titolo + '" \u00e8 finita: ricordatevi di compilare il debrief (PDF compilabile dall app).';
+    await inviaMessaggioBot(env, homeserver, c.roomId, {
+      msgtype: MSGTYPE_CALL,
+      body,
+      azione: 'promemoria-debrief',
+      callId: ev.state_key
+    });
+    await putStato(env, homeserver, registro, TIPO_STATO_CALL, ev.state_key, Object.assign({}, c, {
+      promemoria: true,
+      promemoriaTs: adesso
+    }));
+    inviate += 1;
+  }
+  return { ok: true, inviate };
+}
+
+/* Info sull'ultima call programmata di una chat (per l'intestazione del PDF). */
+async function infoUltimaCall(env, homeserver, roomId) {
+  const stato = await statoStanza(env, homeserver, roomId);
+  if (!stato) return null;
+  let ultima = null;
+  for (const ev of stato) {
+    if (ev && ev.type === TIPO_STATO_CALL && ev.content) {
+      if (!ultima || (ev.content.inizio || 0) > (ultima.inizio || 0)) ultima = ev.content;
+    }
+  }
+  return ultima;
+}
+
+/* Debrief compilabile (AcroForm) con pdf-lib: intestazione precompilata con
+ * chat, call, data, partecipanti; campi vuoti Contesto/Decisioni/Azioni/
+ * Aperti. Lo compila l'agente da telefono o PC, senza l'AI. */
+function pdfDebriefSync(chatNome, call, compilatoIl) {
+  let lib;
+  try {
+    lib = require('pdf-lib');
+  } catch (_) {
+    return { ok: false, motivo: 'pdf_lib' };
+  }
+  const { PDFDocument, StandardFonts, rgb } = lib;
+  return PDFDocument.create().then(async (documento) => {
+    const pagina = documento.addPage([595, 842]);
+    const font = await documento.embedFont(StandardFonts.Helvetica);
+    const fontBold = await documento.embedFont(StandardFonts.HelveticaBold);
+    const scuro = rgb(0.12, 0.15, 0.25);
+    const grigio = rgb(0.45, 0.47, 0.52);
+    const y = 800;
+    pagina.drawText('V6 Chat \u2014 Debrief della discussione', { x: 50, y, size: 16, font: fontBold, color: scuro });
+    pagina.drawText('Chat: ' + (chatNome || 'Chat di lavoro'), { x: 50, y: y - 24, size: 10, font, color: scuro });
+    pagina.drawText('Compilato il: ' + compilatoIl, { x: 50, y: y - 38, size: 10, font, color: grigio });
+    let yc = y - 56;
+    if (call) {
+      const quando = new Date(call.inizio).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) +
+        ' - ' + new Date(call.fine).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+      pagina.drawText('Call: ' + call.titolo + ' \u2014 ' + quando, { x: 50, y: yc, size: 10, font: fontBold, color: scuro });
+      yc -= 14;
+      pagina.drawText('Partecipanti: ' + ((call.partecipanti || []).join(', ') || '-'), { x: 50, y: yc, size: 10, font, color: scuro });
+      yc -= 20;
+    } else {
+      yc -= 6;
+    }
+    const campi = [
+      ['compilatoDa', 'Compilato da (nome e ruolo)'],
+      ['contesto', 'Contesto: di cosa si parlava'],
+      ['decisioni', 'Decisioni prese'],
+      ['azioni', 'Azioni (una per riga, con chi le fa)'],
+      ['aperti', 'Punti ancora aperti']
+    ];
+    const form = documento.getForm();
+    for (const [nome, etichetta] of campi) {
+      pagina.drawText(etichetta, { x: 50, y: yc, size: 10, font: fontBold, color: scuro });
+      yc -= 14;
+      const campo = form.createTextField(nome);
+      campo.setText('');
+      campo.addToPage(pagina, { x: 50, y: yc - 78, width: 495, height: 78 });
+      campo.enableMultiline();
+      yc -= 96;
+    }
+    pagina.drawText('Debrief V6 Chat \u2014 la versione compilata resta nel documento della trattativa', { x: 50, y: 40, size: 8, font, color: grigio });
+    const bytes = await documento.save();
+    return { ok: true, bytes: Buffer.from(bytes) };
+  });
+}
+
+async function pdfDebrief(env, homeserver, tokenRichiedente, roomId) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const stato = await statoStanza(env, homeserver, roomId);
+  let chatNome = '';
+  if (stato) {
+    for (const ev of stato) {
+      if (ev && ev.type === 'm.room.name' && ev.content && ev.content.name) chatNome = ev.content.name;
+    }
+  }
+  const call = await infoUltimaCall(env, homeserver, roomId);
+  const compilatoIl = new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return pdfDebriefSync(chatNome, call, compilatoIl);
+}
+
 module.exports = {
   MSGTYPE_DEBRIEF,
   MSGTYPE_CALL,
+  TIPO_STATO_CALL,
   TRANSCRIPT_LIMITE,
+  PROMEMORIA_DOPO_MS,
   nomeDaUtente,
   leggiTranscript,
   ultimoDebrief,
@@ -221,5 +421,11 @@ module.exports = {
   inviaMessaggioBot,
   verificaPartecipante,
   creaDebrief,
-  registraCall
+  registraCall,
+  salvaCall,
+  promemoriaCall,
+  infoUltimaCall,
+  statoStanza,
+  pdfDebrief,
+  pdfDebriefSync
 };
