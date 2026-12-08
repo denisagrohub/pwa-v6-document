@@ -14,6 +14,7 @@ const invite = require('./app-invite.js');
 const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
 const sendMod = require('./app-send.js');
+const chatMod = require('./app-chat.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -998,6 +999,76 @@ const praticaStore = pratiche.createPraticaStore();
 const signedStore = invite.createSignedStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
+/* V6 Chat (chat agenti): homeserver, livelli (admin/chief/agente) e shared
+ * secret per creare gli account esterni delle controparti. */
+const CHAT_HOMESERVER = process.env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
+const V6CHAT_REGISTRATION_SECRET = process.env.V6CHAT_REGISTRATION_SECRET;
+const chatCreaLimiter = sendMod.createSendLimiter();
+
+async function handleChatUtente(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const ruolo = chatMod.ruoloDi(process.env, chk.utente);
+  const out = {
+    ok: true,
+    utente: chk.utente,
+    ruolo,
+    puoCreareTavolo: chatMod.puoCreareTavolo(ruolo),
+    puoCreareEsterni: chatMod.puoCreareEsterni(ruolo)
+  };
+  /* La rubrica (chi esiste e con che livello) serve a chi puo' comporre i tavoli. */
+  if (out.puoCreareTavolo) out.contatti = chatMod.listaUtenti(process.env);
+  return sendJson(res, 200, out);
+}
+
+async function handleChatUtenteCrea(req, res) {
+  const ip = clientIp(req);
+  if (chatCreaLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' });
+  }
+  chatCreaLimiter.record(ip);
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!V6CHAT_REGISTRATION_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Creazione account esterni non configurata sul server' });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const ruolo = chatMod.ruoloDi(process.env, chk.utente);
+  if (!chatMod.puoCreareEsterni(ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e chief agent possono creare account esterni' });
+  }
+  const nome = String((payload && payload.nome) || '').trim();
+  const password = String((payload && payload.password) || '');
+  if (!chatMod.nomeUtenteValido(nome)) {
+    return sendJson(res, 400, { ok: false, error: 'Nome utente non valido (2-40 caratteri: a-z, 0-9, punto, trattino, underscore)' });
+  }
+  if (password.length < 8) {
+    return sendJson(res, 400, { ok: false, error: 'Password troppo corta: almeno 8 caratteri' });
+  }
+  const creato = await chatMod.creaUtenteMatrix(CHAT_HOMESERVER, V6CHAT_REGISTRATION_SECRET, nome, password, false);
+  if (!creato.ok) {
+    console.error(`Creazione account esterno fallita (${nome}): ${creato.motivo}`);
+    return sendJson(res, 502, { ok: false, error: 'Creazione account non riuscita sul server chat: ' + creato.motivo });
+  }
+  console.log(`Account esterno creato ${creato.utente} da ${chk.utente} (${ruolo})`);
+  return sendJson(res, 200, { ok: true, utente: creato.utente });
+}
+
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,
@@ -1248,6 +1319,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/pratica/comments') {
     return handlePraticaComments(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/utente') {
+    return handleChatUtente(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
+    return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/auth/callback') {
     return handleInviteAuthCallback(req, res).catch(() => {

@@ -919,6 +919,39 @@ sendClock = T0 + sendMod.SEND_WINDOW_MS + 1;
 ok(!limiter.blocked('1.2.3.4'), 'send: alla scadenza della finestra si riapre');
 
 
+console.log('\n[24] V6 Chat: livelli (admin/chief/agente) e account esterni');
+
+const chatMod = require('../server/app-chat.js');
+
+const envChat = {
+  V6CHAT_ADMIN_UTENTI: '@denis:v6chat-synapse.onrender.com',
+  V6CHAT_CHIEF_UTENTI: '@Marco:v6chat-synapse.onrender.com, giulia',
+  V6CHAT_AGENTE: 'luca'
+};
+const lista = chatMod.listaUtenti(envChat);
+ok(lista.length === 3, 'chat: lista utenti da env (admin + chief)');
+ok(lista[0].ruolo === 'admin' && lista[0].utente === '@denis:v6chat-synapse.onrender.com', 'chat: admin riconosciuto');
+ok(chatMod.ruoloDi(envChat, '@MARCO:V6CHAT-SYNAPSE.ONRENDER.COM') === 'chief', 'chat: chief riconosciuto (case-insensitive)');
+ok(chatMod.ruoloDi(envChat, '@chiunque:server') === 'agente', 'chat: sconosciuto = agente');
+ok(chatMod.ruoloDi(envChat, '') === 'agente', 'chat: utente vuoto = agente');
+const envDoppio = { V6CHAT_ADMIN_UTENTI: 'marco', V6CHAT_CHIEF_UTENTI: 'marco' };
+ok(chatMod.ruoloDi(envDoppio, 'marco') === 'admin', 'chat: doppia attribuzione -> admin vince');
+ok(chatMod.puoCreareTavolo('admin') && chatMod.puoCreareTavolo('chief'), 'chat: admin e chief creano tavoli');
+ok(!chatMod.puoCreareTavolo('agente'), 'chat: agente non crea tavoli');
+ok(chatMod.puoCreareEsterni('chief') && !chatMod.puoCreareEsterni('agente'), 'chat: solo admin/chief creano esterni');
+ok(chatMod.puoGestireRuoli('admin') && !chatMod.puoGestireRuoli('chief'), 'chat: solo admin gestisce i livelli');
+ok(chatMod.nomeUtenteValido('rossi.trattativa'), 'chat: nome utente valido');
+ok(!chatMod.nomeUtenteValido('A'), 'chat: nome troppo corto rifiutato');
+ok(!chatMod.nomeUtenteValido('ciao ciao'), 'chat: nome con spazi rifiutato');
+ok(!chatMod.nomeUtenteValido('nome/strano'), 'chat: nome con caratteri non ammessi rifiutato');
+
+/* MAC di registrazione: stesso schema di create_user.sh (nonce\0user\0pass\0admin) */
+const macTest = chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', false, 'segreto');
+ok(/^[0-9a-f]{64}$/.test(macTest), 'chat: MAC registrazione in hex');
+ok(macTest === nodeCrypto.createHmac('sha256', 'segreto').update('nonce-1\x00rossi\x00passwordlunga\x00false').digest('hex'), 'chat: MAC identico allo script shell');
+ok(chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', true, 'segreto') !== macTest, 'chat: MAC cambia con flag admin');
+
+
 /* ---------- esito ---------- */
 
 console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
