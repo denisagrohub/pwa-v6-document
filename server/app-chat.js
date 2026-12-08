@@ -1,27 +1,36 @@
 /*
- * Ruoli e identita' di V6 Chat (chat agenti).
+ * Ruoli, reparti e organizzazione di V6 Chat (chat agenti).
  *
- * Modello richiesto dall'amministrazione:
- *  - admin    (l'amministrazione): vede tutto, crea account, crea tavoli,
- *             gestisce i livelli;
- *  - chief    (chief agent, livello assegnato dall'amministrazione): puo'
- *             creare tavoli, anche "tavoli bianchi" per le trattative, e
- *             creare/invitare le controparti esterne;
- *  - agente   (tutti gli altri account): partecipa ai tavoli dove e' stato
- *             invitato e crea chat di lavoro dentro i tavoli, ma non crea
- *             tavoli e non invita nessuno.
+ * Gerarchia richiesta dall'amministrazione:
+ *  - superadmin  (fondazione): vede tutto, assegna qualsiasi ruolo in
+ *                qualsiasi reparto, compreso creare altri amministratori;
+ *  - admin       (amministratore di reparto): vede i propri chief e agenti
+ *                con i loro tavoli e quante chat contengono, assegna ruoli
+ *                dentro il proprio reparto;
+ *  - chief       (chief agent): crea tavoli, anche "tavoli bianchi" per le
+ *                trattative, e crea/invita le controparti esterne;
+ *  - agente      (default): partecipa ai tavoli dove e' stato invitato e
+ *                crea chat di lavoro dentro i tavoli;
+ *  - esterno     (controparte): vede solo il tavolo bianco della trattativa
+ *                e la chat in cui e' stata messa.
  *
- * I livelli vivono nelle env del servizio (V6CHAT_ADMIN_UTENTI,
- * V6CHAT_CHIEF_UTENTI, lista di ID Matrix separati da virgole/spazi): nessun
- * database, nessuna UI per assegnarli — l'amministratore li cambia dal
- * pannello Render e il riavvio li applica. La verifica dell'utente avviene
- * chiedendo all'homeserver chi possiede il token di sessione (whoami), quindi
- * l'endpoint non si fida mai del nome dichiarato dal client.
+ * DOVE vivono i ruoli: non piu' nelle env (gestirli da file di configurazione
+ * non scalava e non era assegnabile dall'applicazione) ma nello stato di una
+ * "stanza registro" sull'homeserver Synapse, che ha disco persistente: ogni
+ * utente e' un evento di stato `it.v6.chat.ruolo` con state_key = ID Matrix e
+ * contenuto {ruolo, reparto, da, ts}. Le env (V6CHAT_ADMIN_UTENTI ecc.)
+ * restano la FONDAZIONE: chi e' li' e' superadmin a prescindere, cosi'
+ * l'amministrazione non puo' mai chiudersi fuori, e il sistema funziona
+ * anche prima della prima assegnazione dall'app.
  *
- * Gli account esterni (controparti) non possono autoregistrarsi: la
- * registrazione Synapse e' chiusa. Un admin o un chief li crea al volo con
- * lo shared secret di registrazione (env V6CHAT_REGISTRATION_SECRET) e li
- * invita solo nel tavolo della trattativa.
+ * Chi scrive il registro: un utente bot dell'homeserver (env V6CHAT_BOT_TOKEN)
+ * che l'app non usa mai direttamente — le richieste passano sempre da qui,
+ * dove l'autorizzazione e' verificata (whoami + ruolo effettivo).
+ *
+ * Le statistiche dell'organizzazione (quanti tavoli ha un admin o un chief e
+ * quante chat contengono) usano le admin API di Synapse: richiedono che il
+ * bot sia un account amministratore del server. Se non lo e', le statistiche
+ * restano non disponibili e tutto il resto funziona.
  */
 'use strict';
 
@@ -29,8 +38,15 @@ const crypto = require('crypto');
 const https = require('https');
 const { URL } = require('url');
 
-const RUOLI = { ADMIN: 'admin', CHIEF: 'chief', AGENTE: 'agente' };
+const RUOLI = {
+  SUPERADMIN: 'superadmin',
+  ADMIN: 'admin',
+  CHIEF: 'chief',
+  AGENTE: 'agente',
+  ESTERNO: 'esterno'
+};
 
+const TIPO_EVENTO_RUOLO = 'it.v6.chat.ruolo';
 const NOME_UTENTE_MAX = 40;
 const NOME_UTENTE_RE = /^[a-z0-9._-]{2,40}$/;
 
@@ -42,9 +58,15 @@ function nomeUtenteValido(nome) {
   return typeof nome === 'string' && NOME_UTENTE_RE.test(nome.trim());
 }
 
-/* Lista completa {utente, ruolo}: gli admin vincono sui chief in caso di
- * doppia attribuzione, gli sconosciuti sono agenti. */
-function listaUtenti(env) {
+function ruoloValido(r) {
+  return Object.values(RUOLI).includes(r);
+}
+
+/* ------------------------------------------------------------------ */
+/* Fondazione (env) + registro (stato Synapse)                        */
+/* ------------------------------------------------------------------ */
+
+function listaFondazione(env) {
   const visti = new Set();
   const out = [];
   const aggiungi = (raw, ruolo) => {
@@ -52,33 +74,167 @@ function listaUtenti(env) {
       const u = normalizzaUtente(pezzo);
       if (!u || visti.has(u)) continue;
       visti.add(u);
-      out.push({ utente: u, ruolo });
+      out.push({ utente: u, ruolo, reparto: '' });
     }
   };
-  aggiungi(env.V6CHAT_ADMIN_UTENTI, RUOLI.ADMIN);
+  aggiungi(env.V6CHAT_ADMIN_UTENTI, RUOLI.SUPERADMIN);
   aggiungi(env.V6CHAT_CHIEF_UTENTI, RUOLI.CHIEF);
   return out;
 }
 
+/* Il registro e' una stanza con alias noto: il bot lo risolve, o lo crea al
+ * primo utilizzo (poteri: bot a 100, nessun altro puo' toccare lo stato). */
+function aliasRegistro(env) {
+  const server = String(env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com')
+    .replace(/^https?:\/\//, '').replace(/\/$/, '');
+  return '#v6chat-registro:' + server;
+}
+
+async function richiestaJson(url, options, body) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (_) {
+      return resolve({ ok: false, motivo: 'url' });
+    }
+    const req = https.request(parsed, { method: options.method || 'GET', headers: options.headers || {}, timeout: options.timeoutMs || 10000 }, (res) => {
+      let data = '';
+      res.on('data', (c) => {
+        data += c;
+        if (data.length > 512 * 1024) req.destroy();
+      });
+      res.on('end', () => {
+        try { resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: JSON.parse(data || '{}') }); }
+        catch (_) { resolve({ ok: false, status: res.statusCode, motivo: 'risposta' }); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, motivo: 'timeout' }); });
+    req.on('error', () => resolve({ ok: false, motivo: 'rete' }));
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+function botHeaders(env) {
+  return { Authorization: 'Bearer ' + String(env.V6CHAT_BOT_TOKEN || '') };
+}
+
+let registroCache = null;
+
+async function trovaStanzaRegistro(env) {
+  if (registroCache && registroCache.env === env) return registroCache.id;
+  const alias = aliasRegistro(env);
+  const enc = encodeURIComponent(alias);
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/directory/room/' + enc, env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com').toString(),
+    { method: 'GET', headers: botHeaders(env) }
+  );
+  let id = r.ok && r.json && r.json.room_id ? r.json.room_id : null;
+  if (!id) {
+    const crea = await richiestaJson(
+      new URL('/_matrix/client/v3/createRoom', env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com').toString(),
+      { method: 'POST', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+      JSON.stringify({
+        name: 'Registro V6 Chat',
+        topic: 'Registro ruoli e reparti: gestito dal server, non scrivere qui.',
+        visibility: 'private',
+        preset: 'private_chat',
+        room_alias_name: 'v6chat-registro',
+        power_level_content_override: { users_default: 0, events_default: 0, state_default: 50, invite: 50, users: {} }
+      })
+    );
+    id = crea.ok && crea.json && crea.json.room_id ? crea.json.room_id : null;
+  }
+  registroCache = { env, id };
+  return id;
+}
+
+/* Registro completo: utente -> {ruolo, reparto, da}. */
+async function leggiRegistro(env) {
+  const id = await trovaStanzaRegistro(env);
+  if (!id) return null;
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(id) + '/state', env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com').toString(),
+    { method: 'GET', headers: botHeaders(env) }
+  );
+  if (!r.ok || !Array.isArray(r.json)) return null;
+  const mappa = new Map();
+  for (const ev of r.json) {
+    if (ev && ev.type === TIPO_EVENTO_RUOLO && ev.state_key && ev.content) {
+      mappa.set(normalizzaUtente(ev.state_key), {
+        ruolo: ruoloValida(ev.content.ruolo) ? ev.content.ruolo : RUOLI.AGENTE,
+        reparto: String(ev.content.reparto || '').trim(),
+        da: normalizzaUtente(ev.content.da)
+      });
+    }
+  }
+  return mappa;
+}
+
+async function scriviRuoloRegistro(env, utente, ruolo, reparto, da) {
+  const id = await trovaStanzaRegistro(env);
+  if (!id) return { ok: false, motivo: 'registro' };
+  const enc = encodeURIComponent(id) + '/state/' + encodeURIComponent(TIPO_EVENTO_RUOLO) + '/' + encodeURIComponent(normalizzaUtente(utente));
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + enc, env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com').toString(),
+    { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+    JSON.stringify({ ruolo, reparto: String(reparto || '').trim(), da: normalizzaUtente(da), ts: Date.now() })
+  );
+  return { ok: r.ok, motivo: r.ok ? '' : 'scrittura' };
+}
+
+/* Ruolo effettivo: il registro vince, ma la fondazione (env) e' un tetto che
+ * non si puo' perdere — un superadmin di fondazione resta superadmin. */
+async function dettaglioUtente(env, utente) {
+  const u = normalizzaUtente(utente);
+  const fondazione = listaFondazione(env).find((x) => x.utente === u);
+  const registro = await leggiRegistro(env);
+  const voce = registro ? registro.get(u) : null;
+  /* La fondazione admin (env) e' un tetto: superadmin a prescindere. */
+  if (fondazione && fondazione.ruolo === RUOLI.SUPERADMIN) {
+    return { ruolo: RUOLI.SUPERADMIN, reparto: voce ? voce.reparto : '', fondazione: true };
+  }
+  if (voce) return { ruolo: voce.ruolo, reparto: voce.reparto, fondazione: false };
+  if (fondazione) return { ruolo: fondazione.ruolo, reparto: '', fondazione: false };
+  return { ruolo: RUOLI.AGENTE, reparto: '', fondazione: false };
+}
+
+/* Compatibilita' con i controlli sincroni (creazione account esterni). */
 function ruoloDi(env, utente) {
   const u = normalizzaUtente(utente);
-  const hit = listaUtenti(env).find((x) => x.utente === u);
-  return hit ? hit.ruolo : RUOLI.AGENTE;
+  const fond = listaFondazione(env).find((x) => x.utente === u);
+  return fond ? RUOLI.SUPERADMIN : RUOLI.AGENTE;
 }
 
 function puoCreareTavolo(ruolo) {
-  return ruolo === RUOLI.ADMIN || ruolo === RUOLI.CHIEF;
+  return ruolo === RUOLI.SUPERADMIN || ruolo === RUOLI.ADMIN || ruolo === RUOLI.CHIEF;
 }
 
 function puoCreareEsterni(ruolo) {
-  return ruolo === RUOLI.ADMIN || ruolo === RUOLI.CHIEF;
+  return ruolo === RUOLI.SUPERADMIN || ruolo === RUOLI.ADMIN || ruolo === RUOLI.CHIEF;
 }
 
 function puoGestireRuoli(ruolo) {
-  return ruolo === RUOLI.ADMIN;
+  return ruolo === RUOLI.SUPERADMIN || ruolo === RUOLI.ADMIN;
 }
 
-/* Chi possiede questo token di sessione Matrix? (whoami sull'homeserver). */
+/* Chi ruoli puo' assegnare chi: il superadmin tutto (anche admin/superadmin),
+ * l'amministratore di reparto solo chief/agente/esterno e solo nel proprio
+ * reparto. Nessuno tocca un superadmin di fondazione. */
+function puoAssegnare(ruoloRichiedente, repartoRichiedente, ruoloTarget, repartoTarget, targetFondazione) {
+  if (targetFondazione && ruoloRichiedente !== RUOLI.SUPERADMIN) return false;
+  if (ruoloRichiedente === RUOLI.SUPERADMIN) return ruoloValido(ruoloTarget);
+  if (ruoloRichiedente !== RUOLI.ADMIN) return false;
+  if ([RUOLI.SUPERADMIN, RUOLI.ADMIN].includes(ruoloTarget)) return false;
+  if ((repartoTarget || '') !== (repartoRichiedente || '')) return false;
+  return ruoloValido(ruoloTarget);
+}
+
+/* ------------------------------------------------------------------ */
+/* Verifica della sessione e creazione account                        */
+/* ------------------------------------------------------------------ */
+
 function verificaTokenMatrix(homeserver, accessToken, timeoutMs) {
   return new Promise((resolve) => {
     let url;
@@ -115,7 +271,6 @@ function verificaTokenMatrix(homeserver, accessToken, timeoutMs) {
   });
 }
 
-/* MAC dello shared-secret registration (stesso schema di create_user.sh). */
 function macRegistrazione(nonce, username, password, isAdmin, secret) {
   return crypto
     .createHmac('sha256', String(secret))
@@ -123,33 +278,6 @@ function macRegistrazione(nonce, username, password, isAdmin, secret) {
     .digest('hex');
 }
 
-function richiestaJson(url, options, body) {
-  return new Promise((resolve) => {
-    let parsed;
-    try {
-      parsed = new URL(url);
-    } catch (_) {
-      return resolve({ ok: false, motivo: 'url' });
-    }
-    const req = https.request(parsed, { method: options.method || 'GET', headers: options.headers || {}, timeout: options.timeoutMs || 10000 }, (res) => {
-      let data = '';
-      res.on('data', (c) => {
-        data += c;
-        if (data.length > 256 * 1024) req.destroy();
-      });
-      res.on('end', () => {
-        try { resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: JSON.parse(data || '{}') }); }
-        catch (_) { resolve({ ok: false, status: res.statusCode, motivo: 'risposta' }); }
-      });
-    });
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, motivo: 'timeout' }); });
-    req.on('error', () => resolve({ ok: false, motivo: 'rete' }));
-    if (body !== undefined) req.write(body);
-    req.end();
-  });
-}
-
-/* Crea un account sull'homeserver via shared secret (registrazione chiusa). */
 async function creaUtenteMatrix(homeserver, sharedSecret, username, password, isAdmin) {
   if (!sharedSecret) return { ok: false, motivo: 'non-configurato' };
   const nome = normalizzaUtente(username);
@@ -177,17 +305,101 @@ async function creaUtenteMatrix(homeserver, sharedSecret, username, password, is
   return { ok: true, utente };
 }
 
+/* ------------------------------------------------------------------ */
+/* Statistiche dell'organizzazione (admin API Synapse, cache breve)   */
+/* ------------------------------------------------------------------ */
+
+const STAT_CACHE_MS = 60 * 1000;
+let statCache = null;
+
+async function adminGet(env, percorso) {
+  const hs = env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
+  const r = await richiestaJson(new URL(percorso, hs).toString(), { method: 'GET', headers: botHeaders(env) });
+  return r.ok ? r.json : null;
+}
+
+/* Per ogni utente con ruolo admin/chief: quanti tavoli gestisce e quante
+ * chat contengono. I tavoli sono le stanze di tipo m.space; le chat le loro
+ * figlie (m.space.child con via). Il bot deve essere admin del server. */
+async function statisticheOrganizzazione(env, filtroReparto) {
+  if (!env.V6CHAT_BOT_TOKEN) return null;
+  if (statCache && Date.now() - statCache.ts < STAT_CACHE_MS) {
+    return filtraStat(statCache.dati, filtroReparto);
+  }
+  const registro = await leggiRegistro(env);
+  const utenti = new Map(listaFondazione(env).map((x) => [x.utente, { ...x }]));
+  if (registro) for (const [u, v] of registro) utenti.set(u, { utente: u, ...v });
+
+  const tipoStanze = new Map();
+  const figliTavolo = new Map();
+  const esiti = [];
+
+  for (const [u, voce] of utenti) {
+    if (![RUOLI.SUPERADMIN, RUOLI.ADMIN, RUOLI.CHIEF].includes(voce.ruolo)) continue;
+    const rooms = await adminGet(env, '/_synapse/admin/v1/users/' + encodeURIComponent(u) + '/joined_rooms');
+    if (!rooms || !Array.isArray(rooms.joined_rooms)) {
+      esiti.push({ utente: u, ruolo: voce.ruolo, reparto: voce.reparto, tavoli: null, chat: null });
+      continue;
+    }
+    let tavoli = 0;
+    let chat = 0;
+    for (const roomId of rooms.joined_rooms) {
+      if (!tipoStanze.has(roomId)) {
+        const det = await adminGet(env, '/_synapse/admin/v1/rooms/' + encodeURIComponent(roomId));
+        tipoStanze.set(roomId, det && det.room_type === 'm.space' ? 'tavolo' : 'chat');
+      }
+      if (tipoStanze.get(roomId) !== 'tavolo') continue;
+      tavoli += 1;
+      if (!figliTavolo.has(roomId)) {
+        const stato = await adminGet(env, '/_synapse/admin/v1/rooms/' + encodeURIComponent(roomId) + '/state');
+        let n = 0;
+        if (Array.isArray(stato)) {
+          for (const ev of stato) {
+            if (ev && ev.type === 'm.space.child' && ev.content && Array.isArray(ev.content.via) && ev.content.via.length) n += 1;
+          }
+        }
+        figliTavolo.set(roomId, n);
+      }
+      chat += figliTavolo.get(roomId) || 0;
+    }
+    esiti.push({ utente: u, ruolo: voce.ruolo, reparto: voce.reparto, tavoli, chat });
+  }
+
+  const dati = { utenti: esiti };
+  statCache = { ts: Date.now(), dati };
+  return filtraStat(dati, filtroReparto);
+}
+
+function filtraStat(dati, filtroReparto) {
+  if (!filtroReparto) return dati;
+  return {
+    utenti: dati.utenti.filter((x) =>
+      x.reparto === filtroReparto || x.ruolo === RUOLI.SUPERADMIN || !x.reparto
+    )
+  };
+}
+
 module.exports = {
   RUOLI,
+  TIPO_EVENTO_RUOLO,
   NOME_UTENTE_RE,
   NOME_UTENTE_MAX,
-  listaUtenti,
+  normalizzaUtente,
+  listaFondazione,
+  aliasRegistro,
+  leggiRegistro,
+  scriviRuoloRegistro,
+  dettaglioUtente,
   ruoloDi,
   nomeUtenteValido,
+  ruoloValido,
   puoCreareTavolo,
   puoCreareEsterni,
   puoGestireRuoli,
+  puoAssegnare,
   verificaTokenMatrix,
   macRegistrazione,
-  creaUtenteMatrix
+  creaUtenteMatrix,
+  statisticheOrganizzazione,
+  resetCacheTest: () => { registroCache = null; statCache = null; }
 };

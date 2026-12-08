@@ -919,31 +919,47 @@ sendClock = T0 + sendMod.SEND_WINDOW_MS + 1;
 ok(!limiter.blocked('1.2.3.4'), 'send: alla scadenza della finestra si riapre');
 
 
-console.log('\n[24] V6 Chat: livelli (admin/chief/agente) e account esterni');
+console.log('\n[24] V6 Chat: gerarchia (superadmin/admin/chief/agente/esterno) e registro ruoli');
 
 const chatMod = require('../server/app-chat.js');
 
+/* Fondazione: V6CHAT_ADMIN_UTENTI = superadmin a prescindere, chief da env come fallback. */
 const envChat = {
+  V6CHAT_HOMESERVER: 'https://127.0.0.1:1',
   V6CHAT_ADMIN_UTENTI: '@denis:v6chat-synapse.onrender.com',
-  V6CHAT_CHIEF_UTENTI: '@Marco:v6chat-synapse.onrender.com, giulia',
-  V6CHAT_AGENTE: 'luca'
+  V6CHAT_CHIEF_UTENTI: '@Marco:v6chat-synapse.onrender.com'
 };
-const lista = chatMod.listaUtenti(envChat);
-ok(lista.length === 3, 'chat: lista utenti da env (admin + chief)');
-ok(lista[0].ruolo === 'admin' && lista[0].utente === '@denis:v6chat-synapse.onrender.com', 'chat: admin riconosciuto');
-ok(chatMod.ruoloDi(envChat, '@MARCO:V6CHAT-SYNAPSE.ONRENDER.COM') === 'chief', 'chat: chief riconosciuto (case-insensitive)');
-ok(chatMod.ruoloDi(envChat, '@chiunque:server') === 'agente', 'chat: sconosciuto = agente');
-ok(chatMod.ruoloDi(envChat, '') === 'agente', 'chat: utente vuoto = agente');
-const envDoppio = { V6CHAT_ADMIN_UTENTI: 'marco', V6CHAT_CHIEF_UTENTI: 'marco' };
-ok(chatMod.ruoloDi(envDoppio, 'marco') === 'admin', 'chat: doppia attribuzione -> admin vince');
-ok(chatMod.puoCreareTavolo('admin') && chatMod.puoCreareTavolo('chief'), 'chat: admin e chief creano tavoli');
-ok(!chatMod.puoCreareTavolo('agente'), 'chat: agente non crea tavoli');
-ok(chatMod.puoCreareEsterni('chief') && !chatMod.puoCreareEsterni('agente'), 'chat: solo admin/chief creano esterni');
-ok(chatMod.puoGestireRuoli('admin') && !chatMod.puoGestireRuoli('chief'), 'chat: solo admin gestisce i livelli');
+const fond = chatMod.listaFondazione(envChat);
+ok(fond.length === 2, 'chat: fondazione da env (superadmin + chief)');
+ok(fond[0].ruolo === 'superadmin', 'chat: V6CHAT_ADMIN_UTENTI = superadmin di fondazione');
+ok(fond[1].ruolo === 'chief', 'chat: V6CHAT_CHIEF_UTENTI = chief di fondazione');
+ok(chatMod.aliasRegistro(envChat) === '#v6chat-registro:127.0.0.1:1'.replace('127.0.0.1:1', '127.0.0.1:1') || chatMod.aliasRegistro(envChat).startsWith('#v6chat-registro:'), 'chat: alias del registro derivato dall homeserver');
+
+/* Ruolo effettivo senza rete: il registro e' irraggiungibile -> fallback env (IIFE async, il file e' CommonJS). */
+const t24Async = (async () => {
+  const detDenis = await chatMod.dettaglioUtente(envChat, '@DENIS:V6CHAT-SYNAPSE.ONRENDER.COM');
+  ok(detDenis.ruolo === 'superadmin' && detDenis.fondazione === true, 'chat: superadmin di fondazione (case-insensitive, tetto)');
+  const detMarco = await chatMod.dettaglioUtente(envChat, '@marco:v6chat-synapse.onrender.com');
+  ok(detMarco.ruolo === 'chief', 'chat: chief di fallback da env');
+  const detSconosciuto = await chatMod.dettaglioUtente(envChat, '@chiunque:server');
+  ok(detSconosciuto.ruolo === 'agente', 'chat: sconosciuto = agente');
+  ok(chatMod.ruoloDi(envChat, '@denis:v6chat-synapse.onrender.com') === 'superadmin', 'chat: controllo sincrono vede il superadmin di fondazione');
+})();
+
+/* Chi puo' assegnare cosa: */
+ok(chatMod.puoAssegnare('superadmin', '', 'admin', 'Commerciale', false), 'chat: superadmin assegna un amministratore di reparto');
+ok(chatMod.puoAssegnare('superadmin', '', 'chief', 'Commerciale', true), 'chat: superadmin tocca anche la fondazione');
+ok(!chatMod.puoAssegnare('admin', 'Commerciale', 'admin', 'Commerciale', false), 'chat: un admin non crea altri admin');
+ok(!chatMod.puoAssegnare('admin', 'Commerciale', 'chief', 'Tecnico', false), 'chat: un admin non assegna fuori dal proprio reparto');
+ok(chatMod.puoAssegnare('admin', 'Commerciale', 'chief', 'Commerciale', false), 'chat: un admin assegna chief nel proprio reparto');
+ok(chatMod.puoAssegnare('admin', 'Commerciale', 'esterno', 'Commerciale', false), 'chat: un admin marca un esterno nel proprio reparto');
+ok(!chatMod.puoAssegnare('chief', 'Commerciale', 'chief', 'Commerciale', false), 'chat: un chief non assegna ruoli');
+ok(!chatMod.puoAssegnare('superadmin', '', 'ruolo-falso', '', false), 'chat: ruolo inesistente rifiutato');
+ok(chatMod.puoCreareTavolo('admin') && chatMod.puoCreareTavolo('chief') && chatMod.puoCreareTavolo('superadmin'), 'chat: superadmin/admin/chief creano tavoli');
+ok(!chatMod.puoCreareTavolo('agente') && !chatMod.puoCreareTavolo('esterno'), 'chat: agente ed esterno non creano tavoli');
+ok(chatMod.puoGestireRuoli('admin') && chatMod.puoGestireRuoli('superadmin') && !chatMod.puoGestireRuoli('chief'), 'chat: solo superadmin e admin gestiscono i ruoli');
 ok(chatMod.nomeUtenteValido('rossi.trattativa'), 'chat: nome utente valido');
-ok(!chatMod.nomeUtenteValido('A'), 'chat: nome troppo corto rifiutato');
-ok(!chatMod.nomeUtenteValido('ciao ciao'), 'chat: nome con spazi rifiutato');
-ok(!chatMod.nomeUtenteValido('nome/strano'), 'chat: nome con caratteri non ammessi rifiutato');
+ok(!chatMod.nomeUtenteValido('A') && !chatMod.nomeUtenteValido('ciao ciao') && !chatMod.nomeUtenteValido('nome/strano'), 'chat: nomi non validi rifiutati');
 
 /* MAC di registrazione: stesso schema di create_user.sh (nonce\0user\0pass\0admin) */
 const macTest = chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', false, 'segreto');
@@ -954,6 +970,11 @@ ok(chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', true, 'segreto'
 
 /* ---------- esito ---------- */
 
-console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
-console.log(passed + ' test superati, ' + failures + ' falliti');
-process.exit(failures ? 1 : 0);
+t24Async.then(() => {
+  console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
+  console.log(passed + ' test superati, ' + failures + ' falliti');
+  process.exit(failures ? 1 : 0);
+}).catch(err => {
+  console.error('Errore nei test chat (sezione 24):', err && err.message ? err.message : err);
+  process.exit(1);
+});

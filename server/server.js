@@ -999,7 +999,7 @@ const praticaStore = pratiche.createPraticaStore();
 const signedStore = invite.createSignedStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
-/* V6 Chat (chat agenti): homeserver, livelli (admin/chief/agente) e shared
+/* V6 Chat (chat agenti): homeserver, bot per il registro dei ruoli e shared
  * secret per creare gli account esterni delle controparti. */
 const CHAT_HOMESERVER = process.env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
 const V6CHAT_REGISTRATION_SECRET = process.env.V6CHAT_REGISTRATION_SECRET;
@@ -1016,17 +1016,81 @@ async function handleChatUtente(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
-  const ruolo = chatMod.ruoloDi(process.env, chk.utente);
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const ruolo = dettaglio.ruolo;
   const out = {
     ok: true,
     utente: chk.utente,
     ruolo,
+    reparto: dettaglio.reparto || '',
     puoCreareTavolo: chatMod.puoCreareTavolo(ruolo),
-    puoCreareEsterni: chatMod.puoCreareEsterni(ruolo)
+    puoCreareEsterni: chatMod.puoCreareEsterni(ruolo),
+    puoGestireRuoli: chatMod.puoGestireRuoli(ruolo)
   };
-  /* La rubrica (chi esiste e con che livello) serve a chi puo' comporre i tavoli. */
-  if (out.puoCreareTavolo) out.contatti = chatMod.listaUtenti(process.env);
+  /* La rubrica (chi esiste e con che livello) serve a chi compone i tavoli. */
+  if (out.puoCreareTavolo) {
+    const registro = await chatMod.leggiRegistro(process.env);
+    const contatti = new Map();
+    for (const voce of chatMod.listaFondazione(process.env)) contatti.set(voce.utente, voce);
+    if (registro) {
+      for (const [u, v] of registro) {
+        if (!contatti.has(u)) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto });
+      }
+    }
+    /* L'amministratore di reparto vede la rubrica del proprio reparto; il
+     * superadmin vede tutto. */
+    out.contatti = [...contatti.values()].filter((c) => {
+      if (ruolo === 'superadmin') return true;
+      return !c.reparto || c.reparto === out.reparto || c.ruolo === 'superadmin';
+    });
+  }
+  /* Statistiche organizzazione: superadmin vede tutti i reparti, l'amministratore
+   * il proprio (i suoi chief e i loro tavoli con quante chat contengono). */
+  if (out.puoGestireRuoli) {
+    out.organizzazione = await chatMod.statisticheOrganizzazione(
+      process.env,
+      ruolo === 'superadmin' ? null : out.reparto
+    );
+  }
   return sendJson(res, 200, out);
+}
+
+/* Assegnazione ruolo dall'app (niente piu' env per i ruoli): superadmin tutto,
+ * amministratore di reparto solo chief/agente/esterno del proprio reparto. */
+async function handleChatRuolo(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const target = chatMod.normalizzaUtente(payload && payload.utente);
+  const nuovoRuolo = String((payload && payload.ruolo) || '').trim();
+  const nuovoReparto = String((payload && payload.reparto) || '').trim();
+  if (!target || !chatMod.ruoloValido(nuovoRuolo)) {
+    return sendJson(res, 400, { ok: false, error: 'Utente o ruolo non validi' });
+  }
+  const richiedente = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!chatMod.puoGestireRuoli(richiedente.ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore assegnano i ruoli' });
+  }
+  const targetDettaglio = await chatMod.dettaglioUtente(process.env, target);
+  if (target === chk.utente && nuovoRuolo !== richiedente.ruolo) {
+    return sendJson(res, 400, { ok: false, error: 'Non puoi modificare il tuo stesso ruolo' });
+  }
+  if (!chatMod.puoAssegnare(richiedente.ruolo, richiedente.reparto, nuovoRuolo, nuovoReparto, targetDettaglio.fondazione)) {
+    return sendJson(res, 403, { ok: false, error: 'Non puoi assegnare questo ruolo in questo reparto' });
+  }
+  const scritto = await chatMod.scriviRuoloRegistro(process.env, target, nuovoRuolo, nuovoReparto, chk.utente);
+  if (!scritto.ok) {
+    return sendJson(res, 502, { ok: false, error: 'Scrittura del registro non riuscita: ' + scritto.motivo });
+  }
+  console.log(`Ruolo assegnato: ${target} -> ${nuovoRuolo} (${nuovoReparto || 'nessun reparto'}) da ${chk.utente}`);
+  return sendJson(res, 200, { ok: true, utente: target, ruolo: nuovoRuolo, reparto: nuovoReparto });
 }
 
 async function handleChatUtenteCrea(req, res) {
@@ -1048,7 +1112,8 @@ async function handleChatUtenteCrea(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
-  const ruolo = chatMod.ruoloDi(process.env, chk.utente);
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const ruolo = dettaglio.ruolo;
   if (!chatMod.puoCreareEsterni(ruolo)) {
     return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e chief agent possono creare account esterni' });
   }
@@ -1066,6 +1131,9 @@ async function handleChatUtenteCrea(req, res) {
     return sendJson(res, 502, { ok: false, error: 'Creazione account non riuscita sul server chat: ' + creato.motivo });
   }
   console.log(`Account esterno creato ${creato.utente} da ${chk.utente} (${ruolo})`);
+  /* La controparte entra nel registro come 'esterno' nel reparto di chi la
+   * crea: l'app le mostrera' solo il tavolo bianco e la sua chat. */
+  await chatMod.scriviRuoloRegistro(process.env, creato.utente, 'esterno', dettaglio.reparto || '', chk.utente).catch(() => null);
   return sendJson(res, 200, { ok: true, utente: creato.utente });
 }
 
@@ -1322,6 +1390,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente') {
     return handleChatUtente(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/ruolo') {
+    return handleChatRuolo(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
     return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
