@@ -13,5 +13,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Installa le dipendenze del server
+        run: npm ci
+        working-directory: server
       - name: Sintassi e test
         run: node tests/run-tests.js
