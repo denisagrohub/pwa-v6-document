@@ -3,6 +3,7 @@
 'use strict';
 
 const http = require('http');
+const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
 const os = require('os');
@@ -288,9 +289,15 @@ async function handleAppInvite(req, res) {
     to: payload.email,
     fields: payload.fields,
     days: v.days,
-    requireIdentity: v.requireIdentity
+    requireIdentity: v.requireIdentity,
+    neg: !v.negoziazione ? false : undefined,
+    seq: v.seq,
+    signers: v.signers
   });
   inviteStore.save(minted.jti, v.bytes, minted.exp);
+  /* Base per l'assemblaggio del documento finale (Fase B): il PDF inviato e'
+   * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
+  signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp);
   try {
     fs.writeFileSync(inviteTmpPath(minted.jti), v.bytes);
   } catch (_) { /* best-effort: resta la RAM */ }
@@ -350,7 +357,13 @@ async function handleInviteVerify(req, res) {
     requireIdentity: !!p.idauth,
     identityActive: IDENTITY_CONFIGURED,
     identityVerified: !!(p.idauth && identityStore.get(p.jti)),
-    notifyTo: INVITE_NOTIFY_EMAIL || undefined
+    notifyTo: INVITE_NOTIFY_EMAIL || undefined,
+    /* Fase B: stato autorevole della pratica (gate firma), negoziazione
+     * consentita e posizione nel routing multi-firmatario. */
+    stato: (praticaStore.resolve(p.doc) || {}).stato || '',
+    negoziazione: !!p.neg,
+    seq: Number(p.seq) || 1,
+    signers: Number(p.signers) || 1
   });
 }
 
@@ -437,6 +450,18 @@ async function handleInviteEvent(req, res) {
       return sendJson(res, 403, { ok: false, error: 'Verifica dell\u2019identit\u00e0 richiesta ma non completata' });
     }
   }
+  const prevEvents = eventStore.list(p.doc);
+  /* Idempotenza: ritenti dell'invio non duplicano l'evento dello stesso
+   * firmatario (l'evento e' unico per email per documento). */
+  if (prevEvents.some((e) => e.email === p.to)) {
+    return sendJson(res, 200, { ok: true, n: prevEvents.length, events: prevEvents });
+  }
+  /* Routing ordinato (Fase B): chi ha seq N firma solo dopo N-1 eventi
+   * apposti da chi lo precede. */
+  const seq = Number(p.seq) || 1;
+  if (seq > 1 && prevEvents.length < seq - 1) {
+    return sendJson(res, 409, { ok: false, error: 'Ordine di firma: mancano ' + (seq - 1 - prevEvents.length) + ' firma/e prima della tua.' });
+  }
   const ev = {
     email: p.to,
     ip,
@@ -468,6 +493,224 @@ async function handleInviteEvents(req, res) {
     return sendJson(res, check.status, check.body);
   }
   return sendJson(res, 200, { ok: true, events: eventStore.list(check.payload.doc) });
+}
+
+/* ---------- Fase B: stato autorevole, firmati salvati, documento finale ---------- */
+
+/* Cambio di stato della pratica (solo token admin): il gate firma di V6 Sign
+ * legge lo stato dalla verify, quindi l'approvazione della negoziazione qui
+ * riapre la firma in modo autorevole. */
+async function handlePraticaStato(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Pratiche non configurate sul server' });
+  }
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (!access.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso)' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const sha256 = typeof payload.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(payload.sha256)
+    ? payload.sha256.toLowerCase() : '';
+  if (!sha256) return sendJson(res, 400, { ok: false, error: 'sha256 mancante o non valido' });
+  if (!pratiche.STATI.includes(payload.stato)) {
+    return sendJson(res, 400, { ok: false, error: 'stato non valido' });
+  }
+  const out = praticaStore.setStato(sha256, payload.stato, Date.now() + pratiche.praticaTtlDays(process.env) * 86400000);
+  if (!out) {
+    return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
+  }
+  console.log('Stato pratica ' + sha256.slice(0, 8) + ' -> ' + out.stato);
+  return sendJson(res, 200, { ok: true, stato: out.stato });
+}
+
+/* Salvataggio del firmato pre-certificato di UN firmatario (col token del suo
+ * invito): firma bloccata se la pratica e' in negoziazione; quando hanno
+ * caricato tutti (payload.signers) si tenta l'assemblaggio del documento
+ * finale unico. La copia via email resta la via principale: questo e' l'archivio
+ * che permette il documento completo e il download dal done. */
+async function handleInviteSigned(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu’ tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = checkInviteToken(payload);
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const p = check.payload;
+  const san = invite.sanitizeSignedInput(payload);
+  if (!san) return sendJson(res, 400, { ok: false, error: 'Firmato non valido (PDF, impronta o firme)' });
+  const rec = praticaStore.resolve(p.doc);
+  if (rec && rec.stato === 'in_negoziazione') {
+    return sendJson(res, 409, { ok: false, error: 'Firma bloccata: il documento è in negoziazione. Attendi la versione approvata.' });
+  }
+  const uploaded = signedStore.put(p.doc, p.to, {
+    bytes: san.bytes,
+    signedSha256: san.signedSha256,
+    answers: san.answers,
+    signs: san.signs
+  }, Number(p.exp) || 0);
+  const total = Math.max(Number(p.signers) || 1, 1);
+  let finalReady = false;
+  if (uploaded >= total) {
+    finalReady = await assembleFinal(p.doc, p.name);
+  }
+  console.log('Firmato salvato per ' + p.name + ' (' + p.to + '): ' + uploaded + '/' + total + (finalReady ? ' — documento finale assemblato' : ''));
+  return sendJson(res, 200, { ok: true, uploaded, total, finalReady });
+}
+
+/* Assemblaggio del documento finale unico: PDF base + risposte e firme di
+ * tutti i firmatari (riga di audit inclusa) + pagina di certificato con la
+ * catena degli eventi del server. Poi notifica email a tutti i firmatari e
+ * all'amministrazione. Richiede pdf-lib e il base in RAM: se mancano (dip.
+ * non installata o riavvio che ha svuotato la RAM) l'assemblaggio salta —
+ * fail-open, le copie firmate individuali restano inviate via email. */
+async function assembleFinal(docSha, docName) {
+  let pdfLib;
+  try { pdfLib = require('pdf-lib'); } catch (_) {
+    console.warn('Assemblaggio: pdf-lib non installata sul server, salto il documento finale');
+    return false;
+  }
+  const base = signedStore.base(docSha);
+  if (!base) {
+    console.warn('Assemblaggio: PDF base non disponibile (riavvio?) per ' + docSha.slice(0, 8));
+    return false;
+  }
+  try {
+    const { PDFDocument, StandardFonts, rgb } = pdfLib;
+    const doc = await PDFDocument.load(base, { ignoreEncryption: true });
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (const s of signedStore.signers(docSha)) {
+      const form = doc.getForm();
+      for (const [name, value] of Object.entries(s.answers || {})) {
+        try {
+          const field = form.getField(name);
+          if (!field) continue;
+          const ctor = field.constructor.name;
+          if (ctor === 'PDFTextField') {
+            try { field.setText(value); } catch (_) { field.setText(value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')); }
+          } else if (ctor === 'PDFCheckBox') {
+            if (value === 'Sì' || value === 'Si') field.check(); else field.uncheck();
+          } else if (ctor === 'PDFDropdown' || ctor === 'PDFRadioGroup' || ctor === 'PDFOptionList') {
+            field.select(value);
+          }
+        } catch (_) { /* campo estraneo al base: si prosegue */ }
+      }
+      for (const sign of s.signs || []) {
+        try {
+          const page = doc.getPages()[sign.pageIndex];
+          if (!page) continue;
+          const img = await doc.embedPng(sign.png);
+          const x = sign.rect[0], y = sign.rect[1], w = sign.rect[2], h = sign.rect[3];
+          const pad = Math.max(Math.min(w, h) * 0.06, 1);
+          page.drawImage(img, { x: x + pad, y: y + pad, width: Math.max(w - pad * 2, 1), height: Math.max(h - pad * 2, 1) });
+          const stamp = 'Firmato elettronicamente con V6 Sign - ' + s.email + ' - ' +
+            new Date(s.at).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+          page.drawText(stamp, { x: 40, y: 24, size: 7.5, font, color: rgb(0.45, 0.45, 0.55) });
+        } catch (_) { /* firma singola non blocca il resto */ }
+      }
+    }
+    /* Certificato server: numero, documento, firmatari con IP e ordine, radice. */
+    const finalBytes = Buffer.from(await doc.save());
+    const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
+    const rnd = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const cid = 'V6S-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + rnd;
+    const issued = new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+    const genesis = crypto.createHash('sha256').update(cid + signedSha).digest('hex');
+    const events = eventStore.list(docSha);
+    let evHash = genesis;
+    for (const ev of events) {
+      evHash = crypto.createHash('sha256').update(JSON.stringify(ev) + evHash).digest('hex');
+    }
+    const root = crypto.createHash('sha256').update(signedSha + evHash + issued + cid).digest('hex');
+    const cert = doc.addPage([595.28, 841.89]);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    let y = 800;
+    const line = (t, f, s, col) => { cert.drawText(String(t), { x: 48, y, size: s, font: f || font, color: col || rgb(0.1, 0.12, 0.11) }); y -= s + 6; };
+    line('CERTIFICATO DI FIRMA V6 — ' + cid, bold, 13);
+    line('Emesso il ' + issued + ' (UTC) dal server V6', font, 8, rgb(0.42, 0.48, 0.45));
+    y -= 8;
+    line('Documento: ' + docName, bold, 10);
+    line('SHA-256 firmato: ' + signedSha, font, 7.5);
+    line('Firmatari (' + events.length + '):', bold, 10);
+    for (const ev of events) {
+      line('  ' + (ev.n || '') + '. ' + ev.email + ' — ' + ev.signed_at + ' — IP ' + ev.ip, font, 8.5);
+      line('     metodo: ' + ev.method, font, 7, rgb(0.42, 0.48, 0.45));
+    }
+    y -= 6;
+    line('Catena di hash (genesis): ' + genesis, font, 7);
+    line('Ultimo hash evento: ' + evHash, font, 7);
+    line('Radice del certificato: ' + root, bold, 7.5);
+    line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
+    const outBytes = Buffer.from(await doc.save());
+    signedStore.setFinal(docSha, outBytes);
+    /* Notifica finale: documento completo a tutti i firmatari e all'amministrazione. */
+    if (EMAIL_READY) {
+      const dest = [...new Set(signedStore.signers(docSha).map((s) => s.email)
+        .concat(INVITE_NOTIFY_EMAIL ? [INVITE_NOTIFY_EMAIL] : []))];
+      const safe = invite.safePdfFilename((docName || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
+      try {
+        await sendEmail({
+          from: SMTP_FROM,
+          to: dest,
+          subject: 'Documento completato — tutte le firme apposte — ' + docName,
+          text: 'Tutti i firmatari hanno apposto la firma su “' + docName + '”.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + cid + ').',
+          attachments: [{ filename: safe, content: outBytes }]
+        });
+        console.log('Email documento completo inviata a ' + dest.join(', '));
+      } catch (err) {
+        console.error('Email documento completo fallita:', err.message);
+      }
+    }
+    return true;
+  } catch (err) {
+    console.error('Assemblaggio fallito per ' + docSha.slice(0, 8) + ':', err.message);
+    return false;
+  }
+}
+
+/* Documento finale unico (tutte le firme + certificato server): il token resta
+ * valido anche gia' consumato — chi ha firmato ha diritto alla sua copia. */
+async function handleInviteFinal(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu’ tardi' });
+  }
+  const token = new URL(req.url, 'http://x').searchParams.get('token');
+  const check = invite.verifyInviteToken(token, APP_TOKEN_SECRET);
+  if (!check.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Invito non valido (' + check.reason + ')' });
+  }
+  const fin = signedStore.getFinal(check.payload.doc);
+  if (!fin || !fin.bytes) {
+    return sendJson(res, 404, { ok: false, error: 'Documento finale non ancora disponibile' });
+  }
+  const safe = invite.safePdfFilename((check.payload.name || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': fin.bytes.length,
+    'Content-Disposition': 'inline; filename="' + safe + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(fin.bytes);
 }
 
 /* ---------- Fase 2 — autenticazione SPID/CIE via proxy OIDC ---------- */
@@ -667,7 +910,7 @@ async function handlePraticaResolve(req, res) {
   if (!rec) {
     return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
   }
-  return sendJson(res, 200, { ok: true, via: who.via, pratica: { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome } });
+  return sendJson(res, 200, { ok: true, via: who.via, pratica: { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome, stato: rec.stato || '' } });
 }
 
 async function handlePraticaComment(req, res) {
@@ -703,6 +946,15 @@ async function handlePraticaComment(req, res) {
   if (!saved) {
     return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
   }
+  /* Mirror autorevole del ciclo di vita (Fase B): la richiesta della controparte
+   * su una versione in firma riporta la pratica in negoziazione ANCHE sul
+   * server, cosi' il gate firma di V6 Sign si chiude da solo. */
+  if (autore === 'controparte') {
+    const rec = praticaStore.resolve(sha256);
+    if (rec && rec.stato === 'in_firma') {
+      praticaStore.setStato(sha256, 'in_negoziazione', Date.now() + pratiche.praticaTtlDays(process.env) * 86400000);
+    }
+  }
   return sendJson(res, 200, { ok: true, comment: saved });
 }
 
@@ -718,8 +970,8 @@ async function handlePraticaComments(req, res) {
   if (!who.ok) {
     return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso o invito)' });
   }
-  const bound = !!praticaStore.resolve(sha256.toLowerCase());
-  return sendJson(res, 200, { ok: true, via: who.via, bound, comments: praticaStore.listComments(sha256.toLowerCase()) });
+  const rec = praticaStore.resolve(sha256.toLowerCase());
+  return sendJson(res, 200, { ok: true, via: who.via, bound: !!rec, stato: (rec || {}).stato || '', comments: praticaStore.listComments(sha256.toLowerCase()) });
 }
 
 async function handleAppVerify(req, res) {
@@ -742,6 +994,7 @@ const eventStore = invite.createEventStore();
 const identityStore = invite.createIdentityStore();
 const authFlowStore = invite.createAuthFlowStore();
 const praticaStore = pratiche.createPraticaStore();
+const signedStore = invite.createSignedStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 const transporter = nodemailer.createTransport({
@@ -949,6 +1202,15 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/invite/event') {
     return handleInviteEvent(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/invite/signed') {
+    return handleInviteSigned(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/invite/final') {
+    return handleInviteFinal(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/pratica/stato') {
+    return handlePraticaStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/events') {
     return handleInviteEvents(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

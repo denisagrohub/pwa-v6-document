@@ -810,6 +810,73 @@ ok(!!login.parseTotpSecret(gen), 'segreto generato: riese accettato dal parser')
 ok(login.otpauthUri(gen, 'V6', 'admin').startsWith('otpauth://totp/V6%3Aadmin?secret=' + gen), 'otpauth: URI ben formato');
 
 
+/* ---------- [22] Fase B: stato autorevole, seq/signers, firmati salvati ---------- */
+
+console.log('\n[22] Fase B: stato, routing ordinato, documento finale');
+
+/* Token con seq/neg/signers nel payload */
+const fMint = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'secondo@esempio.it', fields: ['firma'], days: 5, now: T0, seq: 2, signers: 3, neg: true });
+const fPay = JSON.parse(Buffer.from(fMint.token.split('.')[0], 'base64url').toString('utf8'));
+ok(fPay.seq === 2 && fPay.signers === 3 && fPay.neg === true, 'mint: seq/signers/neg nel payload del token');
+const fMint2 = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'primo@esempio.it', fields: ['firma'], days: 5, now: T0 });
+const fPay2 = JSON.parse(Buffer.from(fMint2.token.split('.')[0], 'base64url').toString('utf8'));
+ok(fPay2.seq === undefined && fPay2.signers === undefined && fPay2.neg === undefined, 'mint: primo firmatario senza flag extra');
+ok(invite.verifyInviteToken(fMint.token, 'segreto-di-test', T0).ok, 'mint: token con seq resta valido alla verifica');
+
+/* Validazione input invito con seq/signers */
+const baseInput = { email: 'firma@esempio.it', fields: ['firma'], pdfSha256: DOC_SHA, pdfName: 'Contratto.pdf', pdfBase64: Buffer.from('%PDF-test').toString('base64') };
+ok(invite.validateInviteInput(baseInput).seq === 1, 'invito: seq default 1');
+ok(invite.validateInviteInput(Object.assign({}, baseInput, { seq: 2, signers: 3 })).ok, 'invito: seq/signers validi accettati');
+ok(!invite.validateInviteInput(Object.assign({}, baseInput, { seq: 0 })).ok, 'invito: seq 0 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, baseInput, { seq: 2, signers: 1 })).ok, 'invito: signers < seq rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, baseInput, { negoziazione: 'si' })).ok, 'invito: negoziazione non booleana rifiutata');
+ok(invite.validateInviteInput(Object.assign({}, baseInput, { negoziazione: false })).negoziazione === false, 'invito: negoziazione false accettata');
+
+/* Stato autorevole nella pratica */
+ok(pratiche.validateBindInput(Object.assign({}, bindOk, { stato: 'in_negoziazione' })).stato === 'in_negoziazione', 'bind: stato in_negoziazione accettato');
+ok(pratiche.validateBindInput(Object.assign({}, bindOk, { stato: 'in-volo' })).ok === false, 'bind: stato sconosciuto rifiutato');
+let pClockB = T0;
+const pStoreB = pratiche.createPraticaStore(() => pClockB);
+const pExpB = T0 + 60 * 86400000;
+pStoreB.bind(pratiche.validateBindInput(Object.assign({}, bindOk, { stato: 'in_negoziazione' })), pExpB);
+ok(pStoreB.resolve(DOC_SHA).stato === 'in_negoziazione', 'store: stato del bind conservato');
+ok(pStoreB.setStato(DOC_SHA, 'in_firma', pExpB).stato === 'in_firma', 'store: setStato aggiorna');
+ok(pStoreB.setStato('b'.repeat(64), 'in_firma', pExpB) === null, 'store: setStato su sha sconosciuto -> null');
+ok(pStoreB.setStato(DOC_SHA, 'in-volo', pExpB) === null, 'store: setStato con valore non valido -> null');
+
+/* Store dei firmati e documento finale */
+let sClock = T0;
+const sStore = invite.createSignedStore(() => sClock);
+const sExp = T0 + 5 * 86400000;
+const pdfBytesFaseB = Buffer.from('%PDF-base');
+sStore.putBase(DOC_SHA, pdfBytesFaseB, sExp);
+ok(sStore.base(DOC_SHA).equals(pdfBytesFaseB), 'signed: base salvato e rileto');
+ok(sStore.count(DOC_SHA) === 0, 'signed: nessun firmatario ancora');
+sStore.put(DOC_SHA, 'a@e.it', { bytes: pdfBytesFaseB, signedSha256: 'c'.repeat(64), answers: { campo: 'valore' }, signs: [] }, sExp);
+ok(sStore.count(DOC_SHA) === 1, 'signed: primo firmatario registrato');
+sStore.put(DOC_SHA, 'b@e.it', { bytes: pdfBytesFaseB, signedSha256: 'd'.repeat(64), answers: {}, signs: [] }, sExp);
+ok(sStore.count(DOC_SHA) === 2, 'signed: secondo firmatario registrato');
+ok(sStore.signers(DOC_SHA).map((s) => s.email).sort().join(',') === 'a@e.it,b@e.it', 'signed: lista firmatari completa');
+sStore.setFinal(DOC_SHA, Buffer.from('%PDF-finale'), sExp);
+ok(sStore.getFinal(DOC_SHA).bytes.equals(Buffer.from('%PDF-finale')), 'signed: documento finale conservato');
+sClock = sExp + 1;
+ok(sStore.getFinal(DOC_SHA) === null && sStore.base(DOC_SHA) === null, 'signed: sweep svuota tutto alla scadenza');
+
+/* Sanitizzazione upload firmato */
+const png1px = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const signedOk = invite.sanitizeSignedInput({
+  pdfBase64: Buffer.from('%PDF-firmato').toString('base64'),
+  signedSha256: 'a'.repeat(64),
+  answers: { referral_numero: '42' },
+  signs: [{ name: 'FirmaCliente', pageIndex: 0, rect: [50, 700, 150, 50], pngBase64: png1px.toString('base64') }]
+});
+ok(!!signedOk && signedOk.signs.length === 1 && signedOk.signs[0].name === 'FirmaCliente', 'signed: upload valido accettato');
+ok(!!signedOk && signedOk.answers.referral_numero === '42', 'signed: risposte sanificate');
+ok(invite.sanitizeSignedInput({ pdfBase64: '###', signedSha256: 'a'.repeat(64) }) === null, 'signed: PDF non decodificabile rifiutato');
+ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'corto' }) === null, 'signed: impronta non valida rifiutata');
+ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'a'.repeat(64), signs: [{ name: 'x', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: '###' }] }).signs.length === 0, 'signed: firma con PNG non valido scartata');
+
+
 /* ---------- esito ---------- */
 
 console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
