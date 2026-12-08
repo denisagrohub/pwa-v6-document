@@ -1,0 +1,41 @@
+name: Crea utente Synapse
+
+on:
+  workflow_dispatch:
+    inputs:
+      homeserver:
+        description: 'Homeserver (es. https://v6chat-synapse.onrender.com)'
+        required: true
+        default: 'https://v6chat-synapse.onrender.com'
+      secret:
+        description: 'registration_shared_secret di Synapse'
+        required: true
+      utente:
+        description: 'Nome utente (es. v6bot o denis.deste)'
+        required: true
+      password:
+        description: 'Password (min 8 caratteri)'
+        required: true
+      admin:
+        description: 'Admin del server? (si SOLO per il bot)'
+        type: choice
+        options: ['no', 'si']
+        default: 'no'
+
+jobs:
+  crea:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Crea utente e stampa le env
+        run: |
+          if [ "${{ inputs.admin }}" = "si" ]; then FLAG="--admin"; else FLAG=""; fi
+          node scripts/crea-utente-synapse.js \
+            "${{ inputs.homeserver }}" \
+            "${{ inputs.secret }}" \
+            "${{ inputs.utente }}" \
+            "${{ inputs.password }}" \
+            $FLAG
