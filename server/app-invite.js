@@ -43,9 +43,16 @@ function randomJti() {
   return crypto.randomBytes(JTI_BYTES).toString('hex');
 }
 
+const SEQ_MAX = 20;
+const SIGNS_MAX = 10;
+const PNG_MAX_BYTES = 3 * 1024 * 1024;
+const ID_MAX_LOCAL = 120;
+
 /* Conia il token invito: payload { typ, jti, doc, name, to, fields, iat, exp } firmato
  * con APP_TOKEN_SECRET (lo stesso segreto dei token di accesso). Nessun database.
- * Con requireIdentity il payload porta idauth: true (obbligo verifica identita' SPID/CIE). */
+ * Con requireIdentity il payload porta idauth: true (obbligo verifica identita' SPID/CIE).
+ * Firma multi-ordinata: seq = posizione del firmatario (1-based), signers = totale
+ * firmatari attesi sul documento, neg = negoziazione consentita prima della firma. */
 function mintInviteToken(opts) {
   const t = Number.isFinite(opts && opts.now) ? opts.now : Date.now();
   const days = Number(opts.days) > 0 ? Number(opts.days) : INVITE_DAYS_DEFAULT;
@@ -62,6 +69,9 @@ function mintInviteToken(opts) {
     exp
   };
   if (opts.requireIdentity) payload.idauth = true;
+  if (opts.neg) payload.neg = true;
+  if (Number.isInteger(opts.seq) && opts.seq > 1) payload.seq = Math.min(opts.seq, SEQ_MAX);
+  if (Number.isInteger(opts.signers) && opts.signers > 1) payload.signers = Math.min(opts.signers, SEQ_MAX);
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   return { token: body + '.' + hmacSign(opts.secret, body), jti, iat: t, exp };
 }
@@ -171,7 +181,121 @@ function validateInviteInput(input) {
   if (typeof requireIdentity !== 'boolean') {
     return { ok: false, error: 'requireIdentity non valido (booleano atteso)' };
   }
-  return { ok: true, bytes, days, requireIdentity };
+  /* Fase B: negoziazione pre-firma, routing ordinato multi-firmatario. */
+  const negoziazione = input.negoziazione === undefined ? true : input.negoziazione;
+  if (typeof negoziazione !== 'boolean') {
+    return { ok: false, error: 'negoziazione non valido (booleano atteso)' };
+  }
+  const seq = input.seq === undefined || input.seq === null || input.seq === '' ? 1 : Number(input.seq);
+  if (!Number.isInteger(seq) || seq < 1 || seq > SEQ_MAX) {
+    return { ok: false, error: 'seq non valido: intero da 1 a ' + SEQ_MAX };
+  }
+  const signers = input.signers === undefined || input.signers === null || input.signers === '' ? Math.max(seq, 1) : Number(input.signers);
+  if (!Number.isInteger(signers) || signers < 1 || signers > SEQ_MAX || signers < seq) {
+    return { ok: false, error: 'signers non valido: intero da 1 a ' + SEQ_MAX + ', non inferiore a seq' };
+  }
+  return { ok: true, bytes, days, requireIdentity, negoziazione, seq, signers };
+}
+
+/* Input di POST /app/invite/signed: il firmato pre-certificato di QUESTO
+ * firmatario + le firme (nome campo, pagina, rettangolo, PNG ritagliato) e le
+ * risposte ai campi, per l'assemblaggio lato server del documento finale
+ * unico. Limiti stretti: e' input di client non fidati. */
+function sanitizeSignedInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const bytes = decodePdfBase64(raw.pdfBase64);
+  if (!bytes) return null;
+  const signedSha256 = typeof raw.signedSha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(raw.signedSha256)
+    ? raw.signedSha256.toLowerCase() : '';
+  if (!signedSha256) return null;
+  const answers = {};
+  if (raw.answers && typeof raw.answers === 'object' && !Array.isArray(raw.answers)) {
+    for (const [k, v] of Object.entries(raw.answers).slice(0, 50)) {
+      const key = String(k).trim().slice(0, ID_MAX_LOCAL);
+      const val = String(v == null ? '' : v).slice(0, 2000);
+      if (key && val) answers[key] = val;
+    }
+  }
+  const signs = [];
+  if (Array.isArray(raw.signs)) {
+    for (const s of raw.signs.slice(0, SIGNS_MAX)) {
+      if (!s || typeof s !== 'object') continue;
+      const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, ID_MAX_LOCAL) : '';
+      const png = decodePdfBase64(s.pngBase64);
+      const pageIndex = Number.isInteger(s.pageIndex) && s.pageIndex >= 0 && s.pageIndex <= 999 ? s.pageIndex : -1;
+      const rect = Array.isArray(s.rect) && s.rect.length === 4 && s.rect.every((n) => Number.isFinite(n) && n >= -1 && n <= 100000)
+        ? s.rect.map((n) => Number(n)) : null;
+      if (!name || !png || png.length > PNG_MAX_BYTES || pageIndex < 0 || !rect) continue;
+      signs.push({ name, pageIndex, rect, png });
+    }
+  }
+  return { bytes, signedSha256, answers, signs };
+}
+
+/* Store dei firmati per documento (Fase B): base PDF per l'assemblaggio,
+ * firmato pre-certificato di ciascun firmatario e documento finale unico.
+ * Memoria volatile con TTL come gli altri store: su Render free un riavvio la
+ * svuota e l'assemblaggio salta (fail-open, le email restano inviate). */
+function createSignedStore(clock) {
+  const byDoc = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sweep() {
+    const t = now();
+    for (const [doc, rec] of byDoc) if (t > rec.exp) byDoc.delete(doc);
+  }
+  return {
+    putBase(doc, bytes, exp) {
+      sweep();
+      if (typeof doc !== 'string' || !doc || !Buffer.isBuffer(bytes)) return;
+      const rec = byDoc.get(doc) || { byEmail: new Map(), exp: 0 };
+      rec.base = bytes;
+      if (Number(exp) > rec.exp) rec.exp = Number(exp);
+      byDoc.set(doc, rec);
+    },
+    put(doc, email, entry, exp) {
+      sweep();
+      if (typeof doc !== 'string' || !doc || !entry) return null;
+      const rec = byDoc.get(doc) || { byEmail: new Map(), exp: 0 };
+      rec.byEmail.set(email, Object.assign({ at: now() }, entry));
+      if (Number(exp) > rec.exp) rec.exp = Number(exp);
+      byDoc.set(doc, rec);
+      return rec.byEmail.size;
+    },
+    count(doc) {
+      sweep();
+      const rec = byDoc.get(doc);
+      return rec ? rec.byEmail.size : 0;
+    },
+    base(doc) {
+      sweep();
+      const rec = byDoc.get(doc);
+      return rec && rec.base ? rec.base : null;
+    },
+    signers(doc) {
+      sweep();
+      const rec = byDoc.get(doc);
+      return rec ? [...rec.byEmail.entries()].map(([email, e]) => Object.assign({ email }, e)) : [];
+    },
+    setFinal(doc, bytes, exp) {
+      sweep();
+      const rec = byDoc.get(doc);
+      if (!rec) return;
+      rec.final = { bytes, at: now() };
+      if (Number(exp) > rec.exp) rec.exp = Number(exp);
+    },
+    getFinal(doc) {
+      sweep();
+      const rec = byDoc.get(doc);
+      return rec && rec.final ? rec.final : null;
+    },
+    sizes() {
+      sweep();
+      let entries = 0;
+      let finals = 0;
+      for (const rec of byDoc.values()) { entries += rec.byEmail.size; if (rec.final) finals++; }
+      return { docs: byDoc.size, entries, finals };
+    }
+  };
 }
 
 function escapeHtml(s) {
@@ -443,10 +567,12 @@ module.exports = {
   PDFNAME_MAX,
   PDF_MAX_BYTES,
   TOKEN_TYPE,
+  SEQ_MAX,
   createAuthFlowStore,
   createEventStore,
   createIdentityStore,
   createInviteStore,
+  createSignedStore,
   decodePdfBase64,
   formatDeadline,
   inviteEmailHtml,
@@ -456,6 +582,7 @@ module.exports = {
   safePdfFilename,
   sanitizeEventInput,
   sanitizeIdentityAttestation,
+  sanitizeSignedInput,
   utcTimestamp,
   validateInviteInput,
   verifyIdToken,

@@ -3,6 +3,7 @@
 'use strict';
 
 const http = require('http');
+const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
 const os = require('os');
@@ -12,6 +13,9 @@ const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
 const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
+const sendMod = require('./app-send.js');
+const chatMod = require('./app-chat.js');
+const debriefMod = require('./app-debrief.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -45,7 +49,7 @@ const SMTP_FROM = process.env.SMTP_FROM || SMTP_USER;
 /* Brevo API HTTPS (porta 443): i servizi free di Render bloccano le porte SMTP
  * 25/465/587 in uscita dal 26/9/2025, quindi l'invio via SMTP non puo' partire. */
 const BREVO_API_KEY = process.env.BREVO_API_KEY;
-const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+const BREVO_API_URL = process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email';
 
 if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
   console.error('Configurazione SMTP mancante: imposta SMTP_HOST, SMTP_USER, SMTP_PASS (vedi .env.example).');
@@ -288,9 +292,15 @@ async function handleAppInvite(req, res) {
     to: payload.email,
     fields: payload.fields,
     days: v.days,
-    requireIdentity: v.requireIdentity
+    requireIdentity: v.requireIdentity,
+    neg: !v.negoziazione ? false : undefined,
+    seq: v.seq,
+    signers: v.signers
   });
   inviteStore.save(minted.jti, v.bytes, minted.exp);
+  /* Base per l'assemblaggio del documento finale (Fase B): il PDF inviato e'
+   * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
+  signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp);
   try {
     fs.writeFileSync(inviteTmpPath(minted.jti), v.bytes);
   } catch (_) { /* best-effort: resta la RAM */ }
@@ -350,7 +360,13 @@ async function handleInviteVerify(req, res) {
     requireIdentity: !!p.idauth,
     identityActive: IDENTITY_CONFIGURED,
     identityVerified: !!(p.idauth && identityStore.get(p.jti)),
-    notifyTo: INVITE_NOTIFY_EMAIL || undefined
+    notifyTo: INVITE_NOTIFY_EMAIL || undefined,
+    /* Fase B: stato autorevole della pratica (gate firma), negoziazione
+     * consentita e posizione nel routing multi-firmatario. */
+    stato: (praticaStore.resolve(p.doc) || {}).stato || '',
+    negoziazione: !!p.neg,
+    seq: Number(p.seq) || 1,
+    signers: Number(p.signers) || 1
   });
 }
 
@@ -437,6 +453,18 @@ async function handleInviteEvent(req, res) {
       return sendJson(res, 403, { ok: false, error: 'Verifica dell\u2019identit\u00e0 richiesta ma non completata' });
     }
   }
+  const prevEvents = eventStore.list(p.doc);
+  /* Idempotenza: ritenti dell'invio non duplicano l'evento dello stesso
+   * firmatario (l'evento e' unico per email per documento). */
+  if (prevEvents.some((e) => e.email === p.to)) {
+    return sendJson(res, 200, { ok: true, n: prevEvents.length, events: prevEvents });
+  }
+  /* Routing ordinato (Fase B): chi ha seq N firma solo dopo N-1 eventi
+   * apposti da chi lo precede. */
+  const seq = Number(p.seq) || 1;
+  if (seq > 1 && prevEvents.length < seq - 1) {
+    return sendJson(res, 409, { ok: false, error: 'Ordine di firma: mancano ' + (seq - 1 - prevEvents.length) + ' firma/e prima della tua.' });
+  }
   const ev = {
     email: p.to,
     ip,
@@ -468,6 +496,224 @@ async function handleInviteEvents(req, res) {
     return sendJson(res, check.status, check.body);
   }
   return sendJson(res, 200, { ok: true, events: eventStore.list(check.payload.doc) });
+}
+
+/* ---------- Fase B: stato autorevole, firmati salvati, documento finale ---------- */
+
+/* Cambio di stato della pratica (solo token admin): il gate firma di V6 Sign
+ * legge lo stato dalla verify, quindi l'approvazione della negoziazione qui
+ * riapre la firma in modo autorevole. */
+async function handlePraticaStato(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Pratiche non configurate sul server' });
+  }
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (!access.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso)' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const sha256 = typeof payload.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(payload.sha256)
+    ? payload.sha256.toLowerCase() : '';
+  if (!sha256) return sendJson(res, 400, { ok: false, error: 'sha256 mancante o non valido' });
+  if (!pratiche.STATI.includes(payload.stato)) {
+    return sendJson(res, 400, { ok: false, error: 'stato non valido' });
+  }
+  const out = praticaStore.setStato(sha256, payload.stato, Date.now() + pratiche.praticaTtlDays(process.env) * 86400000);
+  if (!out) {
+    return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
+  }
+  console.log('Stato pratica ' + sha256.slice(0, 8) + ' -> ' + out.stato);
+  return sendJson(res, 200, { ok: true, stato: out.stato });
+}
+
+/* Salvataggio del firmato pre-certificato di UN firmatario (col token del suo
+ * invito): firma bloccata se la pratica e' in negoziazione; quando hanno
+ * caricato tutti (payload.signers) si tenta l'assemblaggio del documento
+ * finale unico. La copia via email resta la via principale: questo e' l'archivio
+ * che permette il documento completo e il download dal done. */
+async function handleInviteSigned(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu’ tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const check = checkInviteToken(payload);
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const p = check.payload;
+  const san = invite.sanitizeSignedInput(payload);
+  if (!san) return sendJson(res, 400, { ok: false, error: 'Firmato non valido (PDF, impronta o firme)' });
+  const rec = praticaStore.resolve(p.doc);
+  if (rec && rec.stato === 'in_negoziazione') {
+    return sendJson(res, 409, { ok: false, error: 'Firma bloccata: il documento è in negoziazione. Attendi la versione approvata.' });
+  }
+  const uploaded = signedStore.put(p.doc, p.to, {
+    bytes: san.bytes,
+    signedSha256: san.signedSha256,
+    answers: san.answers,
+    signs: san.signs
+  }, Number(p.exp) || 0);
+  const total = Math.max(Number(p.signers) || 1, 1);
+  let finalReady = false;
+  if (uploaded >= total) {
+    finalReady = await assembleFinal(p.doc, p.name);
+  }
+  console.log('Firmato salvato per ' + p.name + ' (' + p.to + '): ' + uploaded + '/' + total + (finalReady ? ' — documento finale assemblato' : ''));
+  return sendJson(res, 200, { ok: true, uploaded, total, finalReady });
+}
+
+/* Assemblaggio del documento finale unico: PDF base + risposte e firme di
+ * tutti i firmatari (riga di audit inclusa) + pagina di certificato con la
+ * catena degli eventi del server. Poi notifica email a tutti i firmatari e
+ * all'amministrazione. Richiede pdf-lib e il base in RAM: se mancano (dip.
+ * non installata o riavvio che ha svuotato la RAM) l'assemblaggio salta —
+ * fail-open, le copie firmate individuali restano inviate via email. */
+async function assembleFinal(docSha, docName) {
+  let pdfLib;
+  try { pdfLib = require('pdf-lib'); } catch (_) {
+    console.warn('Assemblaggio: pdf-lib non installata sul server, salto il documento finale');
+    return false;
+  }
+  const base = signedStore.base(docSha);
+  if (!base) {
+    console.warn('Assemblaggio: PDF base non disponibile (riavvio?) per ' + docSha.slice(0, 8));
+    return false;
+  }
+  try {
+    const { PDFDocument, StandardFonts, rgb } = pdfLib;
+    const doc = await PDFDocument.load(base, { ignoreEncryption: true });
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (const s of signedStore.signers(docSha)) {
+      const form = doc.getForm();
+      for (const [name, value] of Object.entries(s.answers || {})) {
+        try {
+          const field = form.getField(name);
+          if (!field) continue;
+          const ctor = field.constructor.name;
+          if (ctor === 'PDFTextField') {
+            try { field.setText(value); } catch (_) { field.setText(value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')); }
+          } else if (ctor === 'PDFCheckBox') {
+            if (value === 'Sì' || value === 'Si') field.check(); else field.uncheck();
+          } else if (ctor === 'PDFDropdown' || ctor === 'PDFRadioGroup' || ctor === 'PDFOptionList') {
+            field.select(value);
+          }
+        } catch (_) { /* campo estraneo al base: si prosegue */ }
+      }
+      for (const sign of s.signs || []) {
+        try {
+          const page = doc.getPages()[sign.pageIndex];
+          if (!page) continue;
+          const img = await doc.embedPng(sign.png);
+          const x = sign.rect[0], y = sign.rect[1], w = sign.rect[2], h = sign.rect[3];
+          const pad = Math.max(Math.min(w, h) * 0.06, 1);
+          page.drawImage(img, { x: x + pad, y: y + pad, width: Math.max(w - pad * 2, 1), height: Math.max(h - pad * 2, 1) });
+          const stamp = 'Firmato elettronicamente con V6 Sign - ' + s.email + ' - ' +
+            new Date(s.at).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+          page.drawText(stamp, { x: 40, y: 24, size: 7.5, font, color: rgb(0.45, 0.45, 0.55) });
+        } catch (_) { /* firma singola non blocca il resto */ }
+      }
+    }
+    /* Certificato server: numero, documento, firmatari con IP e ordine, radice. */
+    const finalBytes = Buffer.from(await doc.save());
+    const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
+    const rnd = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const cid = 'V6S-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + rnd;
+    const issued = new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+    const genesis = crypto.createHash('sha256').update(cid + signedSha).digest('hex');
+    const events = eventStore.list(docSha);
+    let evHash = genesis;
+    for (const ev of events) {
+      evHash = crypto.createHash('sha256').update(JSON.stringify(ev) + evHash).digest('hex');
+    }
+    const root = crypto.createHash('sha256').update(signedSha + evHash + issued + cid).digest('hex');
+    const cert = doc.addPage([595.28, 841.89]);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    let y = 800;
+    const line = (t, f, s, col) => { cert.drawText(String(t), { x: 48, y, size: s, font: f || font, color: col || rgb(0.1, 0.12, 0.11) }); y -= s + 6; };
+    line('CERTIFICATO DI FIRMA V6 — ' + cid, bold, 13);
+    line('Emesso il ' + issued + ' (UTC) dal server V6', font, 8, rgb(0.42, 0.48, 0.45));
+    y -= 8;
+    line('Documento: ' + docName, bold, 10);
+    line('SHA-256 firmato: ' + signedSha, font, 7.5);
+    line('Firmatari (' + events.length + '):', bold, 10);
+    for (const ev of events) {
+      line('  ' + (ev.n || '') + '. ' + ev.email + ' — ' + ev.signed_at + ' — IP ' + ev.ip, font, 8.5);
+      line('     metodo: ' + ev.method, font, 7, rgb(0.42, 0.48, 0.45));
+    }
+    y -= 6;
+    line('Catena di hash (genesis): ' + genesis, font, 7);
+    line('Ultimo hash evento: ' + evHash, font, 7);
+    line('Radice del certificato: ' + root, bold, 7.5);
+    line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
+    const outBytes = Buffer.from(await doc.save());
+    signedStore.setFinal(docSha, outBytes);
+    /* Notifica finale: documento completo a tutti i firmatari e all'amministrazione. */
+    if (EMAIL_READY) {
+      const dest = [...new Set(signedStore.signers(docSha).map((s) => s.email)
+        .concat(INVITE_NOTIFY_EMAIL ? [INVITE_NOTIFY_EMAIL] : []))];
+      const safe = invite.safePdfFilename((docName || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
+      try {
+        await sendEmail({
+          from: SMTP_FROM,
+          to: dest,
+          subject: 'Documento completato — tutte le firme apposte — ' + docName,
+          text: 'Tutti i firmatari hanno apposto la firma su “' + docName + '”.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + cid + ').',
+          attachments: [{ filename: safe, content: outBytes }]
+        });
+        console.log('Email documento completo inviata a ' + dest.join(', '));
+      } catch (err) {
+        console.error('Email documento completo fallita:', err.message);
+      }
+    }
+    return true;
+  } catch (err) {
+    console.error('Assemblaggio fallito per ' + docSha.slice(0, 8) + ':', err.message);
+    return false;
+  }
+}
+
+/* Documento finale unico (tutte le firme + certificato server): il token resta
+ * valido anche gia' consumato — chi ha firmato ha diritto alla sua copia. */
+async function handleInviteFinal(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova piu’ tardi' });
+  }
+  const token = new URL(req.url, 'http://x').searchParams.get('token');
+  const check = invite.verifyInviteToken(token, APP_TOKEN_SECRET);
+  if (!check.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Invito non valido (' + check.reason + ')' });
+  }
+  const fin = signedStore.getFinal(check.payload.doc);
+  if (!fin || !fin.bytes) {
+    return sendJson(res, 404, { ok: false, error: 'Documento finale non ancora disponibile' });
+  }
+  const safe = invite.safePdfFilename((check.payload.name || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': fin.bytes.length,
+    'Content-Disposition': 'inline; filename="' + safe + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(fin.bytes);
 }
 
 /* ---------- Fase 2 — autenticazione SPID/CIE via proxy OIDC ---------- */
@@ -667,7 +913,7 @@ async function handlePraticaResolve(req, res) {
   if (!rec) {
     return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
   }
-  return sendJson(res, 200, { ok: true, via: who.via, pratica: { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome } });
+  return sendJson(res, 200, { ok: true, via: who.via, pratica: { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome, stato: rec.stato || '' } });
 }
 
 async function handlePraticaComment(req, res) {
@@ -703,6 +949,15 @@ async function handlePraticaComment(req, res) {
   if (!saved) {
     return sendJson(res, 404, { ok: false, error: 'Versione non legata a una pratica nota' });
   }
+  /* Mirror autorevole del ciclo di vita (Fase B): la richiesta della controparte
+   * su una versione in firma riporta la pratica in negoziazione ANCHE sul
+   * server, cosi' il gate firma di V6 Sign si chiude da solo. */
+  if (autore === 'controparte') {
+    const rec = praticaStore.resolve(sha256);
+    if (rec && rec.stato === 'in_firma') {
+      praticaStore.setStato(sha256, 'in_negoziazione', Date.now() + pratiche.praticaTtlDays(process.env) * 86400000);
+    }
+  }
   return sendJson(res, 200, { ok: true, comment: saved });
 }
 
@@ -718,8 +973,8 @@ async function handlePraticaComments(req, res) {
   if (!who.ok) {
     return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso o invito)' });
   }
-  const bound = !!praticaStore.resolve(sha256.toLowerCase());
-  return sendJson(res, 200, { ok: true, via: who.via, bound, comments: praticaStore.listComments(sha256.toLowerCase()) });
+  const rec = praticaStore.resolve(sha256.toLowerCase());
+  return sendJson(res, 200, { ok: true, via: who.via, bound: !!rec, stato: (rec || {}).stato || '', comments: praticaStore.listComments(sha256.toLowerCase()) });
 }
 
 async function handleAppVerify(req, res) {
@@ -742,7 +997,474 @@ const eventStore = invite.createEventStore();
 const identityStore = invite.createIdentityStore();
 const authFlowStore = invite.createAuthFlowStore();
 const praticaStore = pratiche.createPraticaStore();
+const signedStore = invite.createSignedStore();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
+
+/* V6 Chat (chat agenti): homeserver, bot per il registro dei ruoli e shared
+ * secret per creare gli account esterni delle controparti. */
+const CHAT_HOMESERVER = process.env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
+const V6CHAT_REGISTRATION_SECRET = process.env.V6CHAT_REGISTRATION_SECRET;
+const chatCreaLimiter = sendMod.createSendLimiter();
+const chatResetLimiter = sendMod.createSendLimiter();
+const debriefLimiter = sendMod.createSendLimiter();
+let ultimaSweepCall = 0;
+
+async function handleChatUtente(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const ruolo = dettaglio.ruolo;
+  const out = {
+    ok: true,
+    utente: chk.utente,
+    ruolo,
+    reparto: dettaglio.reparto || '',
+    puoCreareTavolo: chatMod.puoCreareTavolo(ruolo),
+    puoCreareEsterni: chatMod.puoCreareEsterni(ruolo),
+    puoGestireRuoli: chatMod.puoGestireRuoli(ruolo)
+  };
+  /* L'identita' del bot serve all'app per invitarlo in ogni nuova chat: e'
+   * lui che legge i transcript e scrive i debrief. */
+  const bot = await chatMod.utenteBot(process.env);
+  if (bot) out.bot = bot;
+  /* La rubrica aziendale (chi esiste e con che ruolo) serve a tutti gli
+   * utenti dell'app, non solo a chi compone i tavoli: e' l'elenco dei
+   * colleghi con cui si puo' aprire una chat diretta. */
+  {
+    const registro = await chatMod.leggiRegistro(process.env);
+    const contatti = new Map();
+    for (const voce of chatMod.listaFondazione(process.env)) contatti.set(voce.utente, voce);
+    if (registro) {
+      for (const [u, v] of registro) {
+        if (!contatti.has(u)) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto });
+      }
+    }
+    /* L'amministratore di reparto vede la rubrica del proprio reparto; gli
+     * altri utenti e il superadmin vedono tutta l'azienda. */
+    out.contatti = [...contatti.values()].filter((c) => {
+      if (ruolo === 'admin') return !c.reparto || c.reparto === out.reparto || c.ruolo === 'superadmin';
+      return true;
+    });
+  }
+  /* Statistiche organizzazione: superadmin vede tutti i reparti, l'amministratore
+   * il proprio (i suoi chief e i loro tavoli con quante chat contengono). */
+  if (out.puoGestireRuoli) {
+    out.organizzazione = await chatMod.statisticheOrganizzazione(
+      process.env,
+      ruolo === 'superadmin' ? null : out.reparto
+    );
+  }
+  /* Configurazione AI per reparto (solo superadmin): senza mai restituire le
+   * chiavi — per cambiarle si riscrivono. */
+  if (ruolo === 'superadmin') {
+    out.aiBase = (debriefMod.configAi(process.env) || {}).nome || null;
+    const configurazioni = await debriefMod.leggiConfigAi(process.env);
+    if (configurazioni) {
+      out.ai = [...configurazioni.entries()].map(([reparto, c]) => ({
+        reparto: reparto === 'default' ? '' : reparto,
+        provider: c.provider,
+        model: c.model || '',
+        conChiave: !!c.key
+      }));
+    }
+  }
+  return sendJson(res, 200, out);
+}
+
+/* Assegnazione ruolo dall'app (niente piu' env per i ruoli): superadmin tutto,
+ * amministratore di reparto solo chief/agente/esterno del proprio reparto. */
+async function handleChatRuolo(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const target = chatMod.normalizzaUtente(payload && payload.utente);
+  const nuovoRuolo = String((payload && payload.ruolo) || '').trim();
+  const nuovoReparto = String((payload && payload.reparto) || '').trim();
+  if (!target || !chatMod.ruoloValido(nuovoRuolo)) {
+    return sendJson(res, 400, { ok: false, error: 'Utente o ruolo non validi' });
+  }
+  const richiedente = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!chatMod.puoGestireRuoli(richiedente.ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore assegnano i ruoli' });
+  }
+  const targetDettaglio = await chatMod.dettaglioUtente(process.env, target);
+  if (target === chk.utente && nuovoRuolo !== richiedente.ruolo) {
+    return sendJson(res, 400, { ok: false, error: 'Non puoi modificare il tuo stesso ruolo' });
+  }
+  if (!chatMod.puoAssegnare(richiedente.ruolo, richiedente.reparto, nuovoRuolo, nuovoReparto, targetDettaglio.fondazione)) {
+    return sendJson(res, 403, { ok: false, error: 'Non puoi assegnare questo ruolo in questo reparto' });
+  }
+  const scritto = await chatMod.scriviRuoloRegistro(process.env, target, nuovoRuolo, nuovoReparto, chk.utente);
+  if (!scritto.ok) {
+    return sendJson(res, 502, { ok: false, error: 'Scrittura del registro non riuscita: ' + scritto.motivo });
+  }
+  console.log(`Ruolo assegnato: ${target} -> ${nuovoRuolo} (${nuovoReparto || 'nessun reparto'}) da ${chk.utente}`);
+  return sendJson(res, 200, { ok: true, utente: target, ruolo: nuovoRuolo, reparto: nuovoReparto });
+}
+
+/* Debrief di chat: il bot legge il transcript e prepara il riassunto (o la
+ * versione aggiornata). Costoso (chiamata AI) e potenzialmente abusabile:
+ * rate limit per IP come l'invio email. */
+async function handleChatDebrief(req, res) {
+  const ip = clientIp(req);
+  if (debriefLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi debrief: riprova piu\' tardi.' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  debriefLimiter.record(ip);
+  /* L'AI del debrief e' quella del reparto di chi la chiede (config del
+   * superadmin nel registro; fallback: default e poi env). */
+  const dettaglioDebrief = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const esito = await debriefMod.creaDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, dettaglioDebrief.reparto);
+  if (!esito.ok) {
+    const status = esito.motivo === 'ai_non_configurata' ? 503 : esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Debrief non riuscito: ' + esito.motivo });
+  }
+  console.log('Debrief: ' + (payload.roomId || '?') + ' v' + esito.versione + ' da ' + chk.utente);
+  return sendJson(res, 200, esito);
+}
+
+/* Il bot annuncia in chat l'avvio e la fine di una call: la fine e' uno dei
+ * gate del debrief. */
+async function handleChatCall(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const azione = payload.azione === 'terminata' ? 'terminata' : payload.azione === 'programmata' ? 'programmata' : 'avviata';
+  if (azione === 'programmata') {
+    const esito = await debriefMod.salvaCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, {
+      titolo: payload.titolo,
+      inizio: payload.inizio,
+      fine: payload.fine,
+      partecipanti: payload.partecipanti,
+      note: payload.note
+    }, chk.utente);
+    if (!esito.ok) {
+      const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'orario' || esito.motivo === 'titolo' ? 400 : 502;
+      return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Programmazione non riuscita: ' + esito.motivo });
+    }
+    return sendJson(res, 200, esito);
+  }
+  const link = String(payload.link || '').slice(0, 300);
+  const esito = await debriefMod.registraCall(process.env, CHAT_HOMESERVER, payload.token, payload.roomId, azione, link, chk.utente);
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Segnalazione call non riuscita: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Configurazione AI per reparto (solo superadmin, dall'app): provider groq
+ * o mistral, chiave (vuota = usa quella di env del provider), modello. */
+async function handleChatAi(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (dettaglio.ruolo !== 'superadmin') {
+    return sendJson(res, 403, { ok: false, error: 'Solo il super amministratore configura l\'AI dei reparti' });
+  }
+  const provider = String(payload.provider || '').trim();
+  if (provider && provider !== 'groq' && provider !== 'mistral') {
+    return sendJson(res, 400, { ok: false, error: 'Provider non valido: groq o mistral' });
+  }
+  const esito = await debriefMod.salvaAiReparto(
+    process.env,
+    CHAT_HOMESERVER,
+    payload.reparto,
+    provider,
+    provider ? payload.key : '',
+    payload.model,
+    chk.utente
+  );
+  if (!esito.ok) {
+    return sendJson(res, 502, { ok: false, motivo: esito.motivo, error: 'Salvataggio AI non riuscito: ' + esito.motivo });
+  }
+  console.log('AI reparto: ' + (payload.reparto || 'default') + ' -> ' + (provider || 'rimossa') + ' da ' + chk.utente);
+  return sendJson(res, 200, { ok: true });
+}
+
+/* Calendario V6: le call programmate del registro che riguardano l'utente,
+ * con il loro ID. Il superadmin vede tutte. */
+async function handleChatCalendario(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const esito = await debriefMod.calendario(process.env, CHAT_HOMESERVER, chk.utente, dettaglio.ruolo === 'superadmin');
+  if (!esito.ok) {
+    return sendJson(res, 502, { ok: false, motivo: esito.motivo, error: 'Calendario non disponibile: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Debrief compilabile in PDF (senza AI): intestazione precompilata con chat,
+ * call e partecipanti; campi AcroForm vuoti da compilare. */
+async function handleDebriefPdf(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await debriefMod.pdfDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'pdf_lib' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'PDF non riuscito: ' + esito.motivo });
+  }
+  const nome = 'debrief-' + new Date().toISOString().slice(0, 10) + '.pdf';
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': esito.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(esito.bytes);
+}
+
+/* Password dimenticata: reset self-service gated dal TOTP dell'amministrazione
+ * (lo stesso codice dell'area protetta, fornito fuori canale, es. a voce).
+ * Le sessioni attive dell'account vengono disconnesse. */
+async function handleChatPasswordDimenticata(req, res) {
+  if (!totpVerifier) {
+    return sendJson(res, 503, { ok: false, error: 'Reset non disponibile: TOTP non configurato sul server' });
+  }
+  const ip = clientIp(req);
+  if (chatResetLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' });
+  }
+  chatResetLimiter.record(ip);
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = totpVerifier.verify(payload && payload.totp);
+  if (!v.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Codice amministrazione non valido o scaduto' });
+  }
+  const esito = await chatMod.resetPasswordMatrix(process.env, CHAT_HOMESERVER, payload && payload.utente, payload && payload.password);
+  if (!esito.ok) {
+    const status = esito.motivo === 'nome-non-valido' || esito.motivo === 'password-corta' ? 400 : esito.motivo === 'bot_non_configurato' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Reset non riuscito: ' + esito.motivo });
+  }
+  console.log('Password dimenticata: reset eseguito per ' + esito.utente + ' (IP ' + ip + ')');
+  return sendJson(res, 200, { ok: true });
+}
+
+async function handleChatUtenteCrea(req, res) {
+  const ip = clientIp(req);
+  if (chatCreaLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' });
+  }
+  chatCreaLimiter.record(ip);
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!V6CHAT_REGISTRATION_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Creazione account esterni non configurata sul server' });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  const ruolo = dettaglio.ruolo;
+  if (!chatMod.puoCreareEsterni(ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e chief agent possono creare account esterni' });
+  }
+  const nome = String((payload && payload.nome) || '').trim();
+  const password = String((payload && payload.password) || '');
+  if (!chatMod.nomeUtenteValido(nome)) {
+    return sendJson(res, 400, { ok: false, error: 'Nome utente non valido (2-40 caratteri: a-z, 0-9, punto, trattino, underscore)' });
+  }
+  if (password.length < 8) {
+    return sendJson(res, 400, { ok: false, error: 'Password troppo corta: almeno 8 caratteri' });
+  }
+  const creato = await chatMod.creaUtenteMatrix(CHAT_HOMESERVER, V6CHAT_REGISTRATION_SECRET, nome, password, false);
+  if (!creato.ok) {
+    console.error(`Creazione account esterno fallita (${nome}): ${creato.motivo}`);
+    return sendJson(res, 502, { ok: false, error: 'Creazione account non riuscita sul server chat: ' + creato.motivo });
+  }
+  console.log(`Account esterno creato ${creato.utente} da ${chk.utente} (${ruolo})`);
+  /* La controparte entra nel registro come 'esterno' nel reparto di chi la
+   * crea: l'app le mostrera' solo il tavolo bianco e la sua chat. */
+  await chatMod.scriviRuoloRegistro(process.env, creato.utente, 'esterno', dettaglio.reparto || '', chk.utente).catch(() => null);
+  return sendJson(res, 200, { ok: true, utente: creato.utente });
+}
+
+/* Messaggio programmato in chat: il bot lo invia quando arriva l'ora
+ * (sweeper su /api/health, precisione a minuti). */
+async function handleChatMessaggioProgrammato(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await debriefMod.salvaMessaggioProgrammato(
+    process.env,
+    CHAT_HOMESERVER,
+    payload.token,
+    payload && payload.roomId,
+    payload && payload.testo,
+    payload && payload.inviaAlle,
+    chk.utente
+  );
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'orario' || esito.motivo === 'testo' || esito.motivo === 'stanza' ? 400 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Programmazione non riuscita: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Registro modifiche (audit log): superadmin vede ruoli + config AI, gli
+ * amministratori i cambi di ruolo. */
+async function handleChatAudit(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!chatMod.puoGestireRuoli(dettaglio.ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore vedono il registro modifiche' });
+  }
+  const esito = await debriefMod.auditLog(process.env, CHAT_HOMESERVER, dettaglio.ruolo === 'superadmin');
+  if (!esito.ok) {
+    return sendJson(res, 502, { ok: false, motivo: esito.motivo, error: 'Registro non disponibile: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Dal debrief a V6 Sign: genera il PDF dell'ultimo debrief e apre un invito
+ * di firma (stesso meccanismo degli inviti email, senza email): ritorna il
+ * link pronto da condividere in chat. */
+async function handleDebriefFirma(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'V6 Sign non e\u2019 configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const pdf = await debriefMod.pdfDebriefFirmabile(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!pdf.ok) {
+    const status = pdf.motivo === 'fuori_dalla_chat' ? 403 : pdf.motivo === 'senza_debrief' ? 400 : pdf.motivo === 'pdf_lib' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: pdf.motivo, error: 'PDF del debrief non riuscito: ' + pdf.motivo });
+  }
+  const sha = crypto.createHash('sha256').update(pdf.bytes).digest('hex');
+  const minted = invite.mintInviteToken({
+    secret: APP_TOKEN_SECRET,
+    doc: sha,
+    name: pdf.nome || 'debrief.pdf',
+    to: chk.utente,
+    fields: ['firma'],
+    days: 5
+  });
+  inviteStore.save(minted.jti, pdf.bytes, minted.exp);
+  signedStore.putBase(sha, pdf.bytes, minted.exp);
+  try {
+    fs.writeFileSync(inviteTmpPath(minted.jti), pdf.bytes);
+  } catch (_) { /* best-effort: resta la RAM */ }
+  console.log('Debrief -> V6 Sign: ' + (pdf.nome || '?') + ' da ' + chk.utente);
+  return sendJson(res, 200, { ok: true, link: invite.inviteLink(minted.token), scadenza: minted.exp });
+}
+
+/* Export della conversazione in PDF (transcript con debrief evidenziati). */
+async function handleChatExport(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await debriefMod.pdfExport(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  if (!esito.ok) {
+    const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'pdf_lib' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Export non riuscito: ' + esito.motivo });
+  }
+  const nome = 'v6-chat-' + new Date().toISOString().slice(0, 10) + '.pdf';
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': esito.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(esito.bytes);
+}
 
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
@@ -762,7 +1484,7 @@ async function sendEmail(mail) {
   };
   const body = {
     sender: { email: bareEmail(mail.from) },
-    to: [{ email: bareEmail(mail.to) }],
+    to: [].concat(mail.to || []).map((e) => ({ email: bareEmail(e) })),
     subject: String(mail.subject || ''),
     textContent: String(mail.text || '')
   };
@@ -850,22 +1572,44 @@ function validEmail(value) {
   return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
+/* Anti abuso dell'invio allegati (finestra scorrevole per IP) + credenziale
+ * obbligatoria: token admin (invio aziendale, destinatari liberi) oppure token
+ * invito (solo i destinatari dell'invito). Logica in server/app-send.js. */
+const sendLimiter = sendMod.createSendLimiter();
+
 async function handleSend(req, res) {
+  const ip = clientIp(req);
+  if (sendLimiter.blocked(ip)) {
+    return sendJson(res, 429, { error: 'Troppi invii da questo indirizzo, riprova piu\u2019 tardi' });
+  }
   let payload;
   try {
     payload = await readJsonBody(req);
   } catch (err) {
     return sendJson(res, 400, { error: err.message });
   }
+  const authz = sendMod.verifySendAuth(payload, APP_TOKEN_SECRET, INVITE_NOTIFY_EMAIL);
+  if (!authz.ok) {
+    sendLimiter.record(ip);
+    return sendJson(res, 403, { error: authz.error });
+  }
 
-  const to = payload.to;
+  /* Destinatario singolo o lista (es. firmatario + amministrazione in copia):
+   * si normalizza, si validano tutti e si limita a 5 indirizzi. */
+  const rawTo = Array.isArray(payload.to) ? payload.to : [payload.to];
+  const to = [...new Set(rawTo.map((s) => String(s || '').trim()).filter(Boolean))];
   const subject = typeof payload.subject === 'string' && payload.subject.trim()
     ? payload.subject.trim()
     : 'Moduli PDF compilati';
   const body = typeof payload.body === 'string' ? payload.body : '';
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
 
-  if (!validEmail(to)) return sendJson(res, 400, { error: 'Destinatario non valido' });
+  if (!to.length || to.length > 5 || to.some((e) => !validEmail(e))) {
+    return sendJson(res, 400, { error: 'Destinatario non valido' });
+  }
+  if (authz.scope === 'invite' && !sendMod.destinatariAmmessi(to, authz.ammessi)) {
+    return sendJson(res, 403, { error: 'Destinatario non previsto da questo invito' });
+  }
   if (!attachments.length) return sendJson(res, 400, { error: 'Nessun allegato' });
   for (const a of attachments) {
     if (!a || !/\.(pdf|ots)$/i.test(String(a.filename || '')) || !/^[A-Za-z0-9+/=\r\n]+$/.test(String(a.content || ''))) {
@@ -885,9 +1629,10 @@ async function handleSend(req, res) {
     }))
   };
 
+  sendLimiter.record(ip);
   try {
     const info = await sendEmail(mail);
-    console.log(`Email inviata a ${to}: ${info.messageId} (${attachments.length} allegati)`);
+    console.log(`Email inviata a ${to}: ${info.messageId} (${attachments.length} allegati, scope ${authz.scope})`);
     sendJson(res, 200, { ok: true, messageId: info.messageId });
   } catch (err) {
     console.error('Invio fallito:', err.message);
@@ -906,6 +1651,14 @@ const server = http.createServer((req, res) => {
     }
   }
   if (req.method === 'GET' && pathname === '/api/health') {
+    /* Sweeper dei promemoria call (debrief): girato al piu' ogni 60s a ogni
+     * health. Chi tiene caldo il server (monitor, keep-alive) fa girare anche
+     * i promemoria del bot: la precisione e' di qualche minuto, non al secondo. */
+    if (Date.now() - ultimaSweepCall > 60000) {
+      ultimaSweepCall = Date.now();
+      void debriefMod.promemoriaCall(process.env, CHAT_HOMESERVER).catch(() => null);
+      void debriefMod.inviaMessaggiProgrammati(process.env, CHAT_HOMESERVER).catch(() => null);
+    }
     return sendJson(res, 200, {
       ok: true,
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
@@ -915,7 +1668,9 @@ const server = http.createServer((req, res) => {
       pratiche: !!APP_TOKEN_SECRET,
       identity: IDENTITY_CONFIGURED,
       totp: !!totpVerifier,
-      emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY)
+      emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY),
+      chat: !!process.env.V6CHAT_BOT_TOKEN,
+      ai: !!(process.env.GROQ_API_KEY || process.env.MISTRAL_API_KEY)
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -945,6 +1700,15 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && pathname === '/api/app/invite/event') {
     return handleInviteEvent(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  if (req.method === 'POST' && pathname === '/api/app/invite/signed') {
+    return handleInviteSigned(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/invite/final') {
+    return handleInviteFinal(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/pratica/stato') {
+    return handlePraticaStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'GET' && pathname === '/api/app/invite/events') {
     return handleInviteEvents(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -962,6 +1726,45 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/pratica/comments') {
     return handlePraticaComments(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/utente') {
+    return handleChatUtente(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/ruolo') {
+    return handleChatRuolo(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief') {
+    return handleChatDebrief(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/call') {
+    return handleChatCall(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/ai') {
+    return handleChatAi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/calendario') {
+    return handleChatCalendario(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief/pdf') {
+    return handleDebriefPdf(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
+    return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/password/dimenticata') {
+    return handleChatPasswordDimenticata(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/messaggio/programmato') {
+    return handleChatMessaggioProgrammato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/audit') {
+    return handleChatAudit(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief/firma') {
+    return handleDebriefFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/export') {
+    return handleChatExport(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/auth/callback') {
     return handleInviteAuthCallback(req, res).catch(() => {

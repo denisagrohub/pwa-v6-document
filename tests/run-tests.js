@@ -810,8 +810,278 @@ ok(!!login.parseTotpSecret(gen), 'segreto generato: riese accettato dal parser')
 ok(login.otpauthUri(gen, 'V6', 'admin').startsWith('otpauth://totp/V6%3Aadmin?secret=' + gen), 'otpauth: URI ben formato');
 
 
+/* ---------- [22] Fase B: stato autorevole, seq/signers, firmati salvati ---------- */
+
+console.log('\n[22] Fase B: stato, routing ordinato, documento finale');
+
+/* Token con seq/neg/signers nel payload */
+const fMint = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'secondo@esempio.it', fields: ['firma'], days: 5, now: T0, seq: 2, signers: 3, neg: true });
+const fPay = JSON.parse(Buffer.from(fMint.token.split('.')[0], 'base64url').toString('utf8'));
+ok(fPay.seq === 2 && fPay.signers === 3 && fPay.neg === true, 'mint: seq/signers/neg nel payload del token');
+const fMint2 = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'primo@esempio.it', fields: ['firma'], days: 5, now: T0 });
+const fPay2 = JSON.parse(Buffer.from(fMint2.token.split('.')[0], 'base64url').toString('utf8'));
+ok(fPay2.seq === undefined && fPay2.signers === undefined && fPay2.neg === undefined, 'mint: primo firmatario senza flag extra');
+ok(invite.verifyInviteToken(fMint.token, 'segreto-di-test', T0).ok, 'mint: token con seq resta valido alla verifica');
+
+/* Validazione input invito con seq/signers */
+const baseInput = { email: 'firma@esempio.it', fields: ['firma'], pdfSha256: DOC_SHA, pdfName: 'Contratto.pdf', pdfBase64: Buffer.from('%PDF-test').toString('base64') };
+ok(invite.validateInviteInput(baseInput).seq === 1, 'invito: seq default 1');
+ok(invite.validateInviteInput(Object.assign({}, baseInput, { seq: 2, signers: 3 })).ok, 'invito: seq/signers validi accettati');
+ok(!invite.validateInviteInput(Object.assign({}, baseInput, { seq: 0 })).ok, 'invito: seq 0 rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, baseInput, { seq: 2, signers: 1 })).ok, 'invito: signers < seq rifiutato');
+ok(!invite.validateInviteInput(Object.assign({}, baseInput, { negoziazione: 'si' })).ok, 'invito: negoziazione non booleana rifiutata');
+ok(invite.validateInviteInput(Object.assign({}, baseInput, { negoziazione: false })).negoziazione === false, 'invito: negoziazione false accettata');
+
+/* Stato autorevole nella pratica */
+ok(pratiche.validateBindInput(Object.assign({}, bindOk, { stato: 'in_negoziazione' })).stato === 'in_negoziazione', 'bind: stato in_negoziazione accettato');
+ok(pratiche.validateBindInput(Object.assign({}, bindOk, { stato: 'in-volo' })).ok === false, 'bind: stato sconosciuto rifiutato');
+let pClockB = T0;
+const pStoreB = pratiche.createPraticaStore(() => pClockB);
+const pExpB = T0 + 60 * 86400000;
+pStoreB.bind(pratiche.validateBindInput(Object.assign({}, bindOk, { stato: 'in_negoziazione' })), pExpB);
+ok(pStoreB.resolve(DOC_SHA).stato === 'in_negoziazione', 'store: stato del bind conservato');
+ok(pStoreB.setStato(DOC_SHA, 'in_firma', pExpB).stato === 'in_firma', 'store: setStato aggiorna');
+ok(pStoreB.setStato('b'.repeat(64), 'in_firma', pExpB) === null, 'store: setStato su sha sconosciuto -> null');
+ok(pStoreB.setStato(DOC_SHA, 'in-volo', pExpB) === null, 'store: setStato con valore non valido -> null');
+
+/* Store dei firmati e documento finale */
+let sClock = T0;
+const sStore = invite.createSignedStore(() => sClock);
+const sExp = T0 + 5 * 86400000;
+const pdfBytesFaseB = Buffer.from('%PDF-base');
+sStore.putBase(DOC_SHA, pdfBytesFaseB, sExp);
+ok(sStore.base(DOC_SHA).equals(pdfBytesFaseB), 'signed: base salvato e rileto');
+ok(sStore.count(DOC_SHA) === 0, 'signed: nessun firmatario ancora');
+sStore.put(DOC_SHA, 'a@e.it', { bytes: pdfBytesFaseB, signedSha256: 'c'.repeat(64), answers: { campo: 'valore' }, signs: [] }, sExp);
+ok(sStore.count(DOC_SHA) === 1, 'signed: primo firmatario registrato');
+sStore.put(DOC_SHA, 'b@e.it', { bytes: pdfBytesFaseB, signedSha256: 'd'.repeat(64), answers: {}, signs: [] }, sExp);
+ok(sStore.count(DOC_SHA) === 2, 'signed: secondo firmatario registrato');
+ok(sStore.signers(DOC_SHA).map((s) => s.email).sort().join(',') === 'a@e.it,b@e.it', 'signed: lista firmatari completa');
+sStore.setFinal(DOC_SHA, Buffer.from('%PDF-finale'), sExp);
+ok(sStore.getFinal(DOC_SHA).bytes.equals(Buffer.from('%PDF-finale')), 'signed: documento finale conservato');
+sClock = sExp + 1;
+ok(sStore.getFinal(DOC_SHA) === null && sStore.base(DOC_SHA) === null, 'signed: sweep svuota tutto alla scadenza');
+
+/* Sanitizzazione upload firmato */
+const png1px = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const signedOk = invite.sanitizeSignedInput({
+  pdfBase64: Buffer.from('%PDF-firmato').toString('base64'),
+  signedSha256: 'a'.repeat(64),
+  answers: { referral_numero: '42' },
+  signs: [{ name: 'FirmaCliente', pageIndex: 0, rect: [50, 700, 150, 50], pngBase64: png1px.toString('base64') }]
+});
+ok(!!signedOk && signedOk.signs.length === 1 && signedOk.signs[0].name === 'FirmaCliente', 'signed: upload valido accettato');
+ok(!!signedOk && signedOk.answers.referral_numero === '42', 'signed: risposte sanificate');
+ok(invite.sanitizeSignedInput({ pdfBase64: '###', signedSha256: 'a'.repeat(64) }) === null, 'signed: PDF non decodificabile rifiutato');
+ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'corto' }) === null, 'signed: impronta non valida rifiutata');
+ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'a'.repeat(64), signs: [{ name: 'x', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: '###' }] }).signs.length === 0, 'signed: firma con PNG non valido scartata');
+
+
+console.log('\n[23] Invio allegati (/api/send): credenziale e anti-abuso');
+
+const sendMod = require('../server/app-send.js');
+const SEND_SEGRETO = 'segreto-di-test';
+
+/* Credenziale obbligatoria */
+ok(!sendMod.verifySendAuth({}, SEND_SEGRETO, 'admin@v6.it').ok, 'send: senza token rifiutato');
+ok(!sendMod.verifySendAuth({ token: '' }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token vuoto rifiutato');
+ok(!sendMod.verifySendAuth({ token: 'giocattolo.marcato' }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token inventato rifiutato');
+ok(!sendMod.verifySendAuth({ token: 'a.b' }, null, 'admin@v6.it').ok, 'send: senza segreto configurato rifiutato (503 lato server)');
+
+/* Token admin: destinatari liberi (invio aziendale dal compilatore).
+ * Qui i token devono essere validi ORA (verify usa Date.now reale). */
+const ORA = Date.now();
+const adminTok = auth.signToken(SEND_SEGRETO, 30, ORA);
+ok(sendMod.verifySendAuth({ token: adminTok }, null, 'admin@v6.it').ok === false, 'send: segreto null -> nessuna identita accettata');
+const adminAuth = sendMod.verifySendAuth({ token: adminTok }, SEND_SEGRETO, 'admin@v6.it');
+ok(adminAuth.ok && adminAuth.scope === 'admin', 'send: token admin accettato, scope admin');
+
+/* Token invito: solo firmatario e amministrazione */
+const sendInv = invite.mintInviteToken({ secret: SEND_SEGRETO, doc: DOC_SHA, name: 'Contratto.pdf', to: 'Firma@Esempio.it', fields: ['firma'], days: 5, now: ORA });
+const invAuth = sendMod.verifySendAuth({ token: sendInv.token }, SEND_SEGRETO, 'Admin@V6.it');
+ok(invAuth.ok && invAuth.scope === 'invite', 'send: token invito accettato, scope invite');
+ok(invAuth.ammessi.has('firma@esempio.it') && invAuth.ammessi.has('admin@v6.it'), 'send: ammessi = destinatario invito (normalizzato) + notify');
+ok(sendMod.destinatariAmmessi(['FIRMA@esempio.it', 'admin@v6.it'], invAuth.ammessi), 'send: lista firmatario+admin ammessa (case-insensitive)');
+ok(!sendMod.destinatariAmmessi(['firma@esempio.it', 'estraneo@altro.it'], invAuth.ammessi), 'send: destinatario fuori invito rifiutato');
+ok(sendMod.destinatariAmmessi(['firma@esempio.it '], invAuth.ammessi), 'send: spazi intorno al destinatario tollerati');
+/* T0 e' nel passato: l'invito mintato li' e' gia' scaduto per verifyInviteToken (ora reale) */
+const invScaduto = invite.mintInviteToken({ secret: SEND_SEGRETO, doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 1, now: T0 });
+ok(!sendMod.verifySendAuth({ token: invScaduto.token }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token invito scaduto rifiutato');
+
+/* Rate limit per IP */
+let sendClock = T0;
+const limiter = sendMod.createSendLimiter(() => sendClock);
+ok(!limiter.blocked('1.2.3.4'), 'send: IP nuovo non bloccato');
+for (let i = 0; i < sendMod.SEND_MAX; i++) limiter.record('1.2.3.4');
+ok(limiter.blocked('1.2.3.4'), 'send: al limite l IP viene bloccato');
+ok(!limiter.blocked('5.6.7.8'), 'send: altro IP non toccato');
+sendClock = T0 + sendMod.SEND_WINDOW_MS + 1;
+ok(!limiter.blocked('1.2.3.4'), 'send: alla scadenza della finestra si riapre');
+
+
+console.log('\n[24] V6 Chat: gerarchia (superadmin/admin/chief/agente/esterno) e registro ruoli');
+
+const chatMod = require('../server/app-chat.js');
+
+/* Fondazione: V6CHAT_ADMIN_UTENTI = superadmin a prescindere, chief da env come fallback. */
+const envChat = {
+  V6CHAT_HOMESERVER: 'https://127.0.0.1:1',
+  V6CHAT_ADMIN_UTENTI: '@denis:v6chat-synapse.onrender.com',
+  V6CHAT_CHIEF_UTENTI: '@Marco:v6chat-synapse.onrender.com'
+};
+const fond = chatMod.listaFondazione(envChat);
+ok(fond.length === 2, 'chat: fondazione da env (superadmin + chief)');
+ok(fond[0].ruolo === 'superadmin', 'chat: V6CHAT_ADMIN_UTENTI = superadmin di fondazione');
+ok(fond[1].ruolo === 'chief', 'chat: V6CHAT_CHIEF_UTENTI = chief di fondazione');
+ok(chatMod.aliasRegistro(envChat) === '#v6chat-registro:127.0.0.1:1'.replace('127.0.0.1:1', '127.0.0.1:1') || chatMod.aliasRegistro(envChat).startsWith('#v6chat-registro:'), 'chat: alias del registro derivato dall homeserver');
+
+/* Ruolo effettivo senza rete: il registro e' irraggiungibile -> fallback env (IIFE async, il file e' CommonJS). */
+const t24Async = (async () => {
+  const detDenis = await chatMod.dettaglioUtente(envChat, '@DENIS:V6CHAT-SYNAPSE.ONRENDER.COM');
+  ok(detDenis.ruolo === 'superadmin' && detDenis.fondazione === true, 'chat: superadmin di fondazione (case-insensitive, tetto)');
+  const detMarco = await chatMod.dettaglioUtente(envChat, '@marco:v6chat-synapse.onrender.com');
+  ok(detMarco.ruolo === 'chief', 'chat: chief di fallback da env');
+  const detSconosciuto = await chatMod.dettaglioUtente(envChat, '@chiunque:server');
+  ok(detSconosciuto.ruolo === 'agente', 'chat: sconosciuto = agente');
+  ok(chatMod.ruoloDi(envChat, '@denis:v6chat-synapse.onrender.com') === 'superadmin', 'chat: controllo sincrono vede il superadmin di fondazione');
+})();
+
+/* Chi puo' assegnare cosa: */
+ok(chatMod.puoAssegnare('superadmin', '', 'admin', 'Commerciale', false), 'chat: superadmin assegna un amministratore di reparto');
+ok(chatMod.puoAssegnare('superadmin', '', 'chief', 'Commerciale', true), 'chat: superadmin tocca anche la fondazione');
+ok(!chatMod.puoAssegnare('admin', 'Commerciale', 'admin', 'Commerciale', false), 'chat: un admin non crea altri admin');
+ok(!chatMod.puoAssegnare('admin', 'Commerciale', 'chief', 'Tecnico', false), 'chat: un admin non assegna fuori dal proprio reparto');
+ok(chatMod.puoAssegnare('admin', 'Commerciale', 'chief', 'Commerciale', false), 'chat: un admin assegna chief nel proprio reparto');
+ok(chatMod.puoAssegnare('admin', 'Commerciale', 'esterno', 'Commerciale', false), 'chat: un admin marca un esterno nel proprio reparto');
+ok(!chatMod.puoAssegnare('chief', 'Commerciale', 'chief', 'Commerciale', false), 'chat: un chief non assegna ruoli');
+ok(!chatMod.puoAssegnare('superadmin', '', 'ruolo-falso', '', false), 'chat: ruolo inesistente rifiutato');
+ok(chatMod.puoCreareTavolo('admin') && chatMod.puoCreareTavolo('chief') && chatMod.puoCreareTavolo('superadmin'), 'chat: superadmin/admin/chief creano tavoli');
+ok(!chatMod.puoCreareTavolo('agente') && !chatMod.puoCreareTavolo('esterno'), 'chat: agente ed esterno non creano tavoli');
+ok(chatMod.puoGestireRuoli('admin') && chatMod.puoGestireRuoli('superadmin') && !chatMod.puoGestireRuoli('chief'), 'chat: solo superadmin e admin gestiscono i ruoli');
+ok(chatMod.nomeUtenteValido('rossi.trattativa'), 'chat: nome utente valido');
+ok(!chatMod.nomeUtenteValido('A') && !chatMod.nomeUtenteValido('ciao ciao') && !chatMod.nomeUtenteValido('nome/strano'), 'chat: nomi non validi rifiutati');
+
+/* MAC di registrazione: stesso schema di create_user.sh (nonce\0user\0pass\0admin) */
+const macTest = chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', false, 'segreto');
+ok(/^[0-9a-f]{64}$/.test(macTest), 'chat: MAC registrazione in hex');
+ok(macTest === nodeCrypto.createHmac('sha256', 'segreto').update('nonce-1\x00rossi\x00passwordlunga\x00false').digest('hex'), 'chat: MAC identico allo script shell');
+ok(chatMod.macRegistrazione('nonce-1', 'rossi', 'passwordlunga', true, 'segreto') !== macTest, 'chat: MAC cambia con flag admin');
+
+console.log('\n[25] V6 Chat: debrief di chat (gate, versioni, prompt)');
+
+const debriefMod = require('../server/app-debrief.js');
+
+ok(debriefMod.nomeDaUtente('@mario.rossi:server') === 'Mario Rossi', 'debrief: nome leggibile dall ID Matrix');
+
+const convo = [
+  { da: '@mario.rossi:s', tipo: 'normale', versione: null, testo: 'Chiudiamo a 1.200 euro', ts: 1 },
+  { da: '@anna:s', tipo: 'call', versione: null, testo: '📞 Call terminata', ts: 2 },
+  { da: '@bot:s', tipo: 'debrief', versione: 1, testo: 'DEBRIEF V1', ts: 3 },
+  { da: '@mario.rossi:s', tipo: 'normale', versione: null, testo: 'Il cliente ha detto si', ts: 4 },
+  { da: '@bot:s', tipo: 'debrief', versione: 2, testo: 'DEBRIEF V2', ts: 5 }
+];
+ok(debriefMod.contaDebrief(convo) === 2, 'debrief: conta le versioni pubblicate');
+ok(debriefMod.ultimoDebrief(convo).versione === 2 && debriefMod.ultimoDebrief(convo).testo === 'DEBRIEF V2', 'debrief: individua l ultimo (v2)');
+ok(debriefMod.ultimoDebrief(convo.slice(0, 2)) === null, 'debrief: nessun debrief se non c e');
+
+const righeTutte = debriefMod.righeConversazione(convo, 0);
+ok(righeTutte.indexOf('Mario Rossi: Chiudiamo a 1.200 euro') !== -1, 'debrief: righe nome:testo');
+ok(righeTutte.indexOf('[📞 Call terminata]') !== -1, 'debrief: call come nota tra parentesi');
+ok(righeTutte.indexOf('DEBRIEF') === -1, 'debrief: i debrief precedenti non rientrano nella trascrizione');
+const righeNuove = debriefMod.righeConversazione(convo, 4);
+ok(righeNuove === '', 'debrief: dopo l ultimo debrief non ci sono messaggi nuovi');
+const righeAggiornamento = debriefMod.righeConversazione(convo, 3);
+ok(righeAggiornamento === 'Mario Rossi: Il cliente ha detto si', 'debrief: l aggiornamento parte dall ultimo debrief');
+
+const p1 = debriefMod.promptDebrief(righeAggiornamento, null, 1);
+ok(p1.length === 2 && p1[0].role === 'system', 'debrief: prompt base con system + user');
+ok(p1[1].content.indexOf("versione 1") !== -1, 'debrief: prompt base cita la versione');
+ok(p1[1].content.indexOf('AGGIORNATO') === -1, 'debrief: prompt base non parla di aggiornamento');
+const p2 = debriefMod.promptDebrief(righeAggiornamento, 'DEBRIEF V1', 2);
+ok(p2[1].content.indexOf('DEBRIEF V1') !== -1 && p2[1].content.indexOf('AGGIORNATO') !== -1, 'debrief: prompt di aggiornamento include il precedente');
+ok(p2[1].content.indexOf('Mario Rossi: Il cliente ha detto si') !== -1, 'debrief: prompt di aggiornamento include i nuovi messaggi');
+
+const t25Async = (async () => {
+  ok((await debriefMod.chiamataMistrale({}, [{ role: 'user', content: 'x' }])) === null, 'debrief: senza chiave AI risponde null senza chiamare');
+  ok((await debriefMod.creaDebrief({}, 'https://127.0.0.1:1', 'tok', '!x:s')).ok === false, 'debrief: senza rete fallisce senza lanciare');
+  const pdf = await debriefMod.pdfDebriefSync('Trattativa Rossi', { titolo: 'Call cliente', inizio: Date.now(), fine: Date.now() + 3600000, partecipanti: ['Mario', 'Anna'] }, 'oggi');
+  ok(pdf.ok && pdf.bytes.slice(0, 5).toString() === '%PDF-', 'debrief: PDF compilabile generato');
+  ok(pdf.ok && pdf.bytes.length > 1000, 'debrief: PDF non vuoto');
+  ok(debriefMod.configAi({ GROQ_API_KEY: 'k' }).nome === 'groq', 'debrief: provider Groq selezionato con GROQ_API_KEY');
+  ok(debriefMod.configAi({ GROQ_API_KEY: 'k', GROQ_MODEL: 'm' }).model === 'm', 'debrief: GROQ_MODEL sovrascrive il modello');
+  ok(debriefMod.configAi({ MISTRAL_API_KEY: 'k' }).nome === 'mistral', 'debrief: Mistral resta la via di riserva');
+  ok(debriefMod.configAi({}) === null, 'debrief: nessun provider senza chiavi');
+  const cal = await debriefMod.calendario({}, 'https://127.0.0.1:1', '@u:s', false);
+  ok(cal.ok === false || (cal.ok === true && Array.isArray(cal.call)), 'debrief: calendario senza rete non lancia');
+  ok((await debriefMod.calendario({ V6CHAT_BOT_TOKEN: 'b' }, 'https://127.0.0.1:1', '', false)).ok === false, 'debrief: calendario senza utente rifiuta');
+  ok((await debriefMod.leggiConfigAi({})) === null, 'ai: senza bot token nessuna configurazione');
+  ok((await debriefMod.aiAttiva({ GROQ_API_KEY: 'k' }, 'https://127.0.0.1:1', 'Commerciale')).nome === 'groq', 'ai: senza registro cade sulle env del provider');
+  ok((await debriefMod.aiAttiva({ MISTRAL_API_KEY: 'k' }, 'https://127.0.0.1:1', 'Commerciale')).nome === 'mistral', 'ai: fallback Mistral da env');
+  ok((await debriefMod.aiAttiva({}, 'https://127.0.0.1:1', '')) === null, 'ai: nessuna AI senza config');
+  const salva = await debriefMod.salvaAiReparto({}, 'https://127.0.0.1:1', 'Commerciale', 'groq', 'k', '', '@u:s');
+  ok(salva.ok === false, 'ai: salvataggio senza registro fallisce senza lanciare');
+})();
+
+console.log('\n[26] V6 Chat: messaggi programmati, audit, export PDF e debrief per Sign');
+
+ok(debriefMod.TIPO_STATO_MSG === 'it.v6.msg.programmato', 'programmato: tipo di stato dedicato');
+const t26Async = (async () => {
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '', 'ciao', Date.now() + 60000)).motivo === 'stanza', 'programmato: stanza assente rifiutata');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', '   ', Date.now() + 60000)).motivo === 'testo', 'programmato: testo vuoto rifiutato');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', 'ciao', 'non-numero')).motivo === 'orario', 'programmato: ora non valida rifiutata');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', 'ciao', Date.now() - 3600000)).motivo === 'orario', 'programmato: ora nel passato rifiutata');
+  ok((await debriefMod.salvaMessaggioProgrammato({}, 'https://127.0.0.1:1', 'tok', '!x:s', 'ciao', Date.now() + 60000)).motivo === 'fuori_dalla_chat', 'programmato: chi non e in chat rifiutato (senza rete)');
+  ok((await debriefMod.inviaMessaggiProgrammati({}, 'https://127.0.0.1:1')).ok === false, 'programmato: sweeper senza bot token fallisce dolcemente');
+
+const statoAudit = [
+  { type: 'it.v6.chat.ruolo', state_key: '@mario:server', content: { ruolo: 'chief', reparto: 'Commerciale', da: '@denis:server', ts: 100 } },
+  { type: 'it.v6.chat.ai', state_key: 'Commerciale', content: { provider: 'groq', model: 'llama-3.3-70b-versatile', da: '@denis:server', ts: 200 } },
+  { type: 'it.v6.chat.ai', state_key: 'default', content: { provider: '', da: '@denis:server', ts: 300 } },
+  { type: 'm.room.name', state_key: '', content: { name: 'x' } }
+];
+const auditAdmin = debriefMod.estraiAudit(statoAudit, false);
+ok(auditAdmin.length === 1 && auditAdmin[0].tipo === 'ruolo' && auditAdmin[0].utente === '@mario:server', 'audit: admin vede solo i ruoli');
+ok(auditAdmin[0].dettaglio.indexOf('chief') !== -1 && auditAdmin[0].dettaglio.indexOf('Commerciale') !== -1, 'audit: voce ruolo con reparto');
+const auditSuper = debriefMod.estraiAudit(statoAudit, true);
+ok(auditSuper.length === 3 && auditSuper[0].ts === 300, 'audit: superadmin vede anche le AI, ordinate per ts desc');
+ok(auditSuper[1].tipo === 'ai' && auditSuper[1].dettaglio.indexOf('groq') !== -1, 'audit: config AI con provider e modello');
+ok(auditSuper[0].dettaglio === 'config AI rimossa', 'audit: rimozione config AI dichiarata');
+ok(debriefMod.estraiAudit(null, true).length === 0, 'audit: stato vuoto = nessuna voce');
+
+})();
+
+const t26PdfAsync = (async () => {
+  const exportVuoto = await debriefMod.pdfTranscriptSync('Chat vuota', [], 'oggi');
+  ok(exportVuoto.ok && exportVuoto.bytes.slice(0, 5).toString() === '%PDF-', 'export: PDF anche senza messaggi');
+  const exportPdf = await debriefMod.pdfTranscriptSync('Trattativa Rossi', [
+    { da: '@mario.rossi:server', tipo: 'normale', versione: null, testo: 'Buongiorno, confermiamo la consegna della merce prevista per martedi con il mezzo questo e lo sconto del dieci per cento come concordato in sede di trattativa precedente, resto in attesa.', ts: 1 },
+    { da: '@bot:server', tipo: 'call', versione: null, testo: 'Call terminata', ts: 2 },
+    { da: '@bot:server', tipo: 'debrief', versione: 1, testo: 'Contesto: trattativa di rinnovo.\nDecisioni: sconto 10%.', ts: 3 }
+  ], 'oggi');
+  ok(exportPdf.ok && exportPdf.bytes.length > 1000, 'export: transcript in PDF generato');
+  ok((await debriefMod.pdfExport({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'export: fuori dalla chat rifiutato');
+  const firmabile = await debriefMod.pdfDaTestoSync('Debrief v1', 'Contesto: prova.\nDecisioni: si.', 'Chat: Trattativa Rossi');
+  ok(firmabile.ok && firmabile.bytes.slice(0, 5).toString() === '%PDF-', 'sign: PDF del debrief da testo generato');
+  ok((await debriefMod.pdfDebriefFirmabile({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'sign: fuori dalla chat rifiutato');
+})();
+
+console.log('\n[27] V6 Chat: reset password self-service (TOTP a monte)');
+const t27Async = (async () => {
+  ok((await chatMod.resetPasswordMatrix({}, 'https://127.0.0.1:1', 'denis', 'lunga-abbastanza')).motivo === 'bot_non_configurato', 'reset: senza bot token rifiutato');
+  ok((await chatMod.resetPasswordMatrix({ V6CHAT_BOT_TOKEN: 't' }, 'https://127.0.0.1:1', 'Nome Sbagliato!', 'lunga-abbastanza')).motivo === 'nome-non-valido', 'reset: nome non valido rifiutato');
+  ok((await chatMod.resetPasswordMatrix({ V6CHAT_BOT_TOKEN: 't' }, 'https://127.0.0.1:1', 'denis', 'corta')).motivo === 'password-corta', 'reset: password corta rifiutata');
+  const mancata = await chatMod.resetPasswordMatrix({ V6CHAT_BOT_TOKEN: 't' }, 'https://127.0.0.1:1', 'denis', 'lunga-abbastanza');
+  ok(mancata.ok === false && mancata.motivo === 'reset', 'reset: homeserver irraggiungibile fallisce dolcemente');
+})();
+
+
 /* ---------- esito ---------- */
 
-console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
-console.log(passed + ' test superati, ' + failures + ' falliti');
-process.exit(failures ? 1 : 0);
+Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async]).then(() => {
+  console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
+  console.log(passed + ' test superati, ' + failures + ' falliti');
+  process.exit(failures ? 1 : 0);
+}).catch(err => {
+  console.error('Errore nei test chat (sezione 24):', err && err.message ? err.message : err);
+  process.exit(1);
+});

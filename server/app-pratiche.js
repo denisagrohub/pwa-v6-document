@@ -19,6 +19,9 @@ const NOME_MAX = 200;
 const SHA_RE = /^[0-9a-fA-F]{64}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RICHIESTE = ['modifica', 'aggiunta', 'sistemazione', 'annotazione'];
+/* Ciclo di vita autorevole della versione sul server (specchio di STATI_DOC
+ * della PWA Gestione): il firmatario firma solo con 'in_firma' o 'firmato'. */
+const STATI = ['bozza', 'in_negoziazione', 'approvato', 'in_firma', 'firmato'];
 
 function praticaTtlDays(env) {
   const n = parseInt(env && env.PRATICHE_TTL_DAYS, 10);
@@ -49,7 +52,14 @@ function validateBindInput(raw) {
     if (!EMAIL_RE.test(raw.email.trim())) return { ok: false, error: 'email non valida' };
     email = raw.email.trim().toLowerCase();
   }
-  return { ok: true, docSha256, praticaId, docId, versioneN, nome, email };
+  /* Stato opzionale del ciclo di vita: il client V6 lo conosce al momento
+   * del bind (negoziazione attiva -> in_negoziazione, altrimenti in_firma). */
+  let stato = 'in_firma';
+  if (raw.stato !== undefined && raw.stato !== null && raw.stato !== '') {
+    if (!STATI.includes(raw.stato)) return { ok: false, error: 'stato non valido' };
+    stato = raw.stato;
+  }
+  return { ok: true, docSha256, praticaId, docId, versioneN, nome, email, stato };
 }
 
 /* Validazione della richiesta di modifica della controparte (o di V6): testo
@@ -86,17 +96,31 @@ function createPraticaStore(clock) {
       rec.versioneN = v.versioneN;
       rec.nome = v.nome;
       rec.email = v.email;
+      if (!rec.stato || v.stato) rec.stato = v.stato || rec.stato || 'in_firma';
       rec.boundAt = now();
       rec.exp = Number(exp) || 0;
       rec.comments = Array.isArray(rec.comments) ? rec.comments : [];
       byDoc.set(v.docSha256, rec);
-      return { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome, email: rec.email, boundAt: rec.boundAt, exp: rec.exp };
+      return { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome, email: rec.email, stato: rec.stato, boundAt: rec.boundAt, exp: rec.exp };
     },
     resolve(docSha256) {
       sweep();
       const rec = byDoc.get(docSha256);
       if (!rec) return null;
-      return { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome, email: rec.email, boundAt: rec.boundAt, exp: rec.exp };
+      return { praticaId: rec.praticaId, docId: rec.docId, versioneN: rec.versioneN, nome: rec.nome, email: rec.email, stato: rec.stato, boundAt: rec.boundAt, exp: rec.exp };
+    },
+    /* Cambio di stato autorevole (solo token admin via POST /app/pratica/stato,
+     * piu' il mirror automatico quando la controparte chiede una modifica). */
+    setStato(docSha256, stato, exp) {
+      sweep();
+      const rec = byDoc.get(docSha256);
+      if (!rec) return null;
+      if (!STATI.includes(stato)) return null;
+      rec.stato = stato;
+      rec.statoAt = now();
+      if (Number(exp) > rec.exp) rec.exp = Number(exp);
+      byDoc.set(docSha256, rec);
+      return { stato: rec.stato, statoAt: rec.statoAt };
     },
     addComment(docSha256, { autore, testo, richiesta, email }, exp) {
       sweep();
@@ -136,6 +160,7 @@ module.exports = {
   COMMENTS_MAX_PER_DOC,
   PRATICA_TTL_DAYS_DEFAULT,
   RICHIESTE,
+  STATI,
   createPraticaStore,
   praticaTtlDays,
   sanitizeCommentInput,
