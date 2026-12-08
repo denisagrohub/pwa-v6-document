@@ -1065,10 +1065,19 @@ const t26PdfAsync = (async () => {
   ok((await debriefMod.pdfDebriefFirmabile({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'sign: fuori dalla chat rifiutato');
 })();
 
+console.log('\n[27] V6 Chat: reset password self-service (TOTP a monte)');
+const t27Async = (async () => {
+  ok((await chatMod.resetPasswordMatrix({}, 'https://127.0.0.1:1', 'denis', 'lunga-abbastanza')).motivo === 'bot_non_configurato', 'reset: senza bot token rifiutato');
+  ok((await chatMod.resetPasswordMatrix({ V6CHAT_BOT_TOKEN: 't' }, 'https://127.0.0.1:1', 'Nome Sbagliato!', 'lunga-abbastanza')).motivo === 'nome-non-valido', 'reset: nome non valido rifiutato');
+  ok((await chatMod.resetPasswordMatrix({ V6CHAT_BOT_TOKEN: 't' }, 'https://127.0.0.1:1', 'denis', 'corta')).motivo === 'password-corta', 'reset: password corta rifiutata');
+  const mancata = await chatMod.resetPasswordMatrix({ V6CHAT_BOT_TOKEN: 't' }, 'https://127.0.0.1:1', 'denis', 'lunga-abbastanza');
+  ok(mancata.ok === false && mancata.motivo === 'reset', 'reset: homeserver irraggiungibile fallisce dolcemente');
+})();
+
 
 /* ---------- esito ---------- */
 
-Promise.all([t24Async, t25Async, t26Async, t26PdfAsync]).then(() => {
+Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

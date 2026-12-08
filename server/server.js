@@ -1005,6 +1005,7 @@ const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 const CHAT_HOMESERVER = process.env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
 const V6CHAT_REGISTRATION_SECRET = process.env.V6CHAT_REGISTRATION_SECRET;
 const chatCreaLimiter = sendMod.createSendLimiter();
+const chatResetLimiter = sendMod.createSendLimiter();
 const debriefLimiter = sendMod.createSendLimiter();
 let ultimaSweepCall = 0;
 
@@ -1268,6 +1269,37 @@ async function handleDebriefPdf(req, res) {
     'Cache-Control': 'no-store'
   });
   return res.end(esito.bytes);
+}
+
+/* Password dimenticata: reset self-service gated dal TOTP dell'amministrazione
+ * (lo stesso codice dell'area protetta, fornito fuori canale, es. a voce).
+ * Le sessioni attive dell'account vengono disconnesse. */
+async function handleChatPasswordDimenticata(req, res) {
+  if (!totpVerifier) {
+    return sendJson(res, 503, { ok: false, error: 'Reset non disponibile: TOTP non configurato sul server' });
+  }
+  const ip = clientIp(req);
+  if (chatResetLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' });
+  }
+  chatResetLimiter.record(ip);
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = totpVerifier.verify(payload && payload.totp);
+  if (!v.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Codice amministrazione non valido o scaduto' });
+  }
+  const esito = await chatMod.resetPasswordMatrix(process.env, CHAT_HOMESERVER, payload && payload.utente, payload && payload.password);
+  if (!esito.ok) {
+    const status = esito.motivo === 'nome-non-valido' || esito.motivo === 'password-corta' ? 400 : esito.motivo === 'bot_non_configurato' ? 503 : 502;
+    return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Reset non riuscito: ' + esito.motivo });
+  }
+  console.log('Password dimenticata: reset eseguito per ' + esito.utente + ' (IP ' + ip + ')');
+  return sendJson(res, 200, { ok: true });
 }
 
 async function handleChatUtenteCrea(req, res) {
@@ -1718,6 +1750,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
     return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/password/dimenticata') {
+    return handleChatPasswordDimenticata(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/messaggio/programmato') {
     return handleChatMessaggioProgrammato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

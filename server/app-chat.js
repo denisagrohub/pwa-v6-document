@@ -305,6 +305,28 @@ async function creaUtenteMatrix(homeserver, sharedSecret, username, password, is
   return { ok: true, utente };
 }
 
+/* Reset della password di un utente ESISTENTE (self-service gated dal TOTP
+ * dell'amministrazione, verificato a monte in server.js): Synapse admin API
+ * reset_password — il bot deve essere admin del server, come per le
+ * statistiche. Con logout_devices le sessioni attive perdono l'accesso. */
+async function resetPasswordMatrix(env, homeserver, username, password) {
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot_non_configurato' };
+  const nome = normalizzaUtente(username);
+  if (!nomeUtenteValido(nome)) return { ok: false, motivo: 'nome-non-valido' };
+  if (typeof password !== 'string' || password.length < 8) return { ok: false, motivo: 'password-corta' };
+  const server = String(homeserver).replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const userId = '@' + nome + ':' + server;
+  const r = await richiestaJson(
+    new URL('/_synapse/admin/v1/reset_password/' + encodeURIComponent(userId), homeserver).toString(),
+    { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+    JSON.stringify({ new_password: password, logout_devices: true })
+  );
+  if (!r.ok) {
+    return { ok: false, motivo: r.status === 403 ? 'permessi' : 'reset' };
+  }
+  return { ok: true, utente: userId };
+}
+
 /* ------------------------------------------------------------------ */
 /* Statistiche dell'organizzazione (admin API Synapse, cache breve)   */
 /* ------------------------------------------------------------------ */
@@ -419,6 +441,7 @@ module.exports = {
   trovaStanzaRegistro,
   macRegistrazione,
   creaUtenteMatrix,
+  resetPasswordMatrix,
   statisticheOrganizzazione,
   resetCacheTest: () => { registroCache = null; statCache = null; botCache = null; }
 };
