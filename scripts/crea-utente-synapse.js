@@ -38,10 +38,18 @@ async function main() {
   }
 
   process.stdout.write('Contatto ' + homeserver + ' ...\n');
-  const nonceRes = await chat.richiestaJson(new URL('/_synapse/admin/v1/register', homeserver).toString(), { method: 'GET' });
-  if (!nonceRes.ok || !nonceRes.json || !nonceRes.json.nonce) {
+  /* Render free si addormenta: il primo tentativo serve solo a svegliarlo.
+   * Ritentiamo fino a 2 minuti prima di dichiarare fallimento. */
+  let nonceRes = null;
+  for (let i = 0; i < 12; i++) {
+    nonceRes = await chat.richiestaJson(new URL('/_synapse/admin/v1/register', homeserver).toString(), { method: 'GET', timeoutMs: 20000 });
+    if (nonceRes.ok && nonceRes.json && nonceRes.json.nonce) break;
+    if (i === 0) process.stdout.write('  Synapse non risponde (forse si sta svegliando): attendo e riprovo...\n');
+    await new Promise((r) => setTimeout(r, 10000));
+  }
+  if (!nonceRes || !nonceRes.ok || !nonceRes.json || !nonceRes.json.nonce) {
     console.error('\nImpossibile ottenere il nonce da Synapse.');
-    console.error('Cause tipiche: homeserver sbagliato o spento (Render free si addormenta: apri prima la home nel browser),');
+    console.error('Cause tipiche: homeserver sbagliato o spento (verifica che il servizio Render esista e sia attivo),');
     console.error("oppure il server non ha 'registration_shared_secret' configurato: quel valore e' il <secret> di questo script.");
     process.exit(1);
   }

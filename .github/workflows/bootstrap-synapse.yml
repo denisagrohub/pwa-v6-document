@@ -1,4 +1,4 @@
-name: Bootstrap Synapse (TEMPORANEO)
+name: Bootstrap Synapse (TEMPORANEO) — crea bot e utente admin
 
 on:
   push:
