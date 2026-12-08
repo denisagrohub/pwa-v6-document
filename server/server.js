@@ -718,7 +718,8 @@ async function handlePraticaComments(req, res) {
   if (!who.ok) {
     return sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (token di accesso o invito)' });
   }
-  return sendJson(res, 200, { ok: true, via: who.via, comments: praticaStore.listComments(sha256.toLowerCase()) });
+  const bound = !!praticaStore.resolve(sha256.toLowerCase());
+  return sendJson(res, 200, { ok: true, via: who.via, bound, comments: praticaStore.listComments(sha256.toLowerCase()) });
 }
 
 async function handleAppVerify(req, res) {
