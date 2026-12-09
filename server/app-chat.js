@@ -186,11 +186,19 @@ async function scriviRuoloRegistro(env, utente, ruolo, reparto, da) {
 
 /* Ruolo effettivo: il registro vince, ma la fondazione (env) e' un tetto che
  * non si puo' perdere — un superadmin di fondazione resta superadmin. */
+/* Da '@nome:server' o 'nome:server' a 'nome': la env di fondazione di solito
+ * contiene il localpart, mentre la sessione Matrix porta l'mxid completo. */
+function localpartDi(u) {
+  const s = normalizzaUtente(u);
+  return (s.startsWith('@') ? s.slice(1) : s).split(':')[0];
+}
+
 async function dettaglioUtente(env, utente) {
   const u = normalizzaUtente(utente);
-  const fondazione = listaFondazione(env).find((x) => x.utente === u);
+  const lp = localpartDi(u);
+  const fondazione = listaFondazione(env).find((x) => x.utente === u || x.utente === lp);
   const registro = await leggiRegistro(env);
-  const voce = registro ? registro.get(u) : null;
+  const voce = registro ? (registro.get(u) || registro.get(lp)) : null;
   /* La fondazione admin (env) e' un tetto: superadmin a prescindere. */
   if (fondazione && fondazione.ruolo === RUOLI.SUPERADMIN) {
     return { ruolo: RUOLI.SUPERADMIN, reparto: voce ? voce.reparto : '', fondazione: true };
@@ -203,7 +211,8 @@ async function dettaglioUtente(env, utente) {
 /* Compatibilita' con i controlli sincroni (creazione account esterni). */
 function ruoloDi(env, utente) {
   const u = normalizzaUtente(utente);
-  const fond = listaFondazione(env).find((x) => x.utente === u);
+  const lp = localpartDi(u);
+  const fond = listaFondazione(env).find((x) => x.utente === u || x.utente === lp);
   return fond ? RUOLI.SUPERADMIN : RUOLI.AGENTE;
 }
 

@@ -944,6 +944,11 @@ const t24Async = (async () => {
   const detSconosciuto = await chatMod.dettaglioUtente(envChat, '@chiunque:server');
   ok(detSconosciuto.ruolo === 'agente', 'chat: sconosciuto = agente');
   ok(chatMod.ruoloDi(envChat, '@denis:v6chat-synapse.onrender.com') === 'superadmin', 'chat: controllo sincrono vede il superadmin di fondazione');
+  /* Caso reale in produzione: la env contiene il localpart, la sessione l'mxid completo. */
+  const envLocalpart = { V6CHAT_ADMIN_UTENTI: 'denis.deste', V6CHAT_HOMESERVER: 'https://v6chat-synapse.onrender.com' };
+  const detLocalpart = await chatMod.dettaglioUtente(envLocalpart, '@denis.deste:v6-impresa-ai-new-1.onrender.com');
+  ok(detLocalpart.ruolo === 'superadmin' && detLocalpart.fondazione === true, 'chat: fondazione con localpart in env e mxid in sessione');
+  ok(chatMod.ruoloDi(envLocalpart, '@denis.deste:v6-impresa-ai-new-1.onrender.com') === 'superadmin', 'chat: ruoloDi con localpart in env e mxid in sessione');
 })();
 
 /* Chi puo' assegnare cosa: */
