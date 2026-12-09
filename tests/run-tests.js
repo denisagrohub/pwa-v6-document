@@ -1089,6 +1089,13 @@ const t26PdfAsync = (async () => {
   ok((await debriefMod.pdfDebriefFirmabile({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'sign: fuori dalla chat rifiutato');
 })();
 
+console.log('\n[28] V6 Chat: benvenuto (messaggi guida e nome dallo mxid)');
+const benvenuto = chatMod.MESSAGGI_BENVENUTO;
+ok(Array.isArray(benvenuto) && benvenuto.length > 0, 'benvenuto: lista dei messaggi guida non vuota');
+ok(benvenuto.every((m) => typeof m === 'string' && m.trim().length > 10), 'benvenuto: ogni messaggio e una frase completa');
+ok(chatMod.nomePersonaDaMxid('@denis.deste:v6-impresa-ai-new-1.onrender.com') === 'Denis deste', 'benvenuto: nome dallo mxid (punto = spazio, iniziale maiuscola)');
+ok(chatMod.nomePersonaDaMxid('marco.rossi') === 'Marco rossi', 'benvenuto: nome accetta anche lo mxid senza chiocciola');
+
 console.log('\n[27] V6 Chat: reset password self-service (TOTP a monte)');
 const t27Async = (async () => {
   ok((await chatMod.resetPasswordMatrix({}, 'https://127.0.0.1:1', 'denis', 'lunga-abbastanza')).motivo === 'bot_non_configurato', 'reset: senza bot token rifiutato');

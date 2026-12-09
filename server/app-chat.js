@@ -220,6 +220,151 @@ async function scriviRuoloRegistro(env, utente, ruolo, reparto, da) {
   return { ok: r.ok, motivo: r.ok ? '' : 'scrittura' };
 }
 
+/* ------------------------------------------------------------------ */
+/* Benvenuto: tavolo-guida che il bot prepara al primo accesso         */
+/* ------------------------------------------------------------------ */
+
+function homeserverDi(env) {
+  return env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
+}
+
+function nomeServer(env) {
+  return new URL(homeserverDi(env)).hostname;
+}
+
+const MESSAGGI_BENVENUTO = [
+  'Benvenuto in V6 Chat, la messaggistica riservata del gruppo V6. Qui si lavora: ogni conversazione e\' privata ed esiste solo per chi e\' invitato.',
+  'Come e\' organizzata: i TAVOLI sono le aree di lavoro (una trattativa, un cantiere, un progetto). Dentro ogni tavolo trovi le CHAT DI LAVORO: una per attivita\', col titolo del lavoro che state per fare. Le chat dirette con i colleghi si aprono dalla Rubrica nel menu.',
+  'I ruoli: l\'amministrazione (superadmin) vede tutto e assegna i responsabili; gli amministratori di reparto gestiscono il proprio reparto; i chief agent creano i tavoli e invitano le persone; gli agenti partecipano e creano le chat di lavoro; gli esterni vedono solo il tavolo bianco della trattativa in cui sono coinvolti.',
+  'Gli strumenti: in ogni chat puoi chiamare, allegare file e vocali e chiudere l\'attivita\' con il DEBRIEF, il riepilogo che il bot prepara e che finisce firmato su V6 Sign. Nel menu trovi anche Calendario e Cerca nei messaggi.',
+  'La sicurezza: i tavoli esistono solo su invito, ogni assegnazione di ruolo e\' tracciata nell\'Organizzazione e i debrief restano in archivio. Se qualcosa non ti torna, scrivi all\'amministrazione dalla Rubrica.'
+];
+
+function aliasPer(env, locale) {
+  return '#' + locale + ':' + nomeServer(env);
+}
+
+async function trovaOraCreaStanza(env, aliasLocale, corpo) {
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/directory/room/' + encodeURIComponent(aliasPer(env, aliasLocale)), homeserverDi(env)).toString(),
+    { method: 'GET', headers: botHeaders(env) }
+  );
+  if (r.ok && r.json && r.json.room_id) return { id: r.json.room_id, creata: false };
+  const crea = await richiestaJson(
+    new URL('/_matrix/client/v3/createRoom', homeserverDi(env)).toString(),
+    { method: 'POST', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+    JSON.stringify({ room_alias_name: aliasLocale, ...corpo })
+  );
+  const id = crea.ok && crea.json && crea.json.room_id ? crea.json.room_id : null;
+  return { id, creata: !!id };
+}
+
+async function inviaMessaggio(env, roomId, testo) {
+  const txn = 'benvenuto-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/send/m.room.message/' + txn, homeserverDi(env)).toString(),
+    { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+    JSON.stringify({ msgtype: 'm.text', body: testo })
+  );
+  return r.ok;
+}
+
+async function utenteMembro(env, roomId, mxid) {
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/joined_members', homeserverDi(env)).toString(),
+    { method: 'GET', headers: botHeaders(env) }
+  );
+  return !!(r.ok && r.json && r.json.joined && r.json.joined[mxid]);
+}
+
+/* Il nuovo agente entra anche se non puo' accettare l'invito in quel
+ * momento: il bot e' amministratore del server e lo fa entrare con le
+ * admin API (invite + join forzato). */
+async function invitaEEntra(env, roomId, mxid) {
+  await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/invite', homeserverDi(env)).toString(),
+    { method: 'POST', headers: { ...botHeaders(env), 'Content-Type': 'application/json' } },
+    JSON.stringify({ user_id: mxid })
+  );
+  await richiestaJson(
+    new URL('/_synapse/admin/v1/join/' + encodeURIComponent(roomId), homeserverDi(env)).toString(),
+    { method: 'POST', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+    JSON.stringify({ user_id: mxid })
+  );
+}
+
+function nomePersonaDaMxid(mxid) {
+  const local = (mxid || '').split(':')[0].replace(/^@/, '');
+  const bella = local.replace(/[._-]+/g, ' ').trim();
+  return bella ? bella.charAt(0).toUpperCase() + bella.slice(1) : local;
+}
+
+/* Chi ha gia' ricevuto il benvenuto in questo processo non viene ritoccato:
+ * zero chiamate extra al login. Se il processo riparte, si riparte dalle
+ * verifiche sui membri (idempotenti). */
+const benvenutoGiaFatti = new Set();
+
+/* Idempotente: crea il tavolo-guida solo la prima volta, scrive i messaggi
+ * del bot solo alla creazione e aggiunge l'utente solo se non e' dentro.
+ * Il bot puo' collegare le chat al tavolo perche' il tavolo nasce con
+ * m.space.child a livello 0 (il creatore a 0 puo' comunque gestire i figli). */
+async function benvenutoNuovoUtente(env, utente) {
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot' };
+  const mxid = normalizzaUtente(utente);
+  if (!mxid.startsWith('@') || !mxid.includes(':')) return { ok: false, motivo: 'utente' };
+  if (benvenutoGiaFatti.has(mxid)) return { ok: true, giaFatto: true };
+
+  const tavolo = await trovaOraCreaStanza(env, 'v6chat-benvenuto', {
+    name: 'Benvenuto in V6 Chat',
+    topic: 'Guida all\'uso: come funziona la messaggistica del gruppo V6.',
+    visibility: 'private',
+    preset: 'private_chat',
+    creation_content: { type: 'm.space' },
+    power_level_content_override: {
+      users_default: 0, events_default: 0, state_default: 50, invite: 50, kick: 50, ban: 50,
+      events: { 'm.space.child': 0 }
+    }
+  });
+  if (!tavolo.id) return { ok: false, motivo: 'tavolo' };
+
+  const chat = await trovaOraCreaStanza(env, 'v6chat-benvenuto-chat', {
+    name: 'Come funziona V6 Chat',
+    topic: 'I messaggi del bot spiegano tavoli, ruoli e strumenti.',
+    visibility: 'private',
+    preset: 'private_chat',
+    power_level_content_override: { users_default: 0, events_default: 0, state_default: 50, invite: 50 }
+  });
+  if (!chat.id) return { ok: false, motivo: 'chat' };
+
+  if (chat.creata) {
+    for (const testo of MESSAGGI_BENVENUTO) {
+      if (!(await inviaMessaggio(env, chat.id, testo))) return { ok: false, motivo: 'messaggi' };
+    }
+  }
+  if (chat.creata || tavolo.creata) {
+    await richiestaJson(
+      new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(tavolo.id) + '/state/m.space.child/' + encodeURIComponent(chat.id), homeserverDi(env)).toString(),
+      { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+      JSON.stringify({ via: [nomeServer(env)], suggested: true })
+    );
+  }
+
+  if ((await utenteMembro(env, tavolo.id, mxid)) && (await utenteMembro(env, chat.id, mxid))) {
+    benvenutoGiaFatti.add(mxid);
+    return { ok: true, giaDentro: true };
+  }
+
+  await invitaEEntra(env, tavolo.id, mxid);
+  await invitaEEntra(env, chat.id, mxid);
+  await inviaMessaggio(
+    env,
+    chat.id,
+    'Benvenuto a bordo, ' + nomePersonaDaMxid(mxid) + "! Questa chat resta sempre qui: la ritrovi nel tavolo 'Benvenuto in V6 Chat'."
+  );
+  benvenutoGiaFatti.add(mxid);
+  return { ok: true };
+}
+
 /* Ruolo effettivo: il registro vince, ma la fondazione (env) e' un tetto che
  * non si puo' perdere — un superadmin di fondazione resta superadmin. */
 /* Da '@nome:server' o 'nome:server' a 'nome': la env di fondazione di solito
@@ -472,6 +617,9 @@ module.exports = {
   listaFondazione,
   aliasRegistro,
   registroDaEventi,
+  MESSAGGI_BENVENUTO,
+  nomePersonaDaMxid,
+  benvenutoNuovoUtente,
   leggiRegistro,
   scriviRuoloRegistro,
   dettaglioUtente,
