@@ -592,6 +592,145 @@ function filtraStat(dati, filtroReparto) {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* KPI aziendali: classifiche per persona (debrief chiusi, messaggi,  */
+/* tavoli creati) lette da Synapse con le admin API del bot.          */
+/* ------------------------------------------------------------------ */
+
+/* Puro: da un elenco di stanze e dall'anagrafica (registro + fondazione)
+ * ricava la classifica. "Chiude" chi partecipa a una chat in cui e' stato
+ * pubblicato un debrief: e' il segnale di attivita' conclusa. Messaggi e
+ * ultimo accesso arrivano dai mittenti reali degli eventi. */
+function kpiDaStanze(stanze, utenti) {
+  const righe = new Map();
+  const riga = (mxid) => {
+    let r = righe.get(mxid);
+    if (!r) {
+      const voce = utenti.get(mxid) || {};
+      r = { utente: mxid, ruolo: voce.ruolo || 'agente', reparto: voce.reparto || '', messaggi: 0, chatAttive: 0, debriefChiusi: 0, tavoliCreati: 0, ultimo: 0 };
+      righe.set(mxid, r);
+    }
+    return r;
+  };
+  for (const u of utenti.keys()) riga(u);
+
+  const totali = { chat: 0, debrief: 0, messaggi: 0 };
+  for (const s of Array.isArray(stanze) ? stanze : []) {
+    if (s.tipo === 'tavolo') {
+      if (s.creatore && utenti.has(s.creatore)) riga(s.creatore).tavoliCreati += 1;
+      continue;
+    }
+    totali.chat += 1;
+    totali.debrief += s.debrief > 0 ? s.debrief : 0;
+    const mittenti = Object.entries(s.messaggi || {});
+    totali.messaggi += mittenti.reduce((t, [, n]) => t + n, 0);
+    if (!mittenti.length && !(s.debrief > 0)) continue;
+    for (const m of s.membri || []) {
+      if (!utenti.has(m)) continue;
+      const r = riga(m);
+      if (mittenti.length) {
+        r.chatAttive += 1;
+        if ((s.ultimo || 0) > r.ultimo) r.ultimo = s.ultimo;
+      }
+      if (s.debrief > 0) r.debriefChiusi += 1;
+    }
+    for (const [mxid, n] of mittenti) if (utenti.has(mxid)) riga(mxid).messaggi += n;
+  }
+
+  const classifica = [...righe.values()].sort((a, b) =>
+    b.debriefChiusi - a.debriefChiusi || b.messaggi - a.messaggi || b.ultimo - a.ultimo || a.utente.localeCompare(b.utente)
+  );
+  return { utenti: classifica, totali };
+}
+
+/* Trascritto sintetico di una chat (ultimi 300 messaggi): mittenti dei
+ * messaggi normali, numero di debrief, ultimo evento. Il bot deve essere
+ * dentro la chat: l'app lo invita in automatico a ogni creazione. */
+async function kpiTrascritto(env, roomId) {
+  const esito = { messaggi: {}, debrief: 0, ultimo: 0 };
+  const r = await richiestaJson(
+    new URL(
+      '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) +
+      '/messages?dir=b&limit=300&filter=' + encodeURIComponent(JSON.stringify({ types: ['m.room.message'] })),
+      homeserverDi(env)
+    ).toString(),
+    { method: 'GET', headers: botHeaders(env), timeoutMs: 15000 }
+  );
+  const chunk = r.ok && r.json && Array.isArray(r.json.chunk) ? r.json.chunk : [];
+  for (const ev of chunk) {
+    const msgtype = ev && ev.content && ev.content.msgtype;
+    const mittente = ev && ev.sender;
+    if (!mittente) continue;
+    if ((ev.origin_server_ts || 0) > esito.ultimo) esito.ultimo = ev.origin_server_ts || 0;
+    if (msgtype === 'm.text') esito.messaggi[mittente] = (esito.messaggi[mittente] || 0) + 1;
+    if (msgtype === 'it.v6.debrief') esito.debrief += 1;
+  }
+  return esito;
+}
+
+/* Raccoglie le stanze dal server (elenco admin + dettaglio per tipo e
+ * creatore) e passa tutto all'aggregatore puro. Le stanze di servizio
+ * (registro e benvenuto) non contano: sono casa del bot, non lavoro. */
+async function kpiRaccolta(env) {
+  const utenti = new Map(listaFondazione(env).map((x) => [x.utente, { ruolo: x.ruolo, reparto: x.reparto }]));
+  const registro = await leggiRegistro(env);
+  if (registro) for (const [u, v] of registro) utenti.set(u, { ruolo: v.ruolo, reparto: v.reparto });
+
+  const stanze = [];
+  let da = 0;
+  for (let pagina = 0; pagina < 5; pagina++) {
+    const elenco = await adminGet(env, '/_synapse/admin/v1/rooms?limit=500&from=' + da);
+    const tutte = elenco && Array.isArray(elenco.rooms) ? elenco.rooms : [];
+    for (const r of tutte) {
+      if (!r || !r.room_id) continue;
+      const det = await adminGet(env, '/_synapse/admin/v1/rooms/' + encodeURIComponent(r.room_id));
+      if (!det) continue;
+      const alias = det.canonical_alias || '';
+      if (alias.includes('v6chat-registro') || alias.includes('v6chat-benvenuto')) continue;
+      if (det.room_type === 'm.space') {
+        stanze.push({ id: r.room_id, tipo: 'tavolo', creatore: det.creator || '' });
+        continue;
+      }
+      const membri = await adminGet(env, '/_synapse/admin/v1/rooms/' + encodeURIComponent(r.room_id) + '/members');
+      const trascritto = await kpiTrascritto(env, r.room_id);
+      stanze.push({
+        id: r.room_id,
+        tipo: 'chat',
+        membri: (membri && Array.isArray(membri.members) ? membri.members : []).map(String),
+        messaggi: trascritto.messaggi,
+        debrief: trascritto.debrief,
+        ultimo: trascritto.ultimo
+      });
+    }
+    if (!elenco || !elenco.next_batch || !tutte.length) break;
+    da = elenco.next_batch;
+  }
+  return kpiDaStanze(stanze, utenti);
+}
+
+/* La classifica completa viene riletta al massimo ogni 5 minuti (le admin
+ * API non sono gratuite): il filtro per reparto si applica sul cache. */
+const KPI_CACHE_MS = 5 * 60 * 1000;
+let kpiCache = null;
+
+function filtraKpi(dati, filtroReparto) {
+  if (!filtroReparto) return dati;
+  return {
+    utenti: dati.utenti.filter((x) => x.reparto === filtroReparto || x.ruolo === RUOLI.SUPERADMIN || !x.reparto),
+    totali: dati.totali
+  };
+}
+
+async function kpiAziendali(env, filtroReparto) {
+  if (!env.V6CHAT_BOT_TOKEN) return null;
+  if (kpiCache && Date.now() - kpiCache.ts < KPI_CACHE_MS) {
+    return filtraKpi(kpiCache.dati, filtroReparto);
+  }
+  const dati = await kpiRaccolta(env);
+  kpiCache = { ts: Date.now(), dati };
+  return filtraKpi(dati, filtroReparto);
+}
+
 let botCache = null;
 
 /* Identità del bot (whoami del token, in cache 1h): l'app la usa per invitare
@@ -638,5 +777,7 @@ module.exports = {
   creaUtenteMatrix,
   resetPasswordMatrix,
   statisticheOrganizzazione,
-  resetCacheTest: () => { registroCache = null; statCache = null; botCache = null; }
+  kpiAziendali,
+  kpiDaStanze,
+  resetCacheTest: () => { registroCache = null; statCache = null; botCache = null; kpiCache = null; }
 };

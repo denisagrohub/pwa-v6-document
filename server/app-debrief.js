@@ -24,10 +24,12 @@ const TIPO_EVENTO_RUOLO = 'it.v6.chat.ruolo';
 const TIPO_STATO_MSG = 'it.v6.msg.programmato';
 const MISTRALE_URL = 'https://api.mistral.ai/v1/chat/completions';
 const MODELLO = 'mistral-small-latest';
-/* Groq (llama, endpoint OpenAI-compatibile, free tier): il primo provider
- * controllato, Mistral resta la via di riserva. GROQ_MODEL cambia modello. */
+/* Groq (endpoint OpenAI-compatibile, free tier): il primo provider
+ * controllato, Mistral resta la via di riserva. GROQ_MODEL cambia modello.
+ * Default aggiornato: llama-3.3-70b-versatile e' stato ritirato da Groq
+ * (verificato dal vivo: ora l'elenco offre gpt-oss e qwen). */
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_MODELLO = 'llama-3.3-70b-versatile';
+const GROQ_MODELLO = 'openai/gpt-oss-120b';
 const TRANSCRIPT_LIMITE = 300;
 /* Il bot ricorda il debrief mezz'ora dopo la fine della call programmata. */
 const PROMEMORIA_DOPO_MS = 30 * 60 * 1000;
