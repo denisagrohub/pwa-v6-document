@@ -1497,6 +1497,31 @@ async function handleChatAudit(req, res) {
   return sendJson(res, 200, esito);
 }
 
+/* KPI aziendali della chat: classifiche per persona (debrief chiusi,
+ * messaggi, tavoli creati). Superadmin tutta l'azienda, amministratore
+ * di reparto solo il proprio. */
+async function handleChatKpi(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!chatMod.puoGestireRuoli(dettaglio.ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore vedono i KPI' });
+  }
+  const kpi = await chatMod.kpiAziendali(process.env, dettaglio.ruolo === 'admin' ? dettaglio.reparto : null);
+  if (!kpi) {
+    return sendJson(res, 503, { ok: false, error: 'Bot V6 Chat non configurato sul servizio API' });
+  }
+  return sendJson(res, 200, { ok: true, kpi });
+}
+
 /* Dal debrief a V6 Sign: genera il PDF dell'ultimo debrief e apre un invito
  * di firma (stesso meccanismo degli inviti email, senza email): ritorna il
  * link pronto da condividere in chat. */
@@ -1860,6 +1885,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/audit') {
     return handleChatAudit(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/kpi') {
+    return handleChatKpi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/firma') {
     return handleDebriefFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
