@@ -935,6 +935,25 @@ ok(fond[0].ruolo === 'superadmin', 'chat: V6CHAT_ADMIN_UTENTI = superadmin di fo
 ok(fond[1].ruolo === 'chief', 'chat: V6CHAT_CHIEF_UTENTI = chief di fondazione');
 ok(chatMod.aliasRegistro(envChat) === '#v6chat-registro:127.0.0.1:1'.replace('127.0.0.1:1', '127.0.0.1:1') || chatMod.aliasRegistro(envChat).startsWith('#v6chat-registro:'), 'chat: alias del registro derivato dall homeserver');
 
+/* Registro: il formato attuale e' un solo evento del bot con la mappa utenti;
+ * il vecchio formato per-utente resta leggibile e la mappa vince su di lui. */
+const registroLegacy = chatMod.registroDaEventi([
+  { type: 'it.v6.chat.ruolo', state_key: '@marco:server', content: { ruolo: 'chief', reparto: 'Tecnico', da: 'v6bot' } },
+  { type: 'it.v6.chat.ruolo', state_key: '@anna:SERVER', content: { ruolo: 'ruolo-strano', reparto: ' x ', da: 'V6BOT' } },
+  { type: 'm.room.power_levels', state_key: '', content: {} }
+]);
+ok(registroLegacy.size === 2, 'registro: formato storico per-utente letto');
+ok(registroLegacy.get('@marco:server').ruolo === 'chief' && registroLegacy.get('@marco:server').reparto === 'Tecnico', 'registro: voce storica con ruolo valido');
+const voceAnna = registroLegacy.get('@anna:server');
+ok(voceAnna && voceAnna.ruolo === 'agente' && voceAnna.reparto === 'x' && voceAnna.da === 'v6bot', 'registro: voce storica senza ruolo valido torna agente e normalizza');
+const registroMappa = chatMod.registroDaEventi([
+  { type: 'it.v6.chat.ruolo', state_key: '@marco:server', content: { ruolo: 'agente', reparto: '', da: 'v6bot' } },
+  { type: 'it.v6.chat.ruolo', state_key: '@v6bot:server', content: { utenti: { '@Marco:SERVER': { ruolo: 'chief', reparto: 'Tecnico', da: 'v6bot' } } } }
+]);
+ok(registroMappa.size === 1, 'registro: mappa del bot letta insieme al formato storico');
+ok(registroMappa.get('@marco:server').ruolo === 'chief' && registroMappa.get('@marco:server').reparto === 'Tecnico', 'registro: la mappa vince sul vecchio evento per-utente');
+ok(chatMod.registroDaEventi([]).size === 0, 'registro: nessun evento = mappa vuota');
+
 /* Ruolo effettivo senza rete: il registro e' irraggiungibile -> fallback env (IIFE async, il file e' CommonJS). */
 const t24Async = (async () => {
   const detDenis = await chatMod.dettaglioUtente(envChat, '@DENIS:V6CHAT-SYNAPSE.ONRENDER.COM');

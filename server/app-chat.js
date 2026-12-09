@@ -16,9 +16,13 @@
  *
  * DOVE vivono i ruoli: non piu' nelle env (gestirli da file di configurazione
  * non scalava e non era assegnabile dall'applicazione) ma nello stato di una
- * "stanza registro" sull'homeserver Synapse, che ha disco persistente: ogni
- * utente e' un evento di stato `it.v6.chat.ruolo` con state_key = ID Matrix e
- * contenuto {ruolo, reparto, da, ts}. Le env (V6CHAT_ADMIN_UTENTI ecc.)
+ * "stanza registro" sull'homeserver Synapse, che ha disco persistente: un
+ * solo evento di stato `it.v6.chat.ruolo` con state_key = mxid del bot e
+ * contenuto {utenti: {<mxid>: {ruolo, reparto, da, ts}}}. Synapse (room
+ * version 11+) non assegna il 100 al creatore e vieta di inserirlo nella
+ * mappa users dei power levels, quindi il bot NON puo' scrivere lo stato di
+ * altri utenti; puo' sempre pero' scrivere il PROPRIO stato, per questo la
+ * mappa intera vive in un evento suo. Le env (V6CHAT_ADMIN_UTENTI ecc.)
  * restano la FONDAZIONE: chi e' li' e' superadmin a prescindere, cosi'
  * l'amministrazione non puo' mai chiudersi fuori, e il sistema funziona
  * anche prima della prima assegnazione dall'app.
@@ -83,7 +87,10 @@ function listaFondazione(env) {
 }
 
 /* Il registro e' una stanza con alias noto: il bot lo risolve, o lo crea al
- * primo utilizzo (poteri: bot a 100, nessun altro puo' toccare lo stato). */
+ * primo utilizzo. Nessun override della mappa users: Synapse rifiuta la
+ * creazione se il creatore compare in power_level_content_override.users,
+ * e senza override il resto dei default (users_default 0, state_default 50)
+ * va bene perche' il bot scrive solo il proprio evento di stato. */
 function aliasRegistro(env) {
   const server = String(env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com')
     .replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -141,13 +148,44 @@ async function trovaStanzaRegistro(env) {
         visibility: 'private',
         preset: 'private_chat',
         room_alias_name: 'v6chat-registro',
-        power_level_content_override: { users_default: 0, events_default: 0, state_default: 50, invite: 50, users: {} }
+        power_level_content_override: { users_default: 0, events_default: 0, state_default: 50, invite: 50 }
       })
     );
     id = crea.ok && crea.json && crea.json.room_id ? crea.json.room_id : null;
   }
   registroCache = { env, id };
   return id;
+}
+
+function voceRuolo(c) {
+  return {
+    ruolo: ruoloValido(c.ruolo) ? c.ruolo : RUOLI.AGENTE,
+    reparto: String(c.reparto || '').trim(),
+    da: normalizzaUtente(c.da)
+  };
+}
+
+/* Da una lista di eventi di stato alla mappa utente -> {ruolo, reparto, da}.
+ * Formato attuale: un evento con content.utenti (mappa intera del bot).
+ * Formato storico: un evento per utente, state_key = mxid. La mappa vince
+ * sempre sull'eventuale vecchio formato. */
+function registroDaEventi(eventi) {
+  const mappa = new Map();
+  const mappe = [];
+  for (const ev of eventi) {
+    if (!ev || ev.type !== TIPO_EVENTO_RUOLO || !ev.content) continue;
+    if (ev.content.utenti && typeof ev.content.utenti === 'object') {
+      mappe.push(ev.content.utenti);
+      continue;
+    }
+    if (ev.state_key) mappa.set(normalizzaUtente(ev.state_key), voceRuolo(ev.content));
+  }
+  for (const utenti of mappe) {
+    for (const [u, voce] of Object.entries(utenti)) {
+      if (voce && typeof voce === 'object') mappa.set(normalizzaUtente(u), voceRuolo(voce));
+    }
+  }
+  return mappa;
 }
 
 /* Registro completo: utente -> {ruolo, reparto, da}. */
@@ -159,27 +197,25 @@ async function leggiRegistro(env) {
     { method: 'GET', headers: botHeaders(env) }
   );
   if (!r.ok || !Array.isArray(r.json)) return null;
-  const mappa = new Map();
-  for (const ev of r.json) {
-    if (ev && ev.type === TIPO_EVENTO_RUOLO && ev.state_key && ev.content) {
-      mappa.set(normalizzaUtente(ev.state_key), {
-        ruolo: ruoloValida(ev.content.ruolo) ? ev.content.ruolo : RUOLI.AGENTE,
-        reparto: String(ev.content.reparto || '').trim(),
-        da: normalizzaUtente(ev.content.da)
-      });
-    }
-  }
-  return mappa;
+  return registroDaEventi(r.json);
 }
 
 async function scriviRuoloRegistro(env, utente, ruolo, reparto, da) {
   const id = await trovaStanzaRegistro(env);
   if (!id) return { ok: false, motivo: 'registro' };
-  const enc = encodeURIComponent(id) + '/state/' + encodeURIComponent(TIPO_EVENTO_RUOLO) + '/' + encodeURIComponent(normalizzaUtente(utente));
+  /* La mappa vive nello stato PROPRIO del bot: e' l'unico stato che un
+   * creatore a power level 0 puo' sempre scrivere. */
+  const bot = await utenteBot(env);
+  if (!bot) return { ok: false, motivo: 'bot' };
+  const enc = encodeURIComponent(id) + '/state/' + encodeURIComponent(TIPO_EVENTO_RUOLO) + '/' + encodeURIComponent(normalizzaUtente(bot));
+  const url = new URL('/_matrix/client/v3/rooms/' + enc, env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com').toString();
+  const attuale = await richiestaJson(url, { method: 'GET', headers: botHeaders(env) });
+  const utenti = (attuale.ok && attuale.json && attuale.json.utenti && typeof attuale.json.utenti === 'object') ? attuale.json.utenti : {};
+  utenti[normalizzaUtente(utente)] = { ruolo, reparto: String(reparto || '').trim(), da: normalizzaUtente(da), ts: Date.now() };
   const r = await richiestaJson(
-    new URL('/_matrix/client/v3/rooms/' + enc, env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com').toString(),
+    url,
     { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
-    JSON.stringify({ ruolo, reparto: String(reparto || '').trim(), da: normalizzaUtente(da), ts: Date.now() })
+    JSON.stringify({ utenti, ts: Date.now() })
   );
   return { ok: r.ok, motivo: r.ok ? '' : 'scrittura' };
 }
@@ -435,6 +471,7 @@ module.exports = {
   normalizzaUtente,
   listaFondazione,
   aliasRegistro,
+  registroDaEventi,
   leggiRegistro,
   scriviRuoloRegistro,
   dettaglioUtente,
