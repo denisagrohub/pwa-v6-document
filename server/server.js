@@ -1146,7 +1146,7 @@ async function handleChatDebrief(req, res) {
   /* L'AI del debrief e' quella del reparto di chi la chiede (config del
    * superadmin nel registro; fallback: default e poi env). */
   const dettaglioDebrief = await chatMod.dettaglioUtente(process.env, chk.utente);
-  const esito = await debriefMod.creaDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, dettaglioDebrief.reparto);
+  const esito = await debriefMod.creaDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, dettaglioDebrief.reparto, chk.utente);
   if (!esito.ok) {
     const status = esito.motivo === 'ai_non_configurata' ? 503 : esito.motivo === 'fuori_dalla_chat' ? 403 : 502;
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Debrief non riuscito: ' + esito.motivo });
@@ -1514,27 +1514,54 @@ async function handleDebriefFirma(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
-  const pdf = await debriefMod.pdfDebriefFirmabile(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  const pdf = await debriefMod.pdfDebriefCertificato(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, chk.utente);
   if (!pdf.ok) {
-    const status = pdf.motivo === 'fuori_dalla_chat' ? 403 : pdf.motivo === 'senza_debrief' ? 400 : pdf.motivo === 'pdf_lib' ? 503 : 502;
+    const status = pdf.motivo === 'fuori_dalla_chat' ? 403 : pdf.motivo === 'senza_debrief' ? 400 : pdf.motivo === 'pdf_lib' || pdf.motivo === 'modello' ? 503 : 502;
     return sendJson(res, status, { ok: false, motivo: pdf.motivo, error: 'PDF del debrief non riuscito: ' + pdf.motivo });
   }
   const sha = crypto.createHash('sha256').update(pdf.bytes).digest('hex');
-  const minted = invite.mintInviteToken({
-    secret: APP_TOKEN_SECRET,
-    doc: sha,
-    name: pdf.nome || 'debrief.pdf',
-    to: chk.utente,
-    fields: ['firma'],
-    days: 5
-  });
-  inviteStore.save(minted.jti, pdf.bytes, minted.exp);
-  signedStore.putBase(sha, pdf.bytes, minted.exp);
+  /* Firma ordinata: agente (redatto) -> chief (approvato) -> controparte
+   * esterna (accettato, solo tavolo bianco). Un invito per firmatario, tutti
+   * sullo stesso documento; l'assemblaggio finale parte quando hanno firmato
+   * tutti (l'infrastruttura invito lo supporta gia' con seq/signers). */
+  const firmatari = Array.isArray(pdf.firmatari) && pdf.firmatari.length ? pdf.firmatari : [{ utente: chk.utente, etichetta: 'redatto' }];
+  const mintati = firmatari.map((f, i) =>
+    invite.mintInviteToken({
+      secret: APP_TOKEN_SECRET,
+      doc: sha,
+      name: pdf.nome || 'debrief.pdf',
+      to: f.utente,
+      fields: ['firma'],
+      days: 5,
+      seq: i + 1,
+      signers: firmatari.length
+    })
+  );
+  for (const m of mintati) {
+    inviteStore.save(m.jti, pdf.bytes, m.exp);
+    try {
+      fs.writeFileSync(inviteTmpPath(m.jti), pdf.bytes);
+    } catch (_) { /* best-effort: resta la RAM */ }
+  }
+  signedStore.putBase(sha, pdf.bytes, mintati[0].exp);
+  /* Il bot annuncia in chat la catena dei link, in ordine: chi deve firmare
+   * dopo lo sa e il chief vede il documento senza dipendere dall'app. */
   try {
-    fs.writeFileSync(inviteTmpPath(minted.jti), pdf.bytes);
-  } catch (_) { /* best-effort: resta la RAM */ }
-  console.log('Debrief -> V6 Sign: ' + (pdf.nome || '?') + ' da ' + chk.utente);
-  return sendJson(res, 200, { ok: true, link: invite.inviteLink(minted.token), scadenza: minted.exp });
+    const elenco = mintati.map((m, i) => (i + 1) + ') ' + debriefMod.nomeDaUtente(firmatari[i].utente) + ': ' + invite.inviteLink(m.token));
+    await debriefMod.inviaMessaggioBot(process.env, CHAT_HOMESERVER, payload && payload.roomId, {
+      msgtype: 'm.text',
+      body: '\ud83d\udcc4 Debrief pronto per la firma su V6 Sign (in ordine):\n' + elenco.join('\n')
+    });
+  } catch (_) { /* fail-open: i link restano nella risposta */ }
+  const mia = firmatari.findIndex((f) => f.utente === chk.utente);
+  const pos = mia >= 0 ? mia : 0;
+  console.log('Debrief -> V6 Sign: ' + (pdf.nome || '?') + ' da ' + chk.utente + ' (' + firmatari.length + ' firme, tavolo bianco: ' + (pdf.tavoloBianco ? 'si' : 'no') + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    link: invite.inviteLink(mintati[pos].token),
+    scadenza: mintati[0].exp,
+    firme: firmatari.map((f, i) => ({ nome: debriefMod.nomeDaUtente(f.utente), ruolo: f.etichetta, link: invite.inviteLink(mintati[i].token) }))
+  });
 }
 
 /* Export della conversazione in PDF (transcript con debrief evidenziati). */

@@ -1089,6 +1089,38 @@ const t26PdfAsync = (async () => {
   ok((await debriefMod.pdfDebriefFirmabile({}, 'https://127.0.0.1:1', 'tok', '!x:s')).motivo === 'fuori_dalla_chat', 'sign: fuori dalla chat rifiutato');
 })();
 
+console.log('\n[30] V6 Chat: certificato debrief (catena firme e PDF sul modello)');
+const registroFirme = new Map([
+  ['@agente:s', { ruolo: 'agente', reparto: 'Commerciale' }],
+  ['@capo:s', { ruolo: 'chief', reparto: 'Commerciale' }],
+  ['@altrocapo:s', { ruolo: 'chief', reparto: 'Tecnico' }],
+  ['@esterno:s', { ruolo: 'esterno', reparto: '' }]
+]);
+const catenaNormale = debriefMod.catenaFirme({ richiedente: '@agente:s', membri: ['@agente:s'], creatoreTavolo: '@capo:s', registro: registroFirme });
+ok(catenaNormale.firmatari.length === 2 && catenaNormale.firmatari[0].etichetta === 'redatto' && catenaNormale.firmatari[1].etichetta === 'approvato', 'certificato: agente redatto e chief approvato (creatore del tavolo)');
+ok(catenaNormale.tavoloBianco === false, 'certificato: senza esterni non e tavolo bianco');
+const catenaReparto = debriefMod.catenaFirme({ richiedente: '@agente:s', membri: ['@agente:s'], creatoreTavolo: '@agente:s', registro: registroFirme });
+ok(catenaReparto.firmatari[1] && catenaReparto.firmatari[1].utente === '@capo:s', 'certificato: chief dello stesso reparto se il creatore non e chief');
+const catenaBianco = debriefMod.catenaFirme({ richiedente: '@agente:s', membri: ['@agente:s', '@esterno:s'], creatoreTavolo: '@capo:s', registro: registroFirme });
+ok(catenaBianco.firmatari.length === 3 && catenaBianco.firmatari[2].utente === '@esterno:s' && catenaBianco.firmatari[2].etichetta === 'accettato', 'certificato: tavolo bianco aggiunge la controparte esterna');
+const registroSenzaCapi = new Map([['@agente:s', { ruolo: 'agente', reparto: 'X' }]]);
+ok(debriefMod.catenaFirme({ richiedente: '@agente:s', membri: ['@agente:s'], creatoreTavolo: '', registro: registroSenzaCapi }).firmatari.length === 1, 'certificato: senza chief la catena degrada all agente');
+const t30Async = (async () => {
+  const pdfCert = await debriefMod.pdfCertificatoSync({
+    nDoc: 'DB-12345678-v1', tavolo: 'Trattativa Rossi', chat: 'Rinnovo 2026',
+    data: '09/12/2026 20:00', partecipanti: 'Agente, Chief', stato: 'Firmato con V6 Sign',
+    testo: 'Contesto: prova.\nDecisioni: si.', tavoloBianco: true,
+    firmatari: [{ nome: 'Denis deste', etichetta: 'redatto' }, { nome: 'Marco capo', etichetta: 'approvato' }, { nome: 'Cliente esterno', etichetta: 'accettato' }]
+  });
+  ok(pdfCert.ok && pdfCert.bytes.slice(0, 5).toString() === '%PDF-' && pdfCert.bytes.length > 60000, 'certificato: PDF a 3 firme generato dal modello con loghi');
+  const pdfCert2 = await debriefMod.pdfCertificatoSync({
+    nDoc: 'DB-87654321-v1', tavolo: 'Cantiere Nord', chat: 'Sicurezza', data: '09/12/2026', partecipanti: 'A, B',
+    stato: 'Firmato con V6 Sign', testo: 'Contesto: ' + 'testo lungo '.repeat(60), tavoloBianco: false,
+    firmatari: [{ nome: 'Agente Uno', etichetta: 'redatto' }, { nome: 'Capo Due', etichetta: 'approvato' }]
+  });
+  ok(pdfCert2.ok && pdfCert2.bytes.slice(0, 5).toString() === '%PDF-', 'certificato: PDF a 2 firme generato, testo lungo a capo');
+})();
+
 console.log('\n[28] V6 Chat: benvenuto (messaggi guida e nome dallo mxid)');
 const benvenuto = chatMod.MESSAGGI_BENVENUTO;
 ok(Array.isArray(benvenuto) && benvenuto.length > 0, 'benvenuto: lista dei messaggi guida non vuota');
@@ -1108,7 +1140,7 @@ const t27Async = (async () => {
 
 /* ---------- esito ---------- */
 
-Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async]).then(() => {
+Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

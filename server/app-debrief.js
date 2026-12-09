@@ -65,7 +65,8 @@ async function leggiTranscript(env, homeserver, roomId) {
       tipo: msgtype === 'm.text' ? 'normale' : msgtype === MSGTYPE_DEBRIEF ? 'debrief' : 'call',
       versione: (ev.content && ev.content.versione) || null,
       testo: String((ev.content && ev.content.body) || ''),
-      ts: ev.origin_server_ts || 0
+      ts: ev.origin_server_ts || 0,
+      richiestaDa: (ev.content && ev.content.da) || ''
     });
   }
   messaggi.reverse();
@@ -225,7 +226,7 @@ async function verificaPartecipante(env, homeserver, token, roomId) {
 
 /* Crea (o aggiorna) il debrief della chat: transcript → AI → messaggio del
  * bot in chat. Ritorna sempre {ok} senza mai lanciare. */
-async function creaDebrief(env, homeserver, tokenRichiedente, roomId, reparto) {
+async function creaDebrief(env, homeserver, tokenRichiedente, roomId, reparto, richiedente) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
@@ -252,7 +253,9 @@ async function creaDebrief(env, homeserver, tokenRichiedente, roomId, reparto) {
     msgtype: MSGTYPE_DEBRIEF,
     body: testo,
     versione,
-    aggiornamento
+    aggiornamento,
+    /* Chi ha chiuso l'attivita': serve al certificato per la prima firma. */
+    da: richiedente || ''
   });
   if (!inviato.ok) return { ok: false, motivo: 'invio' };
   return { ok: true, versione, aggiornamento, testo };
@@ -790,6 +793,264 @@ async function pdfDebriefFirmabile(env, homeserver, tokenRichiedente, roomId) {
   return pdf;
 }
 
+/* ------------------------------------------------------------------ */
+/* Certificato di debrief: modello grafico (server/assets) compilato   */
+/* dal bot e firmato in ordine su V6 Sign.                             */
+/* ------------------------------------------------------------------ */
+
+/* Puro: data la mappa dei ruoli (registro + fondazione), i membri della chat
+ * e il creatore del tavolo, decide la catena delle firme:
+ *   1. redatto -> chi ha chiuso l'attivita' (il richiedente del debrief);
+ *   2. approvato -> il chief: il creatore del tavolo se e' chief, altrimenti
+ *      un chief dello stesso reparto nel registro, altrimenti un chief tra i
+ *      membri; se non esiste, il certificato resta con la card vuota;
+ *   3. accettato -> la controparte esterna tra i membri (tavolo bianco). */
+function catenaFirme({ richiedente, membri, creatoreTavolo, registro }) {
+  const ruoloDi = (u) => {
+    const v = registro instanceof Map ? registro.get(u) : null;
+    return v ? v.ruolo : '';
+  };
+  const repartoDi = (u) => {
+    const v = registro instanceof Map ? registro.get(u) : null;
+    return v && v.reparto ? v.reparto : '';
+  };
+  const firmatari = [];
+  if (richiedente) firmatari.push({ utente: richiedente, etichetta: 'redatto' });
+
+  let chief = null;
+  if (creatoreTavolo && creatoreTavolo !== richiedente && ruoloDi(creatoreTavolo) === 'chief') {
+    chief = creatoreTavolo;
+  }
+  if (!chief) {
+    const repartoAgente = repartoDi(richiedente);
+    if (registro instanceof Map) {
+      for (const [u, v] of registro) {
+        if (u !== richiedente && v.ruolo === 'chief' && v.reparto && repartoAgente && v.reparto === repartoAgente) {
+          chief = u;
+          break;
+        }
+      }
+    }
+  }
+  if (!chief) {
+    for (const m of membri || []) {
+      if (m !== richiedente && ruoloDi(m) === 'chief') {
+        chief = m;
+        break;
+      }
+    }
+  }
+  if (chief) firmatari.push({ utente: chief, etichetta: 'approvato' });
+
+  let esterno = null;
+  for (const m of membri || []) {
+    if (m !== richiedente && m !== chief && ruoloDi(m) === 'esterno') {
+      esterno = m;
+      break;
+    }
+  }
+  if (esterno) firmatari.push({ utente: esterno, etichetta: 'accettato' });
+
+  return { firmatari, tavoloBianco: !!esterno };
+}
+
+/* Membri della chat col token del bot (il bot e' sempre invitato). */
+async function membriChat(env, homeserver, roomId) {
+  const r = await chatMod.richiestaJson(
+    homeserver.replace(/\/$/, '') + '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/joined_members',
+    { method: 'GET', headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN } }
+  );
+  return r.ok && r.json && r.json.joined ? Object.keys(r.json.joined) : [];
+}
+
+/* Il tavolo (space) che contiene la chat: cerca tra gli spazi del server
+ * quello con m.space.child -> chat. Serve il nome e il creatore. */
+async function trovaTavoloDi(env, homeserver, chatId) {
+  if (!env.V6CHAT_BOT_TOKEN) return null;
+  const adminHeaders = { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN };
+  let da = 0;
+  for (let pagina = 0; pagina < 5; pagina++) {
+    const elenco = await chatMod.richiestaJson(
+      new URL('/_synapse/admin/v1/rooms?limit=500&from=' + da, env.V6CHAT_HOMESERVER || homeserver).toString(),
+      { method: 'GET', headers: adminHeaders }
+    );
+    const tutte = elenco.ok && elenco.json && Array.isArray(elenco.json.rooms) ? elenco.json.rooms : [];
+    for (const room of tutte) {
+      if (!room || !room.room_id) continue;
+      const det = await chatMod.richiestaJson(
+        new URL('/_synapse/admin/v1/rooms/' + encodeURIComponent(room.room_id), env.V6CHAT_HOMESERVER || homeserver).toString(),
+        { method: 'GET', headers: adminHeaders }
+      );
+      if (!det.ok || !det.json || det.json.room_type !== 'm.space') continue;
+      const stato = await statoStanza(env, homeserver, room.room_id);
+      if (!Array.isArray(stato)) continue;
+      for (const ev of stato) {
+        if (ev && ev.type === 'm.space.child' && ev.state_key === chatId && ev.content && Array.isArray(ev.content.via) && ev.content.via.length) {
+          return { id: room.room_id, nome: det.json.name || '', creatore: det.json.creator || '' };
+        }
+      }
+    }
+    if (!elenco.ok || !elenco.json || !elenco.json.next_batch || !tutte.length) break;
+    da = elenco.json.next_batch;
+  }
+  return null;
+}
+
+/* Mappa utente -> {ruolo, reparto} dal registro + fondazione. */
+async function mappaRuoli(env) {
+  const mappa = new Map();
+  for (const v of chatMod.listaFondazione(env)) mappa.set(v.utente, { ruolo: v.ruolo, reparto: v.reparto });
+  const registro = await chatMod.leggiRegistro(env);
+  if (registro) for (const [u, v] of registro) mappa.set(u, { ruolo: v.ruolo, reparto: v.reparto });
+  return mappa;
+}
+
+/* Impaginazione sul modello grafico: carica il PDF base (2 o 3 firme),
+ * scrive metadati nelle celle del blocco, il debrief nel corpo e i nomi
+ * nelle card firma. Le coordinate sono quelle di genera_modelli_debrief.py. */
+function pdfCertificatoSync(dati) {
+  let lib;
+  try {
+    lib = require('pdf-lib');
+  } catch (_) {
+    return { ok: false, motivo: 'pdf_lib' };
+  }
+  const fs = require('fs');
+  const path = require('path');
+  const file = dati.tavoloBianco ? path.join(__dirname, 'assets', 'modello-debrief-3firme.pdf') : path.join(__dirname, 'assets', 'modello-debrief-2firme.pdf');
+  let base;
+  try {
+    base = fs.readFileSync(file);
+  } catch (_) {
+    return { ok: false, motivo: 'modello' };
+  }
+  const { PDFDocument, StandardFonts, rgb } = lib;
+  return PDFDocument.load(base, { ignoreEncryption: true }).then(async (documento) => {
+    const font = await documento.embedFont(StandardFonts.Helvetica);
+    const fontBold = await documento.embedFont(StandardFonts.HelveticaBold);
+    const pagina = documento.getPage(0);
+    const scuro = rgb(0.07, 0.14, 0.28);
+    const grigio = rgb(0.35, 0.38, 0.45);
+
+    /* Taglia il testo alla larghezza disponibile. */
+    const taglia = (testo, larghezza, fnt, size) => {
+      let t = String(testo || '');
+      while (t && fnt.widthOfTextAtSize(t, size) > larghezza) t = t.slice(0, -1);
+      return t;
+    };
+
+    /* Blocco metadati: etichette a y=676/641, righe a y-14 -> valori a y-11. */
+    const meta = [
+      ['N. DOCUMENTO', dati.nDoc, 66, 676], ['TAVOLO', dati.tavolo, 226, 676], ['CHAT DI LAVORO', dati.chat, 386, 676],
+      ['DATA', dati.data, 66, 641], ['PARTECIPANTI', dati.partecipanti, 226, 641], ['STATO', dati.stato, 386, 641]
+    ];
+    for (const [, valore, x, y] of meta) {
+      pagina.drawText(taglia(valore, 145, font, 8.5), { x, y: y - 11, size: 8.5, font, color: scuro });
+    }
+
+    /* Corpo: sezioni del debrief, titoli in grassetto. Se il testo sforza
+     * si prosegue su una pagina bianca di continuo. */
+    const SEZIONI = /^(contesto|decisioni|azioni|aperti)\s*:/i;
+    let y = 590;
+    let pag = pagina;
+    const nuovaPagina = () => {
+      pag = documento.addPage([595.28, 841.89]);
+      pag.drawText('Debrief di attivita\' \u2014 segue', { x: 50, y: 800, size: 10, font: fontBold, color: scuro });
+      y = 780;
+    };
+    const scriviRiga = (testo, titolo) => {
+      const fnt = titolo ? fontBold : font;
+      const size = titolo ? 11 : 9.5;
+      pag.drawText(testo, { x: 50, y, size, font: fnt, color: titolo ? rgb(0.3, 0.16, 0.55) : scuro });
+      y -= titolo ? 16 : 13;
+      if (y < 258) nuovaPagina();
+    };
+    for (const riga of String(dati.testo || '').split('\n')) {
+      const titolo = SEZIONI.test(riga);
+      const fnt = titolo ? fontBold : font;
+      const size = titolo ? 11 : 9.5;
+      const parole = riga.split(/\s+/).filter(Boolean);
+      if (!parole.length) {
+        y -= 13;
+        continue;
+      }
+      let pezzo = '';
+      for (const parola of parole) {
+        const prova = pezzo ? pezzo + ' ' + parola : parola;
+        if (fnt.widthOfTextAtSize(prova, size) > 490 && pezzo) {
+          scriviRiga(pezzo, titolo);
+          pezzo = parola;
+        } else {
+          pezzo = prova;
+        }
+      }
+      if (pezzo) scriviRiga(pezzo, titolo);
+      y -= 3;
+    }
+
+    /* Nomi nelle card firma (coordinate dalle card del modello). */
+    const colonne = dati.tavoloBianco ? [64, 234, 404] : [64, 339];
+    const nomi = (dati.firmatari || []).slice(0, colonne.length);
+    nomi.forEach((f, i) => {
+      const nome = taglia(f.nome, dati.tavoloBianco ? 125 : 175, fontBold, 8.5);
+      pagina.drawText(nome, { x: colonne[i], y: 155, size: 8.5, font: fontBold, color: scuro });
+    });
+
+    const bytes = await documento.save();
+    return { ok: true, bytes: Buffer.from(bytes) };
+  });
+}
+
+/* Base del certificato per V6 Sign: chi chiede deve essere in chat, legge
+ * l'ultimo debrief, risolve la catena delle firme e impagina il modello. */
+async function pdfDebriefCertificato(env, homeserver, tokenRichiedente, roomId, richiedente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return lettura;
+  const ultimo = ultimoDebrief(lettura.messaggi);
+  if (!ultimo) return { ok: false, motivo: 'senza_debrief' };
+
+  const stato = await statoStanza(env, homeserver, roomId);
+  let chatNome = '';
+  if (stato) {
+    for (const ev of stato) {
+      if (ev && ev.type === 'm.room.name' && ev.content && ev.content.name) chatNome = ev.content.name;
+    }
+  }
+  const bot = await chatMod.utenteBot(env);
+  const membri = (await membriChat(env, homeserver, roomId)).filter((m) => m !== bot);
+  const tavolo = await trovaTavoloDi(env, homeserver, roomId);
+  const registro = await mappaRuoli(env);
+  const catena = catenaFirme({
+    richiedente: richiedente || ultimo.richiestaDa || '',
+    membri,
+    creatoreTavolo: tavolo ? tavolo.creatore : '',
+    registro
+  });
+
+  const nDoc = 'DB-' + String(Date.now()).slice(-8) + '-v' + (ultimo.versione || 1);
+  const dati = {
+    nDoc,
+    tavolo: tavolo ? tavolo.nome || tavolo.id : 'Direct / esterno',
+    chat: chatNome || 'Chat di lavoro',
+    data: new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    partecipanti: membri.map(nomeDaUtente).join(', ') || '-',
+    stato: 'Firmato con V6 Sign',
+    testo: ultimo.testo,
+    tavoloBianco: catena.tavoloBianco,
+    firmatari: catena.firmatari.map((f) => ({ nome: nomeDaUtente(f.utente), etichetta: f.etichetta }))
+  };
+  const pdf = await pdfCertificatoSync(dati);
+  if (!pdf.ok) return pdf;
+  pdf.nome = 'debrief-' + (chatNome || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) + '-v' + (ultimo.versione || 1) + '.pdf';
+  pdf.firmatari = catena.firmatari;
+  pdf.tavoloBianco = catena.tavoloBianco;
+  return pdf;
+}
+
 module.exports = {
   MSGTYPE_DEBRIEF,
   MSGTYPE_CALL,
@@ -823,6 +1084,12 @@ module.exports = {
   pdfExport,
   pdfDaTestoSync,
   pdfDebriefFirmabile,
+  catenaFirme,
+  membriChat,
+  trovaTavoloDi,
+  mappaRuoli,
+  pdfCertificatoSync,
+  pdfDebriefCertificato,
   registraCall,
   salvaCall,
   promemoriaCall,
