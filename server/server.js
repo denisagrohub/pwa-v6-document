@@ -1346,6 +1346,97 @@ async function handleChatUtenteCrea(req, res) {
   return sendJson(res, 200, { ok: true, utente: creato.utente });
 }
 
+/* Creazione di un utente interno (agente, chief, amministrazione) dal pannello
+ * Organizzazione: account su Synapse, ruolo scritto nel registro e, se c'e'
+ * l'email, credenziali inviate subito al nuovo utente. La password se non
+ * indicata la genera il server: torna nel corpo della risposta (e nell'email).
+ * Gli 'esterno' hanno il loro flusso dedicato (tavolo bianco + QR). */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function handleChatAgenteCrea(req, res) {
+  const ip = clientIp(req);
+  if (chatCreaLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' });
+  }
+  chatCreaLimiter.record(ip);
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!V6CHAT_REGISTRATION_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Creazione utenti non configurata sul server' });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!chatMod.puoGestireRuoli(dettaglio.ruolo)) {
+    return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore possono creare utenti' });
+  }
+  const nome = String((payload && payload.nome) || '').trim();
+  const email = String((payload && payload.email) || '').trim();
+  const ruolo = chatMod.ruoloValido(payload && payload.ruolo) ? String(payload.ruolo) : 'agente';
+  const reparto = String((payload && payload.reparto) || '').trim();
+  const password = String((payload && payload.password) || '') || crypto.randomBytes(12).toString('base64url').slice(0, 14);
+  if (!chatMod.nomeUtenteValido(nome)) {
+    return sendJson(res, 400, { ok: false, error: 'Nome utente non valido (2-40 caratteri: a-z, 0-9, punto, trattino, underscore)' });
+  }
+  if (ruolo === 'esterno' || ruolo === 'superadmin') {
+    return sendJson(res, 400, { ok: false, error: 'Da qui si creano solo agente, chief agent o amministrazione' });
+  }
+  if (email && !EMAIL_RE.test(email)) {
+    return sendJson(res, 400, { ok: false, error: 'Indirizzo email non valido' });
+  }
+  if (password.length < 8) {
+    return sendJson(res, 400, { ok: false, error: 'Password troppo corta: almeno 8 caratteri' });
+  }
+  if (!chatMod.puoAssegnare(dettaglio.ruolo, dettaglio.reparto, ruolo, reparto, false)) {
+    return sendJson(res, 403, { ok: false, error: 'Non puoi creare un utente con questo ruolo o in questo reparto' });
+  }
+  const creato = await chatMod.creaUtenteMatrix(CHAT_HOMESERVER, V6CHAT_REGISTRATION_SECRET, nome, password, false);
+  if (!creato.ok) {
+    console.error(`Creazione utente interno fallita (${nome}): ${creato.motivo}`);
+    return sendJson(res, 502, { ok: false, error: 'Creazione account non riuscita sul server chat: ' + creato.motivo });
+  }
+  const registro = await chatMod.scriviRuoloRegistro(process.env, creato.utente, ruolo, reparto, chk.utente).catch(() => null);
+  let emailInviata = false;
+  if (email && EMAIL_READY) {
+    const appUrl = process.env.V6CHAT_APP_URL || 'https://www.v6impresa.it/chat';
+    try {
+      await sendEmail({
+        from: SMTP_FROM,
+        to: email,
+        subject: 'Il tuo accesso a V6 Chat',
+        text: [
+          'Ciao!',
+          `Ti hanno creato un account V6 Chat (${ruolo === 'chief' ? 'Chief agent' : ruolo === 'admin' ? 'Amministrazione' : 'Agente'}).`,
+          '',
+          `Indirizzo: ${appUrl}`,
+          `Utente: ${creato.utente.replace(/^@/, '').split(':')[0]}`,
+          `Password: ${password}`,
+          '',
+          'Ti consigliamo di cambiare la password al primo accesso (Menu > Account).',
+        ].join('\n'),
+        html: [
+          '<p>Ciao!</p>',
+          `<p>Ti hanno creato un account <strong>V6 Chat</strong> (${ruolo === 'chief' ? 'Chief agent' : ruolo === 'admin' ? 'Amministrazione' : 'Agente'}).</p>`,
+          `<p><a href="${appUrl}">Apri V6 Chat</a></p>`,
+          `<p style="font-family:monospace">Utente: ${creato.utente.replace(/^@/, '').split(':')[0]}<br>Password: ${password}</p>`,
+          '<p>Ti consigliamo di cambiare la password al primo accesso.</p>',
+        ].join(''),
+      });
+      emailInviata = true;
+    } catch (err) {
+      console.error(`Email credenziali a ${email} non inviata: ${err.message}`);
+    }
+  }
+  console.log(`Utente interno creato ${creato.utente} (${ruolo}, reparto: ${reparto || '-'}) da ${chk.utente}`);
+  return sendJson(res, 200, { ok: true, utente: creato.utente, password, emailInviata, registro: registro ? registro.ok : false });
+}
+
 /* Messaggio programmato in chat: il bot lo invia quando arriva l'ora
  * (sweeper su /api/health, precisione a minuti). */
 async function handleChatMessaggioProgrammato(req, res) {
@@ -1750,6 +1841,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/utente/crea') {
     return handleChatUtenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/agente/crea') {
+    return handleChatAgenteCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/password/dimenticata') {
     return handleChatPasswordDimenticata(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
