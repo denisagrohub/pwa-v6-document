@@ -1062,6 +1062,13 @@ async function handleChatUtente(req, res) {
       ruolo === 'superadmin' ? null : out.reparto
     );
   }
+  /* Al primo accesso il bot prepara il tavolo-guida "Benvenuto in V6 Chat"
+   * con la chat che spiega come funziona: idempotente, non blocca mai il login. */
+  try {
+    await chatMod.benvenutoNuovoUtente(process.env, chk.utente);
+  } catch (_) {
+    /* il benvenuto e' un extra: non deve rompere l'accesso */
+  }
   /* Configurazione AI per reparto (solo superadmin): senza mai restituire le
    * chiavi — per cambiarle si riscrivono. */
   if (ruolo === 'superadmin') {
