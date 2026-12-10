@@ -1212,6 +1212,23 @@ ok((async () => {
   return true;
 })());
 
+console.log('\n[35] V6 Chat: rubrica unita senza doppioni (fondazione env + registro)');
+ok(chatMod.localpartDi('@denis.deste:server') === 'denis.deste', 'rubrica: localpartDi da mxid completo');
+ok(chatMod.localpartDi('denis.deste') === 'denis.deste', 'rubrica: localpartDi da localpart gia\u0300 nudo');
+ok(chatMod.localpartDi('') === '', 'rubrica: localpartDi di stringa vuota non esplode');
+const fondazione35 = [{ utente: 'denis.deste', ruolo: 'superadmin', reparto: '' }];
+const registro35 = new Map([
+  ['@denis.deste:server', { ruolo: 'superadmin', reparto: '' }],
+  ['@christian.girardi:server', { ruolo: 'chief', reparto: 'Commerciale' }],
+]);
+const fusione35 = chatMod.fusioneContatti(fondazione35, registro35);
+ok(fusione35.length === 2, 'rubrica: Denis (env + registro) compare UNA volta sola');
+ok(fusione35.some((c) => c.utente === 'denis.deste'), 'rubrica: la voce della fondazione vince (resta il localpart)');
+ok(fusione35.some((c) => c.utente === '@christian.girardi:server'), 'rubrica: chi c\u2019e\u0300 solo nel registro entra con l\u2019mxid');
+ok(chatMod.fusioneContatti([], registro35).length === 2, 'rubrica: senza fondazione restano tutti i contatti del registro');
+ok(chatMod.fusioneContatti(fondazione35, null).length === 1, 'rubrica: registro assente = solo fondazione');
+ok(chatMod.fusioneContatti(null, registro35).length === 2, 'rubrica: fondazione assente = solo registro');
+
 console.log('\n[32] V6 Chat: scadenza account esterni (calcolo puro)');
 const ora32 = Date.now();
 ok(chatMod.esterniScaduti([], ora32, 60).length === 0, 'scadenza: nessuna voce = nessun scaduto');

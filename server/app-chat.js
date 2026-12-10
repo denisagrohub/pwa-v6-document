@@ -70,6 +70,35 @@ function ruoloValido(r) {
 /* Fondazione (env) + registro (stato Synapse)                        */
 /* ------------------------------------------------------------------ */
 
+/* Localpart di un identificatore utente: '@denis.deste:server' e
+ * 'denis.deste' diventano lo stesso 'denis.deste'. Serve a fondere le due
+ * fonti della rubrica (env = localpart, registro = mxid completo) senza
+ * far comparire la stessa persona due volte. */
+function localpartDi(u) {
+  return normalizzaUtente(u).replace(/^@/, '').replace(/:.+$/, '');
+}
+
+/* Rubrica unita: fondazione (env, localpart) + registro (mxid completo).
+ * Il confronto e' sul localpart, non sulla stringa intera: cosi'
+ * 'denis.deste' e '@denis.deste:server' sono riconosciuti come la stessa
+ * persona e il registro aggiunge solo chi manca davvero. */
+function fusioneContatti(fondazione, registro) {
+  const contatti = new Map();
+  for (const voce of fondazione || []) contatti.set(voce.utente, voce);
+  for (const [u, v] of registro || []) {
+    const locale = localpartDi(u);
+    let presente = false;
+    for (const k of contatti.keys()) {
+      if (localpartDi(k) === locale) {
+        presente = true;
+        break;
+      }
+    }
+    if (!presente) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto });
+  }
+  return [...contatti.values()];
+}
+
 function listaFondazione(env) {
   const visti = new Set();
   const out = [];
@@ -1338,6 +1367,8 @@ module.exports = {
   NOME_UTENTE_RE,
   NOME_UTENTE_MAX,
   normalizzaUtente,
+  localpartDi,
+  fusioneContatti,
   listaFondazione,
   aliasRegistro,
   registroDaEventi,
