@@ -1854,6 +1854,12 @@ async function handleDebriefGuidato(req, res) {
   }
   const azione = String((payload && payload.azione) || 'avvia');
   const roomId = payload && payload.roomId;
+  /* Auto-guarigione: il bot entra nella stanza se non c'e' (invito + admin
+   * join). Serve per i tavoli e le chat create prima dell'auto-invito: senza
+   * il bot dentro ne' le domande ne' le risposte viaggiano. */
+  if (roomId && typeof roomId === 'string') {
+    await chatMod.entraBotSeAssente(process.env, roomId).catch(() => null);
+  }
   let esito;
   if (azione === 'avvia') {
     esito = await debriefMod.avviaGuidato(process.env, CHAT_HOMESERVER, payload.token, roomId, chk.utente);

@@ -413,6 +413,33 @@ async function invitaEEntra(env, roomId, mxid) {
   );
 }
 
+/* Il bot entra nella stanza se non c'e'. Auto-guarigione: l'app invita il
+ * bot in ogni nuova chat, ma l'invito resta pendente perche' nessuno lo
+ * accetta per lui: basta un /join col token del bot. Se non c'e' nemmeno
+ * l'invito si passa alle admin API (invite + join forzato). Copre le chat
+ * vecchie e i tavoli: senza questo transcript, debrief e annunci falliscono
+ * con 403. Ritorna true se alla fine il bot e' dentro. */
+async function entraBotSeAssente(env, roomId) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return false;
+  const bot = await utenteBot(env);
+  if (!bot) return false;
+  if (await utenteMembro(env, roomId, bot)) return true;
+  /* 1) join semplice: accetta l'invito pendente (il caso comune). */
+  await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/join', homeserverDi(env)).toString(),
+    { method: 'POST', headers: botHeaders(env), timeoutMs: 15000 },
+    JSON.stringify({})
+  );
+  if (await utenteMembro(env, roomId, bot)) return true;
+  /* 2) ripiego: invito + join forzato admin. */
+  try {
+    await invitaEEntra(env, roomId, bot);
+  } catch (_) {
+    return false;
+  }
+  return utenteMembro(env, roomId, bot);
+}
+
 function nomePersonaDaMxid(mxid) {
   const local = (mxid || '').split(':')[0].replace(/^@/, '');
   const bella = local.replace(/[._-]+/g, ' ').trim();
@@ -1392,6 +1419,7 @@ module.exports = {
   MESSAGGI_BENVENUTO,
   nomePersonaDaMxid,
   benvenutoNuovoUtente,
+  entraBotSeAssente,
   MENU_AIUTO,
   corpoMenuAiuto,
   rispostaAiutoTesto,
