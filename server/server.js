@@ -1040,16 +1040,14 @@ async function handleChatUtente(req, res) {
    * colleghi con cui si puo' aprire una chat diretta. */
   {
     const registro = await chatMod.leggiRegistro(process.env);
-    const contatti = new Map();
-    for (const voce of chatMod.listaFondazione(process.env)) contatti.set(voce.utente, voce);
-    if (registro) {
-      for (const [u, v] of registro) {
-        if (!contatti.has(u)) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto });
-      }
-    }
-    /* L'amministratore di reparto vede la rubrica del proprio reparto; gli
-     * altri utenti e il superadmin vedono tutta l'azienda. */
-    out.contatti = [...contatti.values()].filter((c) => {
+    /* Fondazione (env, localpart) e registro (mxid completo) sono le due fonti
+     * della rubrica: fusioneContatti unisce i pezzi riconoscendo la stessa
+     * persona dal localpart, cosi' niente doppioni tipo due Denis. */
+    out.contatti = chatMod
+      .fusioneContatti(chatMod.listaFondazione(process.env), registro)
+      /* L'amministratore di reparto vede la rubrica del proprio reparto; gli
+       * altri utenti e il superadmin vedono tutta l'azienda. */
+      .filter((c) => {
       if (ruolo === 'admin') return !c.reparto || c.reparto === out.reparto || c.ruolo === 'superadmin';
       return true;
     });
