@@ -1195,6 +1195,34 @@ try { chatMod.decifraTesto(chiave33, blob33.slice(0, -4) + 'AAAA'); } catch (_) 
 ok(corrotto, 'google-cifratura: blob corrotto rifiutato (auth tag)');
 ok(!chatMod.chiaveGoogle({}).equals(chatMod.chiaveGoogle({ GOOGLE_TOKEN_SECRET: 'altro' })), 'google-cifratura: chiave dipende dal segreto env');
 
+console.log('\n[36] V6 Chat: notifiche a app chiusa (Web Push, puro)');
+const chatPush = require('../server/app-push.js');
+/* Abbonamento valido: endpoint https + due chiavi. */
+const sub36 = { endpoint: 'https://fcm.googleapis.com/fcm/abc', keys: { p256dh: 'K1', auth: 'A1' } };
+ok(chatPush.pulisciSottoscrizione(sub36) !== null, 'push: abbonamento completo accettato');
+ok(chatPush.pulisciSottoscrizione({ endpoint: 'http://insicuro', keys: { p256dh: 'K', auth: 'A' } }) === null, 'push: endpoint http rifiutato');
+ok(chatPush.pulisciSottoscrizione({ endpoint: 'https://ok', keys: { p256dh: 'K' } }) === null, 'push: manca la chiave auth = rifiutato');
+ok(chatPush.pulisciSottoscrizione(null) === null && chatPush.pulisciSottoscrizione('x') === null, 'push: oggetti assenti/strani rifiutati');
+/* Fusione: nessun doppione, aggiornamento, tetto dispositivi. */
+const fusa36 = chatPush.fondeSottoscrizioni([sub36], { ...sub36, keys: { p256dh: 'K2', auth: 'A2' } });
+ok(fusa36.length === 1 && fusa36[0].keys.p256dh === 'K2', 'push: risottoscrizione aggiorna, non duplica');
+const molte36 = [];
+for (let i = 0; i < 8; i++) molte36.push({ endpoint: 'https://fcm/vecchio' + i, keys: { p256dh: 'K' + i, auth: 'A' + i } });
+ok(chatPush.fondeSottoscrizioni(molte36, { endpoint: 'https://fcm/nuovo', keys: { p256dh: 'KN', auth: 'AN' } }).length === chatPush.MAX_SOTTOSCRIZIONI, 'push: tetto dispositivi rispettato');
+/* Payload notifica. */
+const p36 = chatPush.payloadNotifica({ sender: '@christian.girardi:server', content: { body: 'Ciao ' + 'x'.repeat(200) }, room_id: '!r:server', event_id: '$e' }, 'Trattativa');
+ok(p36.titolo === 'Trattativa' && p36.testo.startsWith('christian.girardi: Ciao'), 'push: payload con mittente e titolo stanza');
+ok(p36.testo.length <= 160, 'push: testo lungo troncato');
+ok(chatPush.payloadNotifica(null, '').roomId === '', 'push: evento vuoto non esplode');
+/* Quali eventi meritano la notifica. */
+ok(chatPush.notificaRilevante({ prio: 'high', event: { event_id: '$e', type: 'm.room.message' } }), 'push: messaggio normale = notifica');
+ok(!chatPush.notificaRilevante({ prio: 'low', event: { event_id: '$e', type: 'm.room.message' } }), 'push: prio low = silenzio');
+ok(!chatPush.notificaRilevante({ event: { event_id: '$e', type: 'm.typing' } }), 'push: typing non sveglia il telefono');
+ok(!chatPush.notificaRilevante(null), 'push: corpo vuoto = silenzio');
+/* Senza env VAPID il sistema resta spento ma non esplode. */
+ok(chatPush.statoPush({}).attivo === false, 'push: senza chiavi VAPID il sistema risulta spento');
+ok(chatPush.statoPush({ V6CHAT_VAPID_PUBLIC_KEY: 'pub', V6CHAT_VAPID_PRIVATE_KEY: 'priv' }).attivo === true, 'push: con le chiavi VAPID il sistema risulta attivo');
+
 console.log('\n[34] V6 Chat: menu guida (argomenti, testi e risposta del bot)');
 const menu34 = chatMod.MENU_AIUTO;
 ok(Array.isArray(menu34) && menu34.length >= 5, 'aiuto: menu con almeno 5 argomenti');

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "nodemailer": "^6.9.14",
-    "pdf-lib": "^1.17.1"
+    "pdf-lib": "^1.17.1",
+    "web-push": "^3.6.7"
   }
 }
