@@ -225,6 +225,33 @@ async function verificaPartecipante(env, homeserver, token, roomId) {
   return !!stanze && stanze.indexOf(roomId) !== -1;
 }
 
+/* Riassunto AI "cosa mi sono perso": il bot rilegge la conversazione e posta
+ * in chat un riassunto breve (decisioni, impegni, questioni aperte). Usa la
+ * stessa AI del debrief (config per reparto/default nel registro). */
+async function riassuntoChat(env, homeserver, tokenRichiedente, roomId, utente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return { ok: false, motivo: lettura.motivo };
+  const normali = lettura.messaggi.filter((m) => m.tipo === 'normale');
+  if (normali.length < 3) return { ok: false, motivo: 'pochi_messaggi' };
+  const conversazione = normali.slice(-150).map((m) => nomeDaUtente(m.da) + ': ' + m.testo).join('\n');
+  const prompt =
+    "Sei l'assistente di V6 Chat, app di messaggistica di lavoro. Riassumi la conversazione seguente in italiano per " +
+    nomeDaUtente(utente) +
+    " che deve riprendere il filo. Massimo 8 punti che iniziano con \"•\": decisioni prese, impegni con nomi e scadenze, questioni aperte. Niente introduzioni. " +
+    "Se non c'è nulla di rilevante scrivi solo \"Nessuna novità rilevante\".\n\nConversazione:\n" +
+    conversazione;
+  const testo = await chiamataMistrale(env, [{ role: 'user', content: prompt }], null);
+  if (!testo) return { ok: false, motivo: 'ai_offline' };
+  const corpo = '📋 Riassunto della chat (bot V6):\n\n' + testo;
+  const inviato = await inviaMessaggioBot(env, homeserver, roomId, { msgtype: 'm.text', body: corpo });
+  if (!inviato.ok) return { ok: false, motivo: 'invio' };
+  return { ok: true, testo: corpo };
+}
+
 /* Crea (o aggiorna) il debrief della chat: transcript → AI → messaggio del
  * bot in chat. Ritorna sempre {ok} senza mai lanciare. */
 async function creaDebrief(env, homeserver, tokenRichiedente, roomId, reparto) {
@@ -407,7 +434,7 @@ async function infoUltimaCall(env, homeserver, roomId) {
 /* Debrief compilabile (AcroForm) con pdf-lib: intestazione precompilata con
  * chat, call, data, partecipanti; campi vuoti Contesto/Decisioni/Azioni/
  * Aperti. Lo compila l'agente da telefono o PC, senza l'AI. */
-function pdfDebriefSync(chatNome, call, compilatoIl) {
+function pdfDebriefSync(chatNome, call, compilatoIl, esportatoDa) {
   let lib;
   try {
     lib = require('pdf-lib');
@@ -454,12 +481,13 @@ function pdfDebriefSync(chatNome, call, compilatoIl) {
       yc -= 96;
     }
     pagina.drawText('Debrief V6 Chat \u2014 la versione compilata resta nel documento della trattativa', { x: 50, y: 40, size: 8, font, color: grigio });
+    filigranaPdf(documento, 'Riservato \u2014 generato per ' + (esportatoDa ? nomeDaUtente(esportatoDa) : 'utente V6') + ' il ' + compilatoIl, font);
     const bytes = await documento.save();
     return { ok: true, bytes: Buffer.from(bytes) };
   });
 }
 
-async function pdfDebrief(env, homeserver, tokenRichiedente, roomId) {
+async function pdfDebrief(env, homeserver, tokenRichiedente, roomId, esportatoDa) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
@@ -473,7 +501,7 @@ async function pdfDebrief(env, homeserver, tokenRichiedente, roomId) {
   }
   const call = await infoUltimaCall(env, homeserver, roomId);
   const compilatoIl = new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  return pdfDebriefSync(chatNome, call, compilatoIl);
+  return pdfDebriefSync(chatNome, call, compilatoIl, esportatoDa);
 }
 
 /* Calendario V6: le call programmate del registro che riguardano l'utente
@@ -647,7 +675,21 @@ function rigaPdf(pagina, testo, x, y, larghezza, size, font, interlinea) {
 
 /* Transcript della chat in PDF (export della pratica): intestazione, righe
  * "Nome: testo" con wrap, debrief evidenziati in grassetto, impaginazione. */
-function pdfTranscriptSync(chatNome, messaggi, generatoIl) {
+/* Filigrana di riservatezza in fondo a ogni pagina: dice chi ha esportato e
+ * quando. Non impedisce la fuga di notizie, la rende rintracciabile. */
+function filigranaPdf(documento, testo, font) {
+  let colore;
+  try {
+    colore = require('pdf-lib').rgb(0.62, 0.62, 0.66);
+  } catch (_) {
+    return; /* senza pdf-lib non c'e' nemmeno il documento */
+  }
+  for (const p of documento.getPages()) {
+    p.drawText(String(testo).slice(0, 140), { x: 50, y: 16, size: 7, font, color: colore });
+  }
+}
+
+function pdfTranscriptSync(chatNome, messaggi, generatoIl, esportatoDa) {
   let lib;
   try {
     lib = require('pdf-lib');
@@ -706,12 +748,17 @@ function pdfTranscriptSync(chatNome, messaggi, generatoIl) {
       pagina.drawText('Nessun messaggio nella conversazione.', { x: 50, y, size: 10, font, color: grigio });
     }
     pagina.drawText('Export V6 Chat \u2014 documento interno della trattativa', { x: 50, y: 40, size: 8, font, color: grigio });
+    filigranaPdf(
+      documento,
+      'Riservato \u2014 esportato da ' + (esportatoDa ? nomeDaUtente(esportatoDa) : 'utente V6') + ' il ' + generatoIl,
+      font
+    );
     const bytes = await documento.save();
     return { ok: true, bytes: Buffer.from(bytes) };
   });
 }
 
-async function pdfExport(env, homeserver, tokenRichiedente, roomId) {
+async function pdfExport(env, homeserver, tokenRichiedente, roomId, esportatoDa) {
   if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
@@ -726,7 +773,7 @@ async function pdfExport(env, homeserver, tokenRichiedente, roomId) {
     }
   }
   const generatoIl = new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const pdf = await pdfTranscriptSync(chatNome, lettura.messaggi, generatoIl);
+  const pdf = await pdfTranscriptSync(chatNome, lettura.messaggi, generatoIl, esportatoDa);
   if (pdf.ok) pdf.chatNome = chatNome;
   return pdf;
 }
@@ -807,6 +854,7 @@ module.exports = {
   chiamataMistrale,
   inviaMessaggioBot,
   verificaPartecipante,
+  riassuntoChat,
   creaDebrief,
   configAi,
   calendario,

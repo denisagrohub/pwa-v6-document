@@ -1069,6 +1069,32 @@ async function handleChatUtente(req, res) {
   } catch (_) {
     /* il benvenuto e' un extra: non deve rompere l'accesso */
   }
+  /* Bacheca "Comunicazioni": stanza dove scrivono solo amministrazione e
+   * chief; tutti gli altri la leggono. L'app la mostra fissa nel menu. */
+  try {
+    const comunicazioni = await chatMod.preparaComunicazioni(process.env, chk.utente, ruolo);
+    if (comunicazioni) out.comunicazioni = comunicazioni;
+  } catch (_) {
+    /* la bacheca e' un extra: non deve rompere l'accesso */
+  }
+  /* Sicurezza: login da dispositivo nuovo -> voce nell'audit e, se conosciamo
+   * l'email dell'utente, avviso di posta. Mai bloccante. */
+  try {
+    const dispositivo = await chatMod.auditNuovoDispositivo(process.env, chk.utente, chk.dispositivo);
+    if (dispositivo && dispositivo.nuovo) {
+      console.log('Sicurezza: nuovo dispositivo ' + chk.dispositivo + ' per ' + chk.utente);
+      if (dispositivo.email && SMTP_READY) {
+        sendEmail({
+          from: SMTP_FROM,
+          to: dispositivo.email,
+          subject: 'Nuovo accesso a V6 Chat',
+          text: 'Ciao ' + chatMod.nomePersonaDaMxid(chk.utente) + ',\n\nabbiamo notato un accesso a V6 Chat da un dispositivo nuovo (' + chk.dispositivo + ').\nSe eri tu, non serve fare nulla. Altrimenti cambia subito la password e scrivi all\'amministrazione.\n\nV6 Chat'
+        }).catch(() => null);
+      }
+    }
+  } catch (_) {
+    /* la sicurezza non deve bloccare il login */
+  }
   /* Configurazione AI per reparto (solo superadmin): senza mai restituire le
    * chiavi — per cambiarle si riscrivono. */
   if (ruolo === 'superadmin') {
@@ -1152,6 +1178,32 @@ async function handleChatDebrief(req, res) {
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Debrief non riuscito: ' + esito.motivo });
   }
   console.log('Debrief: ' + (payload.roomId || '?') + ' v' + esito.versione + ' da ' + chk.utente);
+  return sendJson(res, 200, esito);
+}
+
+/* Riassunto AI "cosa mi sono perso": il bot rilegge la chat e posta in chat
+ * il punto della situazione (usa l'AI di default configurata nel registro). */
+async function handleChatRiassunto(req, res) {
+  const ip = clientIp(req);
+  if (debriefLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste: riprova piu\' tardi.' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  debriefLimiter.record(ip);
+  const esito = await debriefMod.riassuntoChat(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, chk.utente);
+  if (!esito.ok) {
+    const motivi = { fuori_dalla_chat: 403, pochi_messaggi: 400, ai_offline: 503 };
+    return sendJson(res, motivi[esito.motivo] || 502, { ok: false, motivo: esito.motivo, error: 'Riassunto non riuscito: ' + esito.motivo });
+  }
   return sendJson(res, 200, esito);
 }
 
@@ -1263,11 +1315,12 @@ async function handleDebriefPdf(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
-  const esito = await debriefMod.pdfDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  const esito = await debriefMod.pdfDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, chk.utente);
   if (!esito.ok) {
     const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'pdf_lib' ? 503 : 502;
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'PDF non riuscito: ' + esito.motivo });
   }
+  chatMod.scriviAudit(process.env, 'export', chk.utente, 'PDF debrief della chat ' + (payload && payload.roomId)).catch(() => null);
   const nome = 'debrief-' + new Date().toISOString().slice(0, 10) + '.pdf';
   res.writeHead(200, {
     'Content-Type': 'application/pdf',
@@ -1408,7 +1461,7 @@ async function handleChatAgenteCrea(req, res) {
     console.error(`Creazione utente interno fallita (${nome}): ${creato.motivo}`);
     return sendJson(res, 502, { ok: false, error: 'Creazione account non riuscita sul server chat: ' + creato.motivo });
   }
-  const registro = await chatMod.scriviRuoloRegistro(process.env, creato.utente, ruolo, reparto, chk.utente).catch(() => null);
+  const registro = await chatMod.scriviRuoloRegistro(process.env, creato.utente, ruolo, reparto, chk.utente, email).catch(() => null);
   let emailInviata = false;
   if (email && EMAIL_READY) {
     const appUrl = process.env.V6CHAT_APP_URL || 'https://www.v6impresa.it/chat';
@@ -1574,11 +1627,13 @@ async function handleChatExport(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
-  const esito = await debriefMod.pdfExport(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId);
+  const esito = await debriefMod.pdfExport(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, chk.utente);
   if (!esito.ok) {
     const status = esito.motivo === 'fuori_dalla_chat' ? 403 : esito.motivo === 'pdf_lib' ? 503 : 502;
     return sendJson(res, status, { ok: false, motivo: esito.motivo, error: 'Export non riuscito: ' + esito.motivo });
   }
+  /* S3: ogni export resta tracciato (chi, cosa, quando). */
+  chatMod.scriviAudit(process.env, 'export', chk.utente, 'Export PDF della chat ' + (payload && payload.roomId)).catch(() => null);
   const nome = 'v6-chat-' + new Date().toISOString().slice(0, 10) + '.pdf';
   res.writeHead(200, {
     'Content-Type': 'application/pdf',
@@ -1780,6 +1835,8 @@ const server = http.createServer((req, res) => {
     if (Date.now() - ultimaSweepCall > 60000) {
       ultimaSweepCall = Date.now();
       void debriefMod.promemoriaCall(process.env, CHAT_HOMESERVER).catch(() => null);
+      /* S3: gli account esterni scadono da soli (audit + disattivazione). */
+      void chatMod.scorporaEsterniScaduti(process.env).catch(() => null);
       void debriefMod.inviaMessaggiProgrammati(process.env, CHAT_HOMESERVER).catch(() => null);
     }
     return sendJson(res, 200, {
@@ -1858,6 +1915,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief') {
     return handleChatDebrief(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/riassunto') {
+    return handleChatRiassunto(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/call') {
     return handleChatCall(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

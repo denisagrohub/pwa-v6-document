@@ -1121,6 +1121,32 @@ ok(benvenuto.every((m) => typeof m === 'string' && m.trim().length > 10), 'benve
 ok(chatMod.nomePersonaDaMxid('@denis.deste:v6-impresa-ai-new-1.onrender.com') === 'Denis deste', 'benvenuto: nome dallo mxid (punto = spazio, iniziale maiuscola)');
 ok(chatMod.nomePersonaDaMxid('marco.rossi') === 'Marco rossi', 'benvenuto: nome accetta anche lo mxid senza chiocciola');
 
+console.log('\n[31] V6 Chat: KPI con esiti delle trattative (vinte/perse)');
+const utentiEsiti = new Map([
+  ['@denis:server', { ruolo: 'superadmin', reparto: '' }],
+  ['@anna:server', { ruolo: 'agente', reparto: 'Commerciale' }],
+  ['@bruno:server', { ruolo: 'agente', reparto: 'Commerciale' }]
+]);
+const stanzeEsiti = [
+  { id: '!t1', tipo: 'tavolo', creatore: '@anna:server', fase: 'chiusa', esito: 'vinta' },
+  { id: '!t2', tipo: 'tavolo', creatore: '@bruno:server', fase: 'chiusa', esito: 'persa' },
+  { id: '!t3', tipo: 'tavolo', creatore: '@anna:server', fase: 'in_corso', esito: '' }
+];
+const kpiEsiti = chatMod.kpiDaStanze(stanzeEsiti, utentiEsiti);
+ok(kpiEsiti.totali.tavoli === 3 && kpiEsiti.totali.vinte === 1 && kpiEsiti.totali.perse === 1, 'kpi-esiti: totali tavoli/vinte/perse corretti');
+ok(kpiEsiti.utenti[0].utente === '@anna:server' && kpiEsiti.utenti[0].vinte === 1, 'kpi-esiti: chi vince sta in cima alla classifica');
+ok(kpiEsiti.utenti.find((x) => x.utente === '@bruno:server').perse === 1, 'kpi-esiti: la perdita viene accreditata al creatore');
+const kpiSenzaEsiti = chatMod.kpiDaStanze([{ id: '!t1', tipo: 'tavolo', creatore: '@anna:server', esito: '' }], utentiEsiti);
+ok(kpiSenzaEsiti.totali.vinte === 0, 'kpi-esiti: tavoli senza esito non contano');
+
+console.log('\n[32] V6 Chat: scadenza account esterni (calcolo puro)');
+const ora32 = Date.now();
+ok(chatMod.esterniScaduti([], ora32, 60).length === 0, 'scadenza: nessuna voce = nessun scaduto');
+ok(chatMod.esterniScaduti([{ utente: '@esterno:server', ruolo: 'esterno', ts: ora32 - 61 * 86400000 }], ora32, 60).length === 1, 'scadenza: esterno oltre i 60 giorni scade');
+ok(chatMod.esterniScaduti([{ utente: '@esterno:server', ruolo: 'esterno', ts: ora32 - 30 * 86400000 }], ora32, 60).length === 0, 'scadenza: esterno entro i 60 giorni resta');
+ok(chatMod.esterniScaduti([{ utente: '@agente:server', ruolo: 'agente', ts: ora32 - 400 * 86400000 }], ora32, 60).length === 0, 'scadenza: i ruoli interni non scadono mai');
+ok(chatMod.esterniScaduti([{ utente: '@e:server', ruolo: 'esterno', ts: ora32 - 400 * 86400000 }], ora32, 0).length === 0, 'scadenza: giorni 0 disattiva il meccanismo');
+
 console.log('\n[27] V6 Chat: reset password self-service (TOTP a monte)');
 const t27Async = (async () => {
   ok((await chatMod.resetPasswordMatrix({}, 'https://127.0.0.1:1', 'denis', 'lunga-abbastanza')).motivo === 'bot_non_configurato', 'reset: senza bot token rifiutato');
