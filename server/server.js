@@ -16,6 +16,7 @@ const login = require('./app-login.js');
 const sendMod = require('./app-send.js');
 const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
+const pushMod = require('./app-push.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -1677,6 +1678,70 @@ async function handleChatKpi(req, res) {
   return sendJson(res, 200, { ok: true, kpi });
 }
 
+/* ── Notifiche a app chiusa (Web Push) ──────────────────────────────
+ * La PWA chiede la chiave VAPID, si iscrive e registra qui l'abbonamento;
+ * la gateway /_matrix/push/v1/notify riceve i tocchi di Synapse. */
+
+async function handlePushChiave(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const stato = pushMod.statoPush(process.env);
+  return sendJson(res, 200, { ok: true, ...stato });
+}
+
+async function handlePushRegistra(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!payload || !payload.token) return sendJson(res, 400, { ok: false, error: 'Token mancante' });
+  if (!payload.sottoscrizione) return sendJson(res, 400, { ok: false, error: 'Abbonamento push mancante' });
+  const esito = await pushMod.registraPush(process.env, payload.token, payload.sottoscrizione, payload.dispositivo);
+  if (!esito.ok) {
+    const codici = { token: 401, dipendenza: 503, vapid: 503, sottoscrizione: 400, salvataggio: 502, pusher: 502 };
+    const motivi = { vapid: 'Chiavi VAPID non configurate sul servizio API', dipendenza: 'Modulo web-push non disponibile', sottoscrizione: 'Abbonamento push non valido', salvataggio: 'Salvataggio abbonamento non riuscito', pusher: 'Registrazione pusher non riuscita' };
+    const codice = codici[esito.motivo] || 502;
+    return sendJson(res, codice, { ok: false, error: motivi[esito.motivo] || 'Registrazione push non riuscita', motivo: esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
+async function handlePushDisattiva(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!payload || !payload.token) return sendJson(res, 400, { ok: false, error: 'Token mancante' });
+  const esito = await pushMod.disattivaPush(process.env, payload.token);
+  if (!esito.ok) return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida' });
+  return sendJson(res, 200, esito);
+}
+
+/* Gateway Matrix: Synapse ci chiama qui a ogni messaggio notificabile.
+ * Risposta sempre 200 {rejected: []}, come vuole la spec. */
+async function handlePushNotify(req, res) {
+  let corpo;
+  try {
+    corpo = await readJsonBody(req);
+  } catch (_) {
+    return sendJson(res, 200, { rejected: [] });
+  }
+  const esito = await pushMod.gestisciNotify(process.env, corpo);
+  return sendJson(res, 200, esito);
+}
+
 /* Dal debrief a V6 Sign: genera il PDF dell'ultimo debrief e apre un invito
  * di firma (stesso meccanismo degli inviti email, senza email): ritorna il
  * link pronto da condividere in chat. */
@@ -2101,6 +2166,21 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/export') {
     return handleChatExport(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* Notifiche a app chiusa (Web Push): attivazione dalla PWA + gateway
+   * Matrix che Synapse chiama a ogni nuovo messaggio. */
+  if (req.method === 'POST' && pathname === '/api/chat/push/registra') {
+    return handlePushRegistra(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/push/disattiva') {
+    return handlePushDisattiva(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/push/chiave') {
+    return handlePushChiave(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* Push Gateway (spec Matrix): niente token, e' Synapse che chiama noi. */
+  if (req.method === 'POST' && pathname === '/_matrix/push/v1/notify') {
+    return handlePushNotify(req, res).catch(() => sendJson(res, 200, { rejected: [] }));
   }
   if (req.method === 'GET' && pathname === '/api/app/invite/auth/callback') {
     return handleInviteAuthCallback(req, res).catch(() => {
