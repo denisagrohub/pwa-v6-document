@@ -1361,6 +1361,23 @@ async function avvisiCalendarioGoogle(env) {
   return avvisi;
 }
 
+/* ─── Elimina chat per TUTTI (superadmin) ─────────────────────────────────
+ * Lo swipe "Elimina" del client fa leave+forget: la chat sparisce solo per
+ * chi la elimina. Il superadmin puo' invece CANCELLARE la stanza per tutti:
+ * il bot (admin del server) fa il purge admin, che rimuove stanza e messaggi
+ * dal database. La verifica del ruolo la fa il chiamante (server.js); qui
+ * solo il purge. */
+async function eliminaStanzaPerTutti(env, homeserver, roomId) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  const res = await richiestaJson(
+    new URL('/_synapse/admin/v1/rooms/' + encodeURIComponent(roomId) + '?purge=true', homeserver).toString(),
+    { method: 'DELETE', headers: botHeaders(env), timeoutMs: 30000 },
+    '{}'
+  );
+  if (!res.ok) return { ok: false, motivo: 'purge', status: res.status };
+  return { ok: true, kicked: (res.json && res.json.kicked_users) || [] };
+}
+
 module.exports = {
   RUOLI,
   TIPO_EVENTO_RUOLO,
@@ -1404,6 +1421,7 @@ module.exports = {
   creaUtenteMatrix,
   resetPasswordMatrix,
   statisticheOrganizzazione,
+  eliminaStanzaPerTutti,
   kpiAziendali,
   leggiFaseTavolo,
   kpiDaStanze,

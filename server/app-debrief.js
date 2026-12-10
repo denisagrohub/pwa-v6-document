@@ -437,7 +437,7 @@ async function infoUltimaCall(env, homeserver, roomId) {
 /* Debrief compilabile (AcroForm) con pdf-lib: intestazione precompilata con
  * chat, call, data, partecipanti; campi vuoti Contesto/Decisioni/Azioni/
  * Aperti. Lo compila l'agente da telefono o PC, senza l'AI. */
-function pdfDebriefSync(chatNome, call, compilatoIl, esportatoDa) {
+function pdfDebriefSync(chatNome, call, compilatoIl, esportatoDa, valori) {
   let lib;
   try {
     lib = require('pdf-lib');
@@ -478,7 +478,8 @@ function pdfDebriefSync(chatNome, call, compilatoIl, esportatoDa) {
       pagina.drawText(etichetta, { x: 50, y: yc, size: 10, font: fontBold, color: scuro });
       yc -= 14;
       const campo = form.createTextField(nome);
-      campo.setText('');
+      /* Con i valori (debrief guidato) il documento esce gia' compilato. */
+      campo.setText(String((valori && valori[nome]) || ''));
       campo.addToPage(pagina, { x: 50, y: yc - 78, width: 495, height: 78 });
       campo.enableMultiline();
       yc -= 96;
@@ -1113,6 +1114,445 @@ async function pdfDebriefCertificato(env, homeserver, tokenRichiedente, roomId, 
   return pdf;
 }
 
+/* ─── Debrief guidato: il bot intervista per riunioni avvenute fuori da V6 Chat
+ * (in presenza, al telefono). Il client guida il flusso: ogni risposta arriva
+ * qui, l'API la posta in chat col token DELL'UTENTE (cosi' resta nel
+ * transcript) e il bot fa la domanda successiva. Alla fine pubblica il debrief
+ * nello stesso formato di quello AI: PDF, email e certificato V6 Sign
+ * funzionano senza cambiamenti. Il debrief redatto si puo' sempre RIPRENDERE
+ * e correggere: la nuova versione e' un aggiornamento (versione+1). ─── */
+
+const TIPO_STATO_GUIDATO = 'it.v6.debrief.guidato'; /* stato per-utente nella chat */
+const RISPOSTA_MAX = 1200;
+const DESTINATARI_MAX = 12;
+
+const DOMANDE_GUIDATO = [
+  { id: 'obiettivo', emoji: '\uD83C\uDFAF', domanda: "Qual era l'obiettivo della riunione?" },
+  { id: 'presenti', emoji: '\uD83D\uDC65', domanda: 'Chi era presente?' },
+  { id: 'decisioni', emoji: '\u2705', domanda: 'Quali decisioni sono state prese?' },
+  { id: 'azioni', emoji: '\uD83D\uDCCC', domanda: 'Quali azioni? Per ognuna: chi la fa e per quando.' },
+  { id: 'aperti', emoji: '\u26A0\uFE0F', domanda: 'Punti ancora aperti o prossimi passi?' }
+];
+
+/* PURO: risposta per id ('' se manca). */
+function rispostaDi(risposte, id) {
+  if (!Array.isArray(risposte)) return '';
+  const r = risposte.find((x) => x && x.id === id);
+  return r && typeof r.testo === 'string' ? r.testo : '';
+}
+
+/* PURO: il testo del debrief nello stesso stile di quello AI (etichette
+ * 'Contesto:', 'Decisioni:', 'Azioni:', 'Aperti:' su riga propria). */
+function testoDebriefGuidato(risposte, autore) {
+  const obiettivo = rispostaDi(risposte, 'obiettivo').trim();
+  const presenti = rispostaDi(risposte, 'presenti').trim();
+  const decisioni = rispostaDi(risposte, 'decisioni').trim();
+  const azioni = rispostaDi(risposte, 'azioni').trim();
+  const aperti = rispostaDi(risposte, 'aperti').trim();
+  const righe = ['\uD83D\uDCCB Debrief guidato della riunione (bot V6):', ''];
+  righe.push('Contesto:');
+  if (obiettivo) righe.push('- Obiettivo: ' + obiettivo);
+  if (presenti) righe.push('- Presenti: ' + presenti);
+  if (!obiettivo && !presenti) righe.push('- (non indicato)');
+  if (decisioni) {
+    righe.push('', 'Decisioni:', '- ' + decisioni.split('\n').join('\n- '));
+  }
+  if (azioni) {
+    righe.push('', 'Azioni:', '- ' + azioni.split('\n').join('\n- '));
+  }
+  if (aperti && !/^nessun[oa]$/.test(aperti.toLowerCase())) {
+    righe.push('', 'Aperti:', '- ' + aperti.split('\n').join('\n- '));
+  }
+  righe.push('', '\u2014 raccolto dal bot V6 per ' + nomeDaUtente(autore));
+  return righe.join('\n');
+}
+
+/* PURO: risposte → campi del PDF del debrief (stesso modulo del form). */
+function campiPdfGuidato(risposte, autore) {
+  const obiettivo = rispostaDi(risposte, 'obiettivo');
+  const presenti = rispostaDi(risposte, 'presenti');
+  const contesto = [obiettivo ? 'Obiettivo: ' + obiettivo : '', presenti ? 'Presenti: ' + presenti : '']
+    .filter(Boolean)
+    .join('\n');
+  return {
+    compilatoDa: nomeDaUtente(autore),
+    contesto: contesto || '(non indicato)',
+    decisioni: rispostaDi(risposte, 'decisioni'),
+    azioni: rispostaDi(risposte, 'azioni'),
+    aperti: rispostaDi(risposte, 'aperti')
+  };
+}
+
+/* PURO: estrae le sezioni da un testo di debrief (AI o guidato): le righe
+ * dopo l'etichetta fino alla prossima. Serve per correggere anche un debrief
+ * generato dall'AI con lo stesso modulo di modifica. */
+function sezioniDaTesto(testo) {
+  const sezioni = { contesto: '', decisioni: '', azioni: '', aperti: '' };
+  const righe = String(testo || '').split('\n');
+  let corrente = null;
+  for (const riga of righe) {
+    const m = /^(Contesto|Decisioni|Azioni|Aperti):\s*(.*)$/.exec(riga);
+    if (m) {
+      corrente = m[1].toLowerCase();
+      sezioni[corrente] = m[2] ? m[2] + '\n' : '';
+      continue;
+    }
+    /* La coda del messaggio (firma del bot, titoli) chiude la sezione. */
+    if (/^[—\u2014]|^\uD83D\uDCCB|^Debrief guidato|^Aggiornamento del debrief/.test(riga.trim())) {
+      corrente = null;
+      continue;
+    }
+    if (corrente) sezioni[corrente] += riga + '\n';
+  }
+  for (const k of Object.keys(sezioni)) sezioni[k] = sezioni[k].replace(/\n+$/, '');
+  return sezioni;
+}
+
+/* PURO: corpo del messaggio-domanda del bot (con l'attuale, se in correzione). */
+function corpoDomandaGuidato(indice, attuale) {
+  const d = DOMANDE_GUIDATO[indice];
+  if (!d) return '';
+  const base =
+    d.emoji + ' Debrief guidato (domanda ' + (indice + 1) + ' di ' + DOMANDE_GUIDATO.length + ')\n\n' + d.domanda +
+    '\n\nRispondi qui in chat: la tua risposta finisce nel debrief. Scrivi "annulla" per fermarti.';
+  if (!attuale) return base;
+  const corto = String(attuale).length > 140 ? String(attuale).slice(0, 137) + '...' : String(attuale);
+  return base + '\n\nAttualmente: ' + corto + '\nScrivi la correzione, oppure "ok" per tenere quella attuale.';
+}
+
+/* PURO: normalizza e valida gli indirizzi esterni da mettere in CC.
+ * Ritorna { buoni: [...], cattivi: [...] } (dedup, minuscole). */
+function normalizzaEsterni(lista) {
+  const buoni = [];
+  const cattivi = [];
+  for (const elemento of Array.isArray(lista) ? lista : []) {
+    const email = String(elemento || '').trim().toLowerCase();
+    if (!email) continue;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (cattivi.indexOf(email) === -1) cattivi.push(email);
+      continue;
+    }
+    if (buoni.indexOf(email) === -1 && cattivi.indexOf(email) === -1) buoni.push(email);
+  }
+  return { buoni, cattivi };
+}
+
+/* Stato dell'intervista per utente (null se assente). */
+async function leggiGuidato(env, homeserver, roomId, utente) {
+  const url =
+    homeserver.replace(/\/$/, '') +
+    '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) +
+    '/state/' + encodeURIComponent(TIPO_STATO_GUIDATO) + '/' + encodeURIComponent(utente);
+  const res = await chatMod.richiestaJson(url, { method: 'GET', headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN } });
+  return res.ok && res.json && typeof res.json === 'object' && !Array.isArray(res.json) ? res.json : null;
+}
+
+/* Nome della chat (per oggetto email e PDF). */
+async function nomeChat(env, homeserver, roomId) {
+  const stato = await statoStanza(env, homeserver, roomId);
+  if (!Array.isArray(stato)) return '';
+  for (const ev of stato) {
+    if (ev && ev.type === 'm.room.name' && ev.content && ev.content.name) return ev.content.name;
+  }
+  return '';
+}
+
+/* Avvia (o riprende): se non c'e' stato riparte da zero, se era completo
+ * riapre la correzione con le risposte attuali come suggerimento. */
+async function avviaGuidato(env, homeserver, tokenRichiedente, roomId, utente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const attuale = await leggiGuidato(env, homeserver, roomId, utente);
+  const inCorso = attuale && !attuale.completa && typeof attuale.step === 'number' && Array.isArray(attuale.risposte);
+  const inCorrezione = attuale && !!attuale.completa && Array.isArray(attuale.risposte) && attuale.risposte.length > 0;
+  const step = inCorso ? Math.min(attuale.step, DOMANDE_GUIDATO.length - 1) : 0;
+  const ripreso = inCorso || inCorrezione;
+  if (!ripreso) {
+    const scritto = await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+      avviataDa: utente,
+      step: 0,
+      risposte: [],
+      avviataIl: Date.now()
+    });
+    if (!scritto.ok) return { ok: false, motivo: 'stato' };
+  } else {
+    await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+      avviataDa: attuale.avviataDa || utente,
+      step,
+      risposte: attuale.risposte,
+      avviataIl: attuale.avviataIl || Date.now()
+    });
+  }
+  const prefisso = inCorso ? 'Riprendiamo il debrief guidato \u2014 ' : inCorrezione ? 'Correggiamo il debrief \u2014 ' : '\uD83D\uDCCB Debrief guidato della riunione \u2014 ';
+  const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
+    msgtype: 'm.text',
+    body: prefisso + corpoDomandaGuidato(step, inCorrezione ? rispostaDi(attuale.risposte, DOMANDE_GUIDATO[step].id) : ''),
+    guidato: { step, totale: DOMANDE_GUIDATO.length, domanda: DOMANDE_GUIDATO[step].id }
+  });
+  if (!inviato.ok) return { ok: false, motivo: 'invio' };
+  return { ok: true, step, totale: DOMANDE_GUIDATO.length, ripreso, correzione: inCorrezione };
+}
+
+/* Risposta alla domanda corrente: la posta l'utente in chat, il bot prosegue
+ * (o pubblica il debrief finito). */
+async function rispostaGuidato(env, homeserver, tokenRichiedente, roomId, utente, risposta) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const testo = String(risposta || '').trim().slice(0, RISPOSTA_MAX);
+  if (!testo) return { ok: false, motivo: 'risposta' };
+  const stato = await leggiGuidato(env, homeserver, roomId, utente);
+  if (!stato || typeof stato.step !== 'number' || !Array.isArray(stato.risposte)) return { ok: false, motivo: 'nessuna' };
+  if (stato.completa) return { ok: false, motivo: 'completa' };
+  const step = Math.min(stato.step, DOMANDE_GUIDATO.length - 1);
+  const idDomanda = DOMANDE_GUIDATO[step].id;
+  /* In correzione "ok" tiene la risposta attuale. */
+  const attuale = rispostaDi(stato.risposte, idDomanda);
+  const definitiva = /^ok$/i.test(testo) && attuale ? attuale : testo;
+  const risposte = stato.risposte.filter((x) => x && x.id !== idDomanda);
+  risposte.push({ id: idDomanda, testo: definitiva });
+  /* La risposta resta nel transcript: la posta col token dell'utente. */
+  await chatMod.richiestaJson(
+    homeserver.replace(/\/$/, '') +
+      '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) +
+      '/send/m.room.message/' + encodeURIComponent('v6guidato-' + Date.now() + '-' + Math.floor(Math.random() * 100000)),
+    { method: 'PUT', headers: { Authorization: 'Bearer ' + tokenRichiedente, 'Content-Type': 'application/json' } },
+    JSON.stringify({ msgtype: 'm.text', body: definitiva })
+  );
+  const prossimo = step + 1;
+  if (prossimo < DOMANDE_GUIDATO.length) {
+    await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+      avviataDa: stato.avviataDa || utente,
+      step: prossimo,
+      risposte,
+      avviataIl: stato.avviataIl || Date.now()
+    });
+    const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
+      msgtype: 'm.text',
+      body: corpoDomandaGuidato(prossimo),
+      guidato: { step: prossimo, totale: DOMANDE_GUIDATO.length, domanda: DOMANDE_GUIDATO[prossimo].id }
+    });
+    if (!inviato.ok) return { ok: false, motivo: 'invio' };
+    return { ok: true, completa: false, step: prossimo, totale: DOMANDE_GUIDATO.length };
+  }
+  return pubblicaGuidato(env, homeserver, roomId, utente, risposte, stato.avviataIl || Date.now());
+}
+
+/* Pubblica il debrief (prima stesura o correzione) e chiude lo stato. */
+async function pubblicaGuidato(env, homeserver, roomId, utente, risposte, avviataIl) {
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  const versione = lettura.ok ? contaDebrief(lettura.messaggi) + 1 : 1;
+  const aggiornamento = versione > 1;
+  const testoDebrief = testoDebriefGuidato(risposte, utente);
+  await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+    avviataDa: utente,
+    step: DOMANDE_GUIDATO.length,
+    risposte,
+    completa: true,
+    avviataIl: avviataIl || Date.now(),
+    completataIl: Date.now()
+  });
+  const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
+    msgtype: MSGTYPE_DEBRIEF,
+    body: (aggiornamento ? 'Aggiornamento del debrief (versione ' + versione + '):\n\n' : '') + testoDebrief,
+    versione,
+    aggiornamento,
+    da: utente
+  });
+  if (!inviato.ok) return { ok: false, motivo: 'invio' };
+  return { ok: true, completa: true, versione, aggiornamento, testo: testoDebrief };
+}
+
+/* Annulla l'intervista in corso (svuota lo stato). */
+async function annullaGuidato(env, homeserver, tokenRichiedente, roomId, utente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const stato = await leggiGuidato(env, homeserver, roomId, utente);
+  if (!stato) return { ok: false, motivo: 'nessuna' };
+  await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {});
+  const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
+    msgtype: 'm.text',
+    body: '\u274C Debrief guidato annullato: quando vuoi riprendiamo con "/debrief guidato".'
+  });
+  if (!inviato.ok) return { ok: false, motivo: 'invio' };
+  return { ok: true };
+}
+
+/* Modifica diretta dal modulo del client: riceve le risposte intere, le
+ * valida e ripubblica il debrief come nuova versione. */
+async function modificaDebrief(env, homeserver, tokenRichiedente, roomId, utente, risposteNuove) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  if (!Array.isArray(risposteNuove)) return { ok: false, motivo: 'risposte' };
+  const pulite = [];
+  for (const d of DOMANDE_GUIDATO) {
+    const trovata = risposteNuove.find((x) => x && x.id === d.id);
+    const testo = trovata ? String(trovata.testo || '').trim().slice(0, RISPOSTA_MAX) : '';
+    pulite.push({ id: d.id, testo });
+  }
+  /* Obiettivo e decisioni restano obbligatori: senza, non e' un debrief. */
+  if (!rispostaDi(pulite, 'obiettivo') || !rispostaDi(pulite, 'decisioni')) {
+    return { ok: false, motivo: 'risposte' };
+  }
+  const stato = await leggiGuidato(env, homeserver, roomId, utente);
+  return pubblicaGuidato(env, homeserver, roomId, utente, pulite, stato ? stato.avviataIl : Date.now());
+}
+
+/* Dati per il modulo di correzione: le risposte guidato se ci sono,
+ * altrimenti le sezioni estratte dall'ultimo debrief (anche AI). */
+async function leggiModificabile(env, homeserver, tokenRichiedente, roomId, utente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const domande = DOMANDE_GUIDATO.map((d) => ({ id: d.id, emoji: d.emoji, domanda: d.domanda }));
+  const stato = await leggiGuidato(env, homeserver, roomId, utente);
+  if (stato && Array.isArray(stato.risposte) && stato.risposte.length) {
+    return { ok: true, domande, risposte: stato.risposte, versione: stato.versione || null, fonte: 'guidato' };
+  }
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return { ok: false, motivo: lettura.motivo };
+  const ultimo = ultimoDebrief(lettura.messaggi);
+  if (!ultimo) return { ok: false, motivo: 'nessun_debrief' };
+  const sezioni = sezioniDaTesto(ultimo.testo);
+  return {
+    ok: true,
+    domande,
+    fonte: 'ai',
+    versione: ultimo.versione,
+    risposte: [
+      { id: 'obiettivo', testo: sezioni.contesto },
+      { id: 'presenti', testo: '' },
+      { id: 'decisioni', testo: sezioni.decisioni },
+      { id: 'azioni', testo: sezioni.azioni },
+      { id: 'aperti', testo: sezioni.aperti }
+    ]
+  };
+}
+
+/* ─── Email di riepilogo del debrief ───
+ * Anteprima: testo + agenti contattabili (quelli con email nel registro).
+ * Invio: a chi ha chiesto il debrief, CC agenti scelti + esterni liberi,
+ * con il PDF del debrief compilato se richiesto. */
+
+async function anteprimaEmailDebrief(env, homeserver, tokenRichiedente, roomId, utente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return { ok: false, motivo: lettura.motivo };
+  const ultimo = ultimoDebrief(lettura.messaggi);
+  if (!ultimo) return { ok: false, motivo: 'nessun_debrief' };
+  const chat = await nomeChat(env, homeserver, roomId);
+  const registro = (await chatMod.leggiRegistro(env)) || new Map();
+  const agenti = [];
+  for (const [mxid, voce] of registro.entries()) {
+    if (mxid === utente || mxid === (await chatMod.utenteBot(env))) continue;
+    if (!voce || !voce.email) continue;
+    agenti.push({ utente: mxid, nome: nomeDaUtente(mxid), email: voce.email, ruolo: voce.ruolo || '' });
+  }
+  agenti.sort((a, b) => a.nome.localeCompare(b.nome));
+  return {
+    ok: true,
+    oggetto: 'Debrief \u2014 ' + (chat || 'Chat di lavoro'),
+    testo: ultimo.testo,
+    versione: ultimo.versione,
+    chat: chat,
+    agenti,
+    miaEmail: (registro.get(utente) && registro.get(utente).email) || ''
+  };
+}
+
+async function inviaEmailDebrief(env, homeserver, tokenRichiedente, roomId, utente, opzioni, sendEmail, mittente) {
+  if (!roomId || typeof roomId !== 'string' || roomId[0] !== '!') return { ok: false, motivo: 'stanza' };
+  if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
+    return { ok: false, motivo: 'fuori_dalla_chat' };
+  }
+  if (typeof sendEmail !== 'function') return { ok: false, motivo: 'invio_non_configurato' };
+  const op = opzioni || {};
+  const lettura = await leggiTranscript(env, homeserver, roomId);
+  if (!lettura.ok) return { ok: false, motivo: lettura.motivo };
+  const ultimo = ultimoDebrief(lettura.messaggi);
+  if (!ultimo) return { ok: false, motivo: 'nessun_debrief' };
+  /* Destinatari: il richiedente in To, CC = agenti (con email nota) + esterni. */
+  const registro = (await chatMod.leggiRegistro(env)) || new Map();
+  const mia = registro.get(utente) && registro.get(utente).email ? String(registro.get(utente).email).trim() : '';
+  const esterni = normalizzaEsterni(op.ccEsterni);
+  if (esterni.cattivi.length) return { ok: false, motivo: 'email_non_valida', cattivi: esterni.cattivi };
+  const cc = [];
+  const senzaEmail = [];
+  const visti = new Set();
+  for (const mxid of Array.isArray(op.ccAgenti) ? op.ccAgenti : []) {
+    const voce = registro.get(String(mxid));
+    if (!voce || !voce.email) {
+      senzaEmail.push(nomeDaUtente(String(mxid)));
+      continue;
+    }
+    const email = String(voce.email).trim();
+    if (email === mia || visti.has(email)) continue;
+    visti.add(email);
+    cc.push(email);
+  }
+  for (const email of esterni.buoni) {
+    if (email === (mia || '').toLowerCase() || visti.has(email)) continue;
+    visti.add(email);
+    cc.push(email);
+  }
+  const a = mia || cc.shift() || '';
+  if (!a || 1 + cc.length > DESTINATARI_MAX) return { ok: false, motivo: 'destinatari' };
+  /* Allegato: il PDF del debrief compilato (guidato o sezioni dell'AI). */
+  let allegati = [];
+  if (op.allega) {
+    const stato = await leggiGuidato(env, homeserver, roomId, utente);
+    const valori = stato && Array.isArray(stato.risposte) && stato.risposte.length
+      ? campiPdfGuidato(stato.risposte, utente)
+      : (() => {
+          const s = sezioniDaTesto(ultimo.testo);
+          return {
+            compilatoDa: nomeDaUtente(utente),
+            contesto: s.contesto || '(non indicato)',
+            decisioni: s.decisioni,
+            azioni: s.azioni,
+            aperti: s.aperti
+          };
+        })();
+    const chat = await nomeChat(env, homeserver, roomId);
+    const call = await infoUltimaCall(env, homeserver, roomId);
+    const compilatoIl = new Date().toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const pdf = await pdfDebriefSync(chat, call, compilatoIl, utente, valori);
+    if (!pdf.ok) return { ok: false, motivo: 'pdf' };
+    allegati = [{ filename: 'debrief-v6chat.pdf', content: pdf.bytes }];
+  }
+  const chat2 = await nomeChat(env, homeserver, roomId);
+  const oggetto = 'Debrief \u2014 ' + (chat2 || 'Chat di lavoro');
+  const messaggio = {
+    from: mittente || 'V6 Chat',
+    to: a,
+    cc,
+    subject: oggetto,
+    text: ultimo.testo + '\n\n\u2014\nInviato da V6 Chat (debrief della chat "' + (chat2 || 'Chat di lavoro') + '", versione ' + ultimo.versione + ').',
+    html:
+      '<pre style="font-family:inherit;white-space:pre-wrap">' +
+      String(ultimo.testo).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') +
+      '</pre><hr><p style="color:#666;font-size:12px">Inviato da V6 Chat \u2014 debrief versione ' + ultimo.versione + '.</p>',
+    attachments: allegati
+  };
+  try {
+    await sendEmail(messaggio);
+  } catch (err) {
+    return { ok: false, motivo: 'invio', dettaglio: String((err && err.message) || err).slice(0, 200) };
+  }
+  return { ok: true, destinatari: [a].concat(cc), senzaEmail, allegato: allegati.length > 0 };
+}
+
 module.exports = {
   MSGTYPE_DEBRIEF,
   MSGTYPE_CALL,
@@ -1159,5 +1599,22 @@ module.exports = {
   infoUltimaCall,
   statoStanza,
   pdfDebrief,
-  pdfDebriefSync
+  pdfDebriefSync,
+  /* Debrief guidato (bot intervista per riunioni fuori da V6 Chat). */
+  TIPO_STATO_GUIDATO,
+  DOMANDE_GUIDATO,
+  DESTINATARI_MAX,
+  rispostaDi,
+  testoDebriefGuidato,
+  campiPdfGuidato,
+  sezioniDaTesto,
+  corpoDomandaGuidato,
+  normalizzaEsterni,
+  avviaGuidato,
+  rispostaGuidato,
+  annullaGuidato,
+  modificaDebrief,
+  leggiModificabile,
+  anteprimaEmailDebrief,
+  inviaEmailDebrief
 };
