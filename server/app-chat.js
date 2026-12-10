@@ -934,6 +934,293 @@ async function scorporaEsterniScaduti(env) {
   return attivati;
 }
 
+/* ------------------------------------------------------------------ */
+/* Calendario Google (lotti G): ogni agente collega il PROPRIO account  */
+/* Google dall'app (OAuth, permessi di sola lettura). Il bot legge gli  */
+/* eventi del calendario e avvisa in una chat privata bot-utente gli    */
+/* impegni che arrivano, come un assistente. Il superadmin NON puo'     */
+/* leggere le email/calendari altrui: il refresh token e' cifrato e     */
+/* vive nell'account_data dell'utente (lo legge solo il server).        */
+/* ------------------------------------------------------------------ */
+
+const SCOPE_GOOGLE = 'https://www.googleapis.com/auth/calendar.events.readonly';
+const TIPO_ACCOUNT_GOOGLE = 'it.v6.google'; /* account_data: {email, refresh, annunci} */
+const TIPO_ELENCO_GOOGLE = 'it.v6.google.elenco'; /* stato nel registro (bot): {utenti: {mxid: email}} */
+const CALLBACK_GOOGLE = '/api/chat/google/callback';
+const ORIZZONTE_ANNUNCIO_MS = 36 * 60 * 60 * 1000; /* annuncio entro 36 ore */
+
+/* OAuth "state": nonce a breve vita -> {token, utente}. Il server e' una
+ * singola istanza su Render: la mappa in memoria basta. */
+const nonceGoogle = new Map();
+
+function googleConfigurato(env) {
+  return !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+}
+
+function googleRedirectUri(env) {
+  return (env.V6CHAT_API_BASE || 'https://v6-document-api.onrender.com') + CALLBACK_GOOGLE;
+}
+
+/* URL di consenso Google: l'utente lo apre dal pannello Impostazioni. */
+function collegaGoogle(env, token, utente) {
+  if (!googleConfigurato(env)) return null;
+  /* pulizia dei nonce scaduti (15 minuti) */
+  for (const [k, v] of nonceGoogle) {
+    if (Date.now() - v.ts > 15 * 60 * 1000) nonceGoogle.delete(k);
+  }
+  const stato = crypto.randomBytes(16).toString('hex');
+  nonceGoogle.set(stato, { token, utente, ts: Date.now() });
+  const q = new URLSearchParams({
+    client_id: String(env.GOOGLE_CLIENT_ID),
+    redirect_uri: googleRedirectUri(env),
+    response_type: 'code',
+    scope: SCOPE_GOOGLE,
+    access_type: 'offline',
+    prompt: 'consent',
+    state: stato
+  });
+  return 'https://accounts.google.com/o/oauth2/v2/auth?' + q.toString();
+}
+
+/* Scambia il codice del callback con i token (refresh_token incluso perche'
+ * prompt=consent + access_type=offline). */
+async function googleScambiaCodice(env, codice) {
+  return richiestaJson('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    timeoutMs: 15000
+  }, new URLSearchParams({
+    code: String(codice),
+    client_id: String(env.GOOGLE_CLIENT_ID || ''),
+    client_secret: String(env.GOOGLE_CLIENT_SECRET || ''),
+    redirect_uri: googleRedirectUri(env),
+    grant_type: 'authorization_code'
+  }).toString());
+}
+
+/* Cifratura del refresh token: AES-256-GCM con chiave derivata da
+ * GOOGLE_TOKEN_SECRET (env). Senza quella env il collegamento resta spento:
+ * niente segreti in chiaro sul disco. */
+function chiaveGoogle(env) {
+  return crypto.scryptSync(String(env.GOOGLE_TOKEN_SECRET || 'v6chat-google'), 'v6chat.google', 32);
+}
+
+function cifraTesto(chiave, testo) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', chiave, iv);
+  const cifrato = Buffer.concat([c.update(String(testo), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), cifrato]).toString('base64');
+}
+
+function decifraTesto(chiave, blob) {
+  const buf = Buffer.from(String(blob), 'base64');
+  const iv = buf.subarray(0, 12);
+  const tag = buf.subarray(12, 28);
+  const testo = buf.subarray(28);
+  const d = crypto.createDecipheriv('aes-256-gcm', chiave, iv);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(testo), d.final()]).toString('utf8');
+}
+
+/* account_data dell'utente via admin API Synapse: il bot (server admin)
+ * puo' leggerla e scriverla; nessun altro utente puo'. */
+async function leggiAccountGoogle(env, mxid) {
+  const dati = await adminGet(env, '/_synapse/admin/v1/users/' + encodeURIComponent(mxid) + '/account_data/' + TIPO_ACCOUNT_GOOGLE);
+  return dati && typeof dati === 'object' ? dati : null;
+}
+
+async function salvaAccountGoogle(env, mxid, dati) {
+  const hs = env.V6CHAT_HOMESERVER || 'https://v6chat-synapse.onrender.com';
+  await richiestaJson(
+    new URL('/_synapse/admin/v1/users/' + encodeURIComponent(mxid) + '/account_data/' + TIPO_ACCOUNT_GOOGLE, hs).toString(),
+    { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
+    JSON.stringify(dati)
+  );
+}
+
+/* Elenco di chi ha collegato il calendario: evento di stato posseduto dal
+ * bot nella stanza registro (stesso pattern di ruoli e audit). */
+async function leggiElencoGoogle(env) {
+  const [registroId, bot] = await Promise.all([trovaStanzaRegistro(env), utenteBot(env)]);
+  if (!registroId || !bot) return null;
+  const r = await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(registroId) + '/state/' + TIPO_ELENCO_GOOGLE + '/' + encodeURIComponent(bot), homeserverDi(env)).toString(),
+    { method: 'GET', headers: botHeaders(env) }
+  );
+  return r.ok && r.json && r.json.utenti ? r.json.utenti : {};
+}
+
+async function salvaElencoGoogle(env, utenti) {
+  const [registroId, bot] = await Promise.all([trovaStanzaRegistro(env), utenteBot(env)]);
+  if (!registroId || !bot) return;
+  await richiestaJson(
+    new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(registroId) + '/state/' + TIPO_ELENCO_GOOGLE + '/' + encodeURIComponent(bot), homeserverDi(env)).toString(),
+    { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' } },
+    JSON.stringify({ utenti, ts: Date.now() })
+  );
+}
+
+/* Il callback di Google arriva col codice e il nostro nonce: scambia il
+ * codice, cifro il refresh token, salvo e aggiungo l'utente all'elenco. */
+async function googleCompletaCollegamento(env, stato, codice) {
+  const inSospeso = nonceGoogle.get(String(stato || ''));
+  if (!inSospeso) return { ok: false, motivo: 'stato' };
+  nonceGoogle.delete(String(stato || ''));
+  const scambio = await googleScambiaCodice(env, codice);
+  if (!scambio.ok || !scambio.json || !scambio.json.refresh_token) {
+    return { ok: false, motivo: 'token' };
+  }
+  /* Email dell'account: serve solo da etichetta in Impostazioni. */
+  const chiSono = await richiestaJson('https://www.googleapis.com/oauth2/v3/userinfo', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer ' + scambio.json.access_token },
+    timeoutMs: 15000
+  });
+  const email = chiSono.ok && chiSono.json && chiSono.json.email ? chiSono.json.email : '';
+  const account = {
+    email,
+    refresh: cifraTesto(chiaveGoogle(env), String(scambio.json.refresh_token)),
+    annunci: [],
+    ts: Date.now()
+  };
+  await salvaAccountGoogle(env, inSospeso.utente, account);
+  const elenco = (await leggiElencoGoogle(env)) || {};
+  elenco[inSospeso.utente] = email;
+  await salvaElencoGoogle(env, elenco);
+  await scriviAudit(env, 'google', inSospeso.utente, 'Calendario Google collegato' + (email ? ' (' + email + ')' : '')).catch(() => null);
+  return { ok: true, email };
+}
+
+/* Stato del collegamento per il pannello Impostazioni. */
+async function statoGoogle(env, utente) {
+  const elenco = await leggiElencoGoogle(env);
+  const email = elenco ? elenco[utente] : undefined;
+  return { connesso: !!email, email: email || '' };
+}
+
+async function scollegaGoogle(env, utente) {
+  await salvaAccountGoogle(env, utente, {});
+  const elenco = (await leggiElencoGoogle(env)) || {};
+  delete elenco[utente];
+  await salvaElencoGoogle(env, elenco);
+  await scriviAudit(env, 'google', utente, 'Calendario Google scollegato').catch(() => null);
+  return { ok: true };
+}
+
+/* PURO: quali eventi vanno annunciati (entro l'orizzonte, mai annunciati,
+ * non gia' passati). Testato offline. */
+function eventiDaAnnunciare(eventi, ora, giaAnnunciati) {
+  const annunciati = giaAnnunciati instanceof Set ? giaAnnunciati : new Set(giaAnnunciati || []);
+  const daAnnunciare = [];
+  for (const ev of Array.isArray(eventi) ? eventi : []) {
+    if (!ev || !ev.id || !ev.start) continue;
+    const inizio = Date.parse(ev.start.dateTime || ev.start.date || '');
+    if (!Number.isFinite(inizio)) continue;
+    /* Gli all-day iniziano a mezzanotte: senza questa soglia un impegno di
+     * OGgi "tutto il giorno" sembrerebbe gia' passato e non verrebbe mai detto. */
+    const soglia = ev.start.dateTime ? ora : new Date(ora).setHours(0, 0, 0, 0);
+    if (inizio < soglia || inizio > ora + ORIZZONTE_ANNUNCIO_MS) continue;
+    if (annunciati.has(ev.id)) continue;
+    daAnnunciare.push(ev);
+  }
+  return daAnnunciare;
+}
+
+/* Riga leggibile per il messaggio del bot: "Domani ore 10:00 — Titolo". */
+function rigaEvento(ev, ora) {
+  const inizio = Date.parse(ev.start.dateTime || ev.start.date || '');
+  const d = new Date(inizio);
+  const domani = new Date(ora + 24 * 60 * 60 * 1000);
+  const giorno =
+    d.toDateString() === new Date(ora).toDateString()
+      ? 'Oggi'
+      : d.toDateString() === domani.toDateString()
+        ? 'Domani'
+        : d.toLocaleDateString('it-IT', { weekday: 'short', day: '2-digit', month: 'short' });
+  const oraTxt = ev.start.dateTime
+    ? ' ore ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+    : ' (tutto il giorno)';
+  return '\u{1F4C5} ' + giorno + oraTxt + ' \u2014 ' + String(ev.summary || 'Impegno');
+}
+
+/* Refresh del token di accesso (il refresh token e' cifrato in
+ * account_data: lo decifra solo il server, mai il client). */
+async function googleAccess(env, refreshCifrato) {
+  const chiave = chiaveGoogle(env);
+  const refresh = decifraTesto(chiave, refreshCifrato);
+  const r = await richiestaJson('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    timeoutMs: 15000
+  }, new URLSearchParams({
+    client_id: String(env.GOOGLE_CLIENT_ID || ''),
+    client_secret: String(env.GOOGLE_CLIENT_SECRET || ''),
+    refresh_token: refresh,
+    grant_type: 'refresh_token'
+  }).toString());
+  return r.ok && r.json && r.json.access_token ? r.json.access_token : null;
+}
+
+/* Avvisa ogni utente collegato degli impegni in arrivo. Chiamato dallo
+ * sweeper su /api/health (throttle interno 15 minuti): precisione di
+ * minuti, come i promemoria call. */
+let googleTs = 0;
+async function avvisiCalendarioGoogle(env) {
+  if (!googleConfigurato(env) || !env.V6CHAT_BOT_TOKEN) return [];
+  if (Date.now() - googleTs < 15 * 60 * 1000) return [];
+  googleTs = Date.now();
+  const elenco = await leggiElencoGoogle(env);
+  const avvisi = [];
+  for (const mxid of Object.keys(elenco || {})) {
+    try {
+      const account = await leggiAccountGoogle(env, mxid);
+      if (!account || !account.refresh) continue;
+      const access = await googleAccess(env, account.refresh);
+      if (!access) continue;
+      const ora = Date.now();
+      const q = new URLSearchParams({
+        timeMin: new Date(ora).toISOString(),
+        timeMax: new Date(ora + ORIZZONTE_ANNUNCIO_MS).toISOString(),
+        singleEvents: 'true',
+        orderBy: 'startTime',
+        maxResults: '15'
+      });
+      const calendario = await richiestaJson(
+        'https://www.googleapis.com/calendar/v3/calendars/primary/events?' + q.toString(),
+        { method: 'GET', headers: { Authorization: 'Bearer ' + access }, timeoutMs: 15000 }
+      );
+      const eventi = calendario.ok && calendario.json ? calendario.json.items || [] : [];
+      const gia = new Set(account.annunci || []);
+      const daAnnunciare = eventiDaAnnunciare(eventi, ora, gia);
+      if (daAnnunciare.length === 0) continue;
+      /* Chat privata bot-utente (alias noto, stessa tecnica del benvenuto). */
+      const local = localpartDi(mxid);
+      const stanza = await trovaOraCreaStanza(env, 'v6chat-google-' + local, {
+        name: 'Il tuo calendario',
+        topic: 'Promemoria del calendario Google collegato (solo tu e il bot)',
+        preset: 'private_chat',
+        power_level_content_override: { users_default: 0, events_default: 0, state_default: 50, invite: 50 }
+      });
+      if (!stanza) continue;
+      const giaDentro = await utenteMembro(env, stanza.id, mxid);
+      if (!giaDentro) await invitaEEntra(env, stanza.id, mxid);
+      const righe = daAnnunciare.map((ev) => rigaEvento(ev, ora)).join('\n');
+      await inviaMessaggio(
+        env,
+        stanza.id,
+        'Sono passati dal tuo calendario Google' + (elenco[mxid] ? ' (' + elenco[mxid] + ')' : '') + ':\n' + righe
+      );
+      /* Ricorda gli annunci negli ultimi 100 eventi per non ripetersi. */
+      const annunci = [...daAnnunciare.map((ev) => ev.id), ...(account.annunci || [])].slice(0, 100);
+      await salvaAccountGoogle(env, mxid, { ...account, annunci });
+      avvisi.push(mxid);
+    } catch (e) {
+      /* Un utente in errore non blocca gli altri. */
+    }
+  }
+  return avvisi;
+}
+
 module.exports = {
   RUOLI,
   TIPO_EVENTO_RUOLO,
@@ -974,5 +1261,17 @@ module.exports = {
   kpiAziendali,
   leggiFaseTavolo,
   kpiDaStanze,
+  googleConfigurato,
+  collegaGoogle,
+  googleCompletaCollegamento,
+  statoGoogle,
+  scollegaGoogle,
+  eventiDaAnnunciare,
+  rigaEvento,
+  avvisiCalendarioGoogle,
+  chiaveGoogle,
+  cifraTesto,
+  decifraTesto,
+  GOOGLE_CALLBACK_PATH: CALLBACK_GOOGLE,
   resetCacheTest: () => { registroCache = null; statCache = null; botCache = null; kpiCache = null; }
 };

@@ -1207,6 +1207,89 @@ async function handleChatRiassunto(req, res) {
   return sendJson(res, 200, esito);
 }
 
+/* Pagina minima mostrata nel popup OAuth di Google: l'utente la vede solo
+ * per capire che puo' chiudere la finestra. */
+function sendGooglePagina(res, ok, messaggio) {
+  const body = '<!doctype html><html lang="it"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    + '<title>V6 Chat \u2014 Calendario Google</title></head>'
+    + '<body style="font-family:sans-serif;text-align:center;padding-top:60px;background:#1e1b2e;color:#fff">'
+    + '<div style="font-size:44px">' + (ok ? '\u2705' : '\u26D4') + '</div>'
+    + '<p style="font-size:18px">' + messaggio + '</p>'
+    + '<p style="color:#9b8fc0">Puoi chiudere questa finestra e tornare in V6 Chat.</p>'
+    + '</body></html>';
+  res.writeHead(ok ? 200 : 400, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+
+/* Calendario Google (G1): il collegamento parte da Impostazioni, la
+ * conferma arriva qui come callback OAuth. */
+async function handleGoogleStart(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const url = await chatMod.collegaGoogle(process.env, payload.token, chk.utente);
+  if (!url) {
+    return sendJson(res, 503, { ok: false, error: 'Collegamento Google non configurato sul server (servono GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET)' });
+  }
+  return sendJson(res, 200, { ok: true, url });
+}
+
+/* Callback OAuth: Google chiama questa GET con ?code=&state=. Risponde
+ * con una pagina HTML semplice (nessun token tocca il browser). */
+async function handleGoogleCallback(req, res) {
+  try {
+    const query = new URL(req.url, 'http://x').searchParams;
+    const esito = await chatMod.googleCompletaCollegamento(process.env, query.get('state'), query.get('code'));
+    if (!esito.ok) {
+      const motivi = { stato: 'Collegamento scaduto o non valido: ricomincia da Impostazioni.', token: 'Google non ha accettato il collegamento: riprova.' };
+      return sendGooglePagina(res, false, motivi[esito.motivo] || 'Collegamento non riuscito, riprova.');
+    }
+    return sendGooglePagina(res, true, 'Calendario collegato' + (esito.email ? ': ' + esito.email : '') + '.');
+  } catch (err) {
+    return sendGooglePagina(res, false, 'Errore inatteso: ' + (err && err.message ? err.message : 'riprova'));
+  }
+}
+
+async function handleGoogleStato(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  return sendJson(res, 200, { ok: true, ...(await chatMod.statoGoogle(process.env, chk.utente)) });
+}
+
+async function handleGoogleScollega(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  await chatMod.scollegaGoogle(process.env, chk.utente);
+  return sendJson(res, 200, { ok: true });
+}
+
 /* Il bot annuncia in chat l'avvio e la fine di una call: la fine e' uno dei
  * gate del debrief. */
 async function handleChatCall(req, res) {
@@ -1838,6 +1921,8 @@ const server = http.createServer((req, res) => {
       /* S3: gli account esterni scadono da soli (audit + disattivazione). */
       void chatMod.scorporaEsterniScaduti(process.env).catch(() => null);
       void debriefMod.inviaMessaggiProgrammati(process.env, CHAT_HOMESERVER).catch(() => null);
+      /* G1: il bot annuncia gli impegni del calendario Google in chat privata. */
+      void chatMod.avvisiCalendarioGoogle(process.env).catch(() => null);
     }
     return sendJson(res, 200, {
       ok: true,
@@ -1850,6 +1935,7 @@ const server = http.createServer((req, res) => {
       totp: !!totpVerifier,
       emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY),
       chat: !!process.env.V6CHAT_BOT_TOKEN,
+      google: chatMod.googleConfigurato(process.env),
       ai: !!(process.env.GROQ_API_KEY || process.env.MISTRAL_API_KEY)
     });
   }
@@ -1918,6 +2004,18 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/riassunto') {
     return handleChatRiassunto(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/google/start') {
+    return handleGoogleStart(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/google/stato') {
+    return handleGoogleStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/google/scollega') {
+    return handleGoogleScollega(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === chatMod.GOOGLE_CALLBACK_PATH) {
+    return handleGoogleCallback(req, res);
   }
   if (req.method === 'POST' && pathname === '/api/chat/call') {
     return handleChatCall(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

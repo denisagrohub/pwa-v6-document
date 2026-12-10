@@ -1139,6 +1139,31 @@ ok(kpiEsiti.utenti.find((x) => x.utente === '@bruno:server').perse === 1, 'kpi-e
 const kpiSenzaEsiti = chatMod.kpiDaStanze([{ id: '!t1', tipo: 'tavolo', creatore: '@anna:server', esito: '' }], utentiEsiti);
 ok(kpiSenzaEsiti.totali.vinte === 0, 'kpi-esiti: tavoli senza esito non contano');
 
+console.log('\n[33] V6 Chat: Calendario Google (selezioni eventi + cifratura token)');
+const ora33 = Date.now();
+const ev = (id, ms, allDay) => ({ id, summary: 'Impegno ' + id, start: allDay ? { date: new Date(ms).toISOString().slice(0, 10) } : { dateTime: new Date(ms).toISOString() } });
+const eventi33 = [
+  ev('tra-2h', ora33 + 2 * 3600000),
+  ev('tra-40h', ora33 + 40 * 3600000),
+  ev('passato', ora33 - 3600000),
+  ev('all-day', ora33 + 5 * 3600000, true)
+];
+ok(chatMod.eventiDaAnnunciare(eventi33, ora33).length === 2, 'google-eventi: solo futuro entro l\u2019orizzonte (2 su 4)');
+ok(chatMod.eventiDaAnnunciare(eventi33, ora33).map((e) => e.id).join(',') === 'tra-2h,all-day', 'google-eventi: all-day incluso, passato e oltre-orizzonte esclusi');
+ok(chatMod.eventiDaAnnunciare(eventi33, ora33, ['tra-2h']).length === 1, 'google-eventi: gia\u2019 annunciati esclusi');
+ok(chatMod.eventiDaAnnunciare([null, {}, { id: 'x' }], ora33).length === 0, 'google-eventi: eventi malformati ignorati');
+const riga = chatMod.rigaEvento(eventi33[0], ora33);
+ok(riga.includes('Oggi') && riga.includes('Impegno tra-2h'), 'google-riga: riga di oggi con titolo');
+ok(chatMod.rigaEvento(eventi33[3], ora33).includes('tutto il giorno'), 'google-riga: evento all-day etichettato');
+const chiave33 = chatMod.chiaveGoogle({ GOOGLE_TOKEN_SECRET: 'segreto-di-test' });
+const blob33 = chatMod.cifraTesto(chiave33, 'refresh-token-segreto');
+ok(chatMod.decifraTesto(chiave33, blob33) === 'refresh-token-segreto', 'google-cifratura: roundtrip cifrato/decifrato');
+ok(!blob33.includes('refresh-token-segreto') && blob33 !== 'refresh-token-segreto', 'google-cifratura: il segreto non compare in chiaro nel blob');
+let corrotto = false;
+try { chatMod.decifraTesto(chiave33, blob33.slice(0, -4) + 'AAAA'); } catch (_) { corrotto = true; }
+ok(corrotto, 'google-cifratura: blob corrotto rifiutato (auth tag)');
+ok(!chatMod.chiaveGoogle({}).equals(chatMod.chiaveGoogle({ GOOGLE_TOKEN_SECRET: 'altro' })), 'google-cifratura: chiave dipende dal segreto env');
+
 console.log('\n[32] V6 Chat: scadenza account esterni (calcolo puro)');
 const ora32 = Date.now();
 ok(chatMod.esterniScaduti([], ora32, 60).length === 0, 'scadenza: nessuna voce = nessun scaduto');
