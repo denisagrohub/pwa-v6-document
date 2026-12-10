@@ -1207,6 +1207,27 @@ async function handleChatRiassunto(req, res) {
   return sendJson(res, 200, esito);
 }
 
+/* Menu guida: al tocco su un pulsante della chat di benvenuto il bot
+ * risponde all'istante con la spiegazione dell'argomento. */
+async function handleChatAiuto(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = await chatMod.rispondiAiuto(process.env, payload && payload.roomId, payload && payload.argomento, chk.utente);
+  if (!esito.ok) {
+    const motivi = { argomento: 400, troppo_forte: 429, fuori_dalla_chat: 403, bot: 503, invio: 502 };
+    return sendJson(res, motivi[esito.motivo] || 502, { ok: false, motivo: esito.motivo, error: 'Il bot non ha risposto: ' + esito.motivo });
+  }
+  return sendJson(res, 200, esito);
+}
+
 /* Pagina minima mostrata nel popup OAuth di Google: l'utente la vede solo
  * per capire che puo' chiudere la finestra. */
 function sendGooglePagina(res, ok, messaggio) {
@@ -2028,6 +2049,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief') {
     return handleChatDebrief(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/aiuto') {
+    return handleChatAiuto(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/riassunto') {
     return handleChatRiassunto(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

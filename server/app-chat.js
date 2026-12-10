@@ -244,6 +244,69 @@ const MESSAGGI_BENVENUTO = [
   'La sicurezza: i tavoli esistono solo su invito, ogni assegnazione di ruolo e\' tracciata nell\'Organizzazione e i debrief restano in archivio. Se qualcosa non ti torna, scrivi all\'amministrazione dalla Rubrica.'
 ];
 
+/* ── Menu guida cliccabile ────────────────────────────────────────────────
+ * Nella chat di benvenuto il bot manda un menu: l'agente tocca un argomento
+ * e il bot risponde all'istante con la spiegazione (endpoint /chat/aiuto).
+ * Tutto offline-testabile: i testi vivono qui, la consegna e' un messaggio
+ * normale in chat. */
+const MENU_AIUTO = [
+  {
+    id: 'tavoli',
+    emoji: '🧱',
+    titolo: 'Tavoli e chat di lavoro',
+    testo: "🧱 Tavoli e chat di lavoro\n\nI TAVOLI sono le aree di lavoro: una trattativa, un cantiere, un progetto. Da \"I tuoi tavoli\" il chief (o chi ha il permesso) crea il tavolo e invita le persone; dentro ogni tavolo si aprono le CHAT DI LAVORO, una per attivita'. Le chat dirette con i colleghi si aprono dalla Rubrica.\n\nOgni tavolo ha la sua fase (nuova, in corso, offerta, chiusa) e quando si chiude si registra l'esito: vinta o persa. Lo vedi dai badge e nella classifica di Risultati."
+  },
+  {
+    id: 'ruoli',
+    emoji: '👥',
+    titolo: 'Ruoli e permessi',
+    testo: "👥 Ruoli e permessi\n\nDall'Organizzazione nel menu vedi chi fa cosa: il superadmin vede tutto e assegna i responsabili; i chief del reparto creano i tavoli e invitano; gli agenti partecipano e aprono le chat di lavoro; gli esterni entrano solo nel tavolo bianco in cui sono invitati.\n\nOgni assegnazione resta tracciata: ruoli, dispositivi e accessi finiscono nell'audit dell'Organizzazione."
+  },
+  {
+    id: 'debrief',
+    emoji: '📝',
+    titolo: 'Debrief e firme V6 Sign',
+    testo: "📝 Debrief e firme V6 Sign\n\nQuando un'attivita' finisce, in chat si preme Debrief: il bot rilegge la conversazione e prepara il riepilogo con contesto, decisioni e azioni (chi fa cosa).\n\nIl documento finisce su V6 Sign per la firma ordinata: prima l'agente che ha aperto il tavolo (redatto), poi il chief (approvato) e, nei tavoli con la controparte esterna (tavolo bianco), anche lei (accettato). Il certificato firmato resta in archivio."
+  },
+  {
+    id: 'riservato',
+    emoji: '🔒',
+    titolo: 'Documenti riservati',
+    testo: "🔒 Documenti riservati\n\nL'allegato con il lucchetto e' un documento RISERVATO: parte cifrato e si apre solo con la passphrase, che si condivide in un altro canale (mai nella stessa chat del file).\n\nChi esporta la chat riceve un PDF con la filigrana del gruppo V6, e ogni export viene registrato nell'audit della sicurezza."
+  },
+  {
+    id: 'strumenti',
+    emoji: '📌',
+    titolo: 'Sondaggi, pin e inoltra',
+    testo: "📌 Sondaggi, pin e inoltra\n\nApri le azioni di un messaggio per: fissarlo in cima alla chat (pin), inoltrarlo in un'altra chat o trasformarlo in sondaggio. Nei sondaggi si vota toccando l'opzione, e i risultati si vedono al volo.\n\nCon la @ richiami l'attenzione di un collega: la menzione fa saltare su la notifica. E con ✨ puoi chiedere al bot il riassunto di cio' che ti sei perso."
+  },
+  {
+    id: 'notifiche',
+    emoji: '🔔',
+    titolo: 'Notifiche e impostazioni',
+    testo: "🔔 Notifiche e impostazioni\n\nIn ⚙️ Impostazioni (nel menu, o toccando il tuo avatar in basso) scegli il tono della notifica, il volume, la vibrazione, l'anteprima del messaggio e il silenzio notturno.\n\nLi' attivi anche le notifiche a app chiusa e personalizzi foto e nome visualizzato: tutto personale, solo sul tuo dispositivo."
+  },
+  {
+    id: 'calendario',
+    emoji: '📅',
+    titolo: 'Calendario Google',
+    testo: "📅 Calendario Google\n\nIn ⚙️ Impostazioni colleghi il tuo calendario Google (sola lettura): il bot apre la chat privata \"Il tuo calendario\" e ti avvisa degli impegni in arrivo, entro le prossime 36 ore.\n\nNessuno oltre a te vede i tuoi eventi, il token resta cifrato sul server e scollegarsi e' un tap."
+  }
+];
+
+/* PURO: la spiegazione per un id del menu ('' se l'id non esiste). */
+function rispostaAiutoTesto(id) {
+  const voce = MENU_AIUTO.find((t) => t.id === String(id || ''));
+  return voce ? voce.testo : '';
+}
+
+/* PURO: il corpo del messaggio-menu (leggibile anche da client senza la
+ * card speciale, es. Element). */
+function corpoMenuAiuto() {
+  const righe = MENU_AIUTO.map((v) => v.emoji + ' ' + v.titolo).join('\n');
+  return '🧭 Come funziona V6 Chat — tocca un argomento e il bot te lo spiega:\n\n' + righe;
+}
+
 function aliasPer(env, locale) {
   return '#' + locale + ':' + nomeServer(env);
 }
@@ -263,14 +326,38 @@ async function trovaOraCreaStanza(env, aliasLocale, corpo) {
   return { id, creata: !!id };
 }
 
-async function inviaMessaggio(env, roomId, testo) {
+async function inviaMessaggio(env, roomId, testo, extra) {
   const txn = 'benvenuto-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
   const r = await richiestaJson(
     new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/send/m.room.message/' + txn, homeserverDi(env)).toString(),
     { method: 'PUT', headers: { ...botHeaders(env), 'Content-Type': 'application/json' }, timeoutMs: 15000 },
-    JSON.stringify({ msgtype: 'm.text', body: testo })
+    JSON.stringify({ msgtype: 'm.text', body: testo, ...(extra && typeof extra === 'object' ? extra : {}) })
   );
   return r.ok;
+}
+
+/* Il messaggio-menu: msgtype dedicato + l'elenco dei pulsanti in v6menu
+ * (il frontend lo rende come card con i bottoni, Element mostra il testo). */
+async function inviaMessaggioMenu(env, roomId) {
+  return inviaMessaggio(env, roomId, corpoMenuAiuto(), {
+    msgtype: 'it.v6.menu',
+    v6menu: MENU_AIUTO.map(({ id, emoji, titolo }) => ({ id, emoji, titolo }))
+  });
+}
+
+/* Il menu e' gia' in chat? Guarda gli ultimi messaggi visti dal bot: se la
+ * lettura fallisce risponde true per non rischiare menu duplicati. */
+async function menuAiutoPresente(env, roomId) {
+  try {
+    const r = await richiestaJson(
+      new URL('/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/messages?dir=b&limit=40', homeserverDi(env)).toString(),
+      { method: 'GET', headers: botHeaders(env), timeoutMs: 15000 }
+    );
+    if (!r.ok || !r.json || !Array.isArray(r.json.chunk)) return true;
+    return r.json.chunk.some((e) => e && e.type === 'm.room.message' && e.content && e.content.msgtype === 'it.v6.menu');
+  } catch (_) {
+    return true;
+  }
 }
 
 async function utenteMembro(env, roomId, mxid) {
@@ -353,6 +440,12 @@ async function benvenutoNuovoUtente(env, utente) {
     );
   }
 
+  /* Menu guida cliccabile: arriva con il benvenuto e, per le chat nate
+   * prima della funzione, al primo accesso successivo (idempotente). */
+  if (!(await menuAiutoPresente(env, chat.id))) {
+    await inviaMessaggioMenu(env, chat.id);
+  }
+
   if ((await utenteMembro(env, tavolo.id, mxid)) && (await utenteMembro(env, chat.id, mxid))) {
     benvenutoGiaFatti.add(mxid);
     return { ok: true, giaDentro: true };
@@ -367,6 +460,24 @@ async function benvenutoNuovoUtente(env, utente) {
   );
   benvenutoGiaFatti.add(mxid);
   return { ok: true };
+}
+
+/* Il bot risponde al tocco su un pulsante del menu guida: verifica che il
+ * richiedente sia davvero in chat, anti-doppio-tocco di 2 secondi e via.
+ * La risposta e' un messaggio normale: arriva con il long-poll dell'app. */
+const ultimoAiuto = new Map(); /* mxid -> ts dell'ultima richiesta */
+async function rispondiAiuto(env, roomId, argomento, utente) {
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot' };
+  const voce = MENU_AIUTO.find((t) => t.id === String(argomento || ''));
+  if (!voce) return { ok: false, motivo: 'argomento' };
+  const mxid = normalizzaUtente(utente);
+  if (!mxid.startsWith('@') || !mxid.includes(':')) return { ok: false, motivo: 'utente' };
+  const ultimo = ultimoAiuto.get(mxid) || 0;
+  if (Date.now() - ultimo < 2000) return { ok: false, motivo: 'troppo_forte' };
+  ultimoAiuto.set(mxid, Date.now());
+  if (!(await utenteMembro(env, roomId, mxid))) return { ok: false, motivo: 'fuori_dalla_chat' };
+  const inviato = await inviaMessaggio(env, roomId, voce.testo);
+  return inviato ? { ok: true } : { ok: false, motivo: 'invio' };
 }
 
 /* Ruolo effettivo: il registro vince, ma la fondazione (env) e' un tetto che
@@ -1233,6 +1344,10 @@ module.exports = {
   MESSAGGI_BENVENUTO,
   nomePersonaDaMxid,
   benvenutoNuovoUtente,
+  MENU_AIUTO,
+  corpoMenuAiuto,
+  rispostaAiutoTesto,
+  rispondiAiuto,
   preparaComunicazioni,
   ALIAS_COMUNICAZIONI,
   TIPO_EVENTO_AUDIT,
