@@ -1775,6 +1775,103 @@ async function handleChatExport(req, res) {
   return res.end(esito.bytes);
 }
 
+/* ─── Debrief guidato: il bot intervista per riunioni avvenute fuori da V6 Chat
+ * (azioni: avvia, risposta, annulla, leggi, modifica). Il client guida il
+ * flusso e posta ogni risposta in chat; alla fine il bot pubblica il debrief. */
+async function handleDebriefGuidato(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const azione = String((payload && payload.azione) || 'avvia');
+  const roomId = payload && payload.roomId;
+  let esito;
+  if (azione === 'avvia') {
+    esito = await debriefMod.avviaGuidato(process.env, CHAT_HOMESERVER, payload.token, roomId, chk.utente);
+  } else if (azione === 'risposta') {
+    esito = await debriefMod.rispostaGuidato(process.env, CHAT_HOMESERVER, payload.token, roomId, chk.utente, payload.risposta);
+  } else if (azione === 'annulla') {
+    esito = await debriefMod.annullaGuidato(process.env, CHAT_HOMESERVER, payload.token, roomId, chk.utente);
+  } else if (azione === 'leggi') {
+    esito = await debriefMod.leggiModificabile(process.env, CHAT_HOMESERVER, payload.token, roomId, chk.utente);
+  } else if (azione === 'modifica') {
+    esito = await debriefMod.modificaDebrief(process.env, CHAT_HOMESERVER, payload.token, roomId, chk.utente, payload.risposte);
+  } else {
+    return sendJson(res, 400, { ok: false, error: 'Azione non valida' });
+  }
+  if (!esito.ok) {
+    const motivi = { stanza: 400, fuori_dalla_chat: 403, nessuna: 404, completa: 409, risposta: 400, risposte: 400, nessun_debrief: 404, invio: 502, stato: 502 };
+    return sendJson(res, motivi[esito.motivo] || 502, { ok: false, motivo: esito.motivo, error: 'Debrief guidato: ' + esito.motivo });
+  }
+  if (azione === 'modifica') {
+    /* S3: la correzione del debrief resta tracciata. */
+    chatMod.scriviAudit(process.env, 'debrief', chk.utente, 'Debrief corretto (versione ' + (esito.versione || '?') + ') in ' + roomId).catch(() => null);
+  }
+  return sendJson(res, 200, esito);
+}
+
+/* Email di riepilogo del debrief: anteprima (testo + agenti contattabili) e
+ * invio con CC agenti/esterni e PDF allegato opzionale (chiesto PRIMA di
+ * inviare). Rate limit per IP come l'invio email. */
+const debriefEmailLimiter = sendMod.createSendLimiter();
+async function handleDebriefEmail(req, res) {
+  const ip = clientIp(req);
+  if (debriefEmailLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: "Troppe richieste: riprova piu' tardi." });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  debriefEmailLimiter.record(ip);
+  const azione = String((payload && payload.azione) || 'anteprima');
+  if (azione === 'anteprima') {
+    const esito = await debriefMod.anteprimaEmailDebrief(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, chk.utente);
+    if (!esito.ok) {
+      const motivi = { stanza: 400, fuori_dalla_chat: 403, nessun_debrief: 404 };
+      return sendJson(res, motivi[esito.motivo] || 502, { ok: false, motivo: esito.motivo, error: 'Anteprima email: ' + esito.motivo });
+    }
+    return sendJson(res, 200, esito);
+  }
+  if (azione === 'invia') {
+    const esito = await debriefMod.inviaEmailDebrief(
+      process.env,
+      CHAT_HOMESERVER,
+      payload.token,
+      payload && payload.roomId,
+      chk.utente,
+      { ccAgenti: payload.ccAgenti, ccEsterni: payload.ccEsterni, allega: !!payload.allega },
+      sendEmail,
+      SMTP_FROM
+    );
+    if (!esito.ok) {
+      const motivi = { stanza: 400, fuori_dalla_chat: 403, nessun_debrief: 404, email_non_valida: 400, destinatari: 400, pdf: 503, invio_non_configurato: 503, invio: 502 };
+      return sendJson(res, motivi[esito.motivo] || 502, { ok: false, motivo: esito.motivo, error: 'Invio email: ' + esito.motivo, cattivi: esito.cattivi, dettaglio: esito.dettaglio });
+    }
+    /* S3: ogni invio resta tracciato (a chi, con o senza allegato). */
+    chatMod.scriviAudit(
+      process.env,
+      'email',
+      chk.utente,
+      'Debrief inviato per email a ' + esito.destinatari.length + ' destinatari' + (esito.allegato ? ' (con PDF)' : '')
+    ).catch(() => null);
+    return sendJson(res, 200, esito);
+  }
+  return sendJson(res, 400, { ok: false, error: 'Azione non valida' });
+}
+
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,
@@ -2100,6 +2197,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/firma') {
     return handleDebriefFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief/guidato') {
+    return handleDebriefGuidato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/debrief/email') {
+    return handleDebriefEmail(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/export') {
     return handleChatExport(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

@@ -1232,6 +1232,43 @@ const t27Async = (async () => {
 
 /* ---------- esito ---------- */
 
+console.log('\n[37] V6 Chat: debrief guidato (domande, testo, PDF, CC email)');
+ok(Array.isArray(debriefMod.DOMANDE_GUIDATO) && debriefMod.DOMANDE_GUIDATO.length >= 4, 'guidato: ci sono le domande del bot');
+ok(debriefMod.DOMANDE_GUIDATO.every((d) => d.id && d.emoji && d.domanda), 'guidato: ogni domanda ha id, emoji e testo');
+ok(debriefMod.corpoDomandaGuidato(0).includes('domanda 1 di') && debriefMod.corpoDomandaGuidato(0).includes('annulla'), 'guidato: la domanda indica il passo e come fermarsi');
+ok(debriefMod.corpoDomandaGuidato(0, 'vecchia').includes('Attualmente: vecchia'), 'guidato: in correzione mostra la risposta attuale');
+ok(debriefMod.corpoDomandaGuidato(99) === '', 'guidato: indice fuori scala risponde vuoto');
+const risposte37 = [
+  { id: 'obiettivo', testo: 'Chiudere la trattativa' },
+  { id: 'presenti', testo: 'Denis, Christian' },
+  { id: 'decisioni', testo: 'Prezzo 100\nSconto 5%' },
+  { id: 'azioni', testo: 'Denis: invia offerta entro venerdi' },
+  { id: 'aperti', testo: 'nessuno' }
+];
+ok(debriefMod.rispostaDi(risposte37, 'obiettivo') === 'Chiudere la trattativa', 'guidato: rispostaDi trova la risposta per id');
+ok(debriefMod.rispostaDi(risposte37, 'fantasma') === '' && debriefMod.rispostaDi(null, 'obiettivo') === '', 'guidato: rispostaDi senza risposta risponde vuoto');
+const testo37 = debriefMod.testoDebriefGuidato(risposte37, '@denis.deste:server');
+ok(testo37.includes('Contesto:') && testo37.includes('- Obiettivo: Chiudere la trattativa'), 'guidato: il testo ha la sezione Contesto con l obiettivo');
+ok(testo37.includes('Decisioni:') && testo37.includes('- Prezzo 100\n- Sconto 5%'), 'guidato: le decisioni diventano un elenco puntato');
+ok(testo37.includes('Azioni:') && testo37.includes('Denis: invia offerta'), 'guidato: le azioni sono nel testo');
+ok(!testo37.includes('Aperti:'), 'guidato: "nessuno" per i punti aperti omette la sezione');
+ok(testo37.includes('Denis Deste'), 'guidato: la firma porta il nome leggibile del richiedente');
+const senza37 = debriefMod.testoDebriefGuidato([{ id: 'decisioni', testo: 'Solo una decisione' }], '@anna:server');
+ok(senza37.includes('- (non indicato)'), 'guidato: senza obiettivo/presenti il Contesto lo dichiara');
+const campi37 = debriefMod.campiPdfGuidato(risposte37, '@denis.deste:server');
+ok(campi37.compilatoDa === 'Denis Deste' && campi37.azioni.includes('invia offerta'), 'guidato: i campi del PDF mappano le risposte');
+ok(campi37.contesto.includes('Obiettivo:') && campi37.contesto.includes('Presenti:'), 'guidato: il campo Contesto del PDF unisce obiettivo e presenti');
+const sezioni37 = debriefMod.sezioniDaTesto(testo37);
+ok(sezioni37.decisioni.includes('Prezzo 100') && !sezioni37.decisioni.includes('raccolto dal bot'), 'guidato: le sezioni estratte escludono la firma del bot');
+ok(sezioni37.aperti === '', 'guidato: sezione Aperti assente resta vuota');
+const ai37 = debriefMod.sezioniDaTesto('Aggiornamento del debrief:\n\nContesto: ripresa trattativa\nDecisioni:\n- rinvio al 10\nAzioni:\n- Chris: prepara allegato\n\n\u2014 bot V6');
+ok(ai37.contesto === 'ripresa trattativa' && ai37.decisioni.includes('rinvio al 10') && ai37.azioni.includes('prepara allegato'), 'guidato: le sezioni si estraggono anche da un debrief AI');
+const esterni37 = debriefMod.normalizzaEsterni([' Buono@Esempio.it ', 'cattiva', 'buono@esempio.it', '', 'anchemail@senzadominio']);
+ok(esterni37.buoni.length === 1 && esterni37.buoni[0] === 'buono@example.it'.replace('example', 'esempio'), 'esterni: email valide normalizzate e deduplicate');
+ok(esterni37.cattivi.length === 2, 'esterni: email malformate rifiutate');
+ok(debriefMod.normalizzaEsterni('non-una-lista').buoni.length === 0, 'esterni: input non lista rifiutato');
+ok(debriefMod.DESTINATARI_MAX >= 2, 'esterni: esiste un tetto di destinatari');
+
 Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
