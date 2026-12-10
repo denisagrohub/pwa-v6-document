@@ -623,6 +623,19 @@ function estraiAudit(stato, superadmin) {
         da: String(ev.content.da || ''),
         ts: ev.content.ts || 0
       });
+    } else if (ev.type === chatMod.TIPO_EVENTO_AUDIT && ev.state_key && Array.isArray(ev.content.voci)) {
+      /* Diario di sicurezza (export, dispositivi nuovi, scadenze esterni):
+       * il bot le tiene in un solo evento di stato posseduto. */
+      for (const v of ev.content.voci) {
+        if (!v) continue;
+        voci.push({
+          tipo: String(v.tipo || 'evento'),
+          utente: String(v.utente || ''),
+          dettaglio: String(v.dettagli || ''),
+          da: String(v.utente || ''),
+          ts: v.ts || 0
+        });
+      }
     } else if (superadmin && ev.type === TIPO_EVENTO_AI && ev.state_key) {
       voci.push({
         tipo: 'ai',
