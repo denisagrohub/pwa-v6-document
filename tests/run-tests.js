@@ -1195,6 +1195,23 @@ try { chatMod.decifraTesto(chiave33, blob33.slice(0, -4) + 'AAAA'); } catch (_) 
 ok(corrotto, 'google-cifratura: blob corrotto rifiutato (auth tag)');
 ok(!chatMod.chiaveGoogle({}).equals(chatMod.chiaveGoogle({ GOOGLE_TOKEN_SECRET: 'altro' })), 'google-cifratura: chiave dipende dal segreto env');
 
+console.log('\n[34] V6 Chat: menu guida (argomenti, testi e risposta del bot)');
+const menu34 = chatMod.MENU_AIUTO;
+ok(Array.isArray(menu34) && menu34.length >= 5, 'aiuto: menu con almeno 5 argomenti');
+ok(menu34.every((v) => v.id && v.emoji && v.titolo && v.testo && v.testo.length > 80), 'aiuto: ogni voce ha id, emoji, titolo e spiegazione completa');
+ok(new Set(menu34.map((v) => v.id)).size === menu34.length, 'aiuto: id degli argomenti univoci');
+ok(menu34.every((v) => chatMod.rispostaAiutoTesto(v.id) === v.testo), 'aiuto: la risposta per id restituisce il testo giusto');
+ok(chatMod.rispostaAiutoTesto('inesistente') === '' && chatMod.rispostaAiutoTesto(null) === '', 'aiuto: id sconosciuto risponde vuoto (rifiutato lato API)');
+const corpo34 = chatMod.corpoMenuAiuto();
+ok(corpo34.includes('Come funziona V6 Chat') && menu34.every((v) => corpo34.includes(v.titolo)), 'aiuto: il corpo del menu elenca tutti gli argomenti');
+ok((async () => {
+  const negato = await chatMod.rispondiAiuto({ V6CHAT_BOT_TOKEN: 't' }, '!x:s', 'tavoli', 'utente-sbagliato');
+  ok(negato.motivo === 'utente', 'aiuto: utente non valido rifiutato prima di qualsiasi chiamata');
+  const argomento = await chatMod.rispondiAiuto({ V6CHAT_BOT_TOKEN: 't' }, '!x:s', 'argomento-fantasma', '@anna:server');
+  ok(argomento.motivo === 'argomento', 'aiuto: argomento non in menu rifiutato');
+  return true;
+})());
+
 console.log('\n[32] V6 Chat: scadenza account esterni (calcolo puro)');
 const ora32 = Date.now();
 ok(chatMod.esterniScaduti([], ora32, 60).length === 0, 'scadenza: nessuna voce = nessun scaduto');
