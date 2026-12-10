@@ -1269,6 +1269,12 @@ ok(esterni37.cattivi.length === 2, 'esterni: email malformate rifiutate');
 ok(debriefMod.normalizzaEsterni('non-una-lista').buoni.length === 0, 'esterni: input non lista rifiutato');
 ok(debriefMod.DESTINATARI_MAX >= 2, 'esterni: esiste un tetto di destinatari');
 
+console.log('\n[38] V6 Chat: elimina chat per tutti (superadmin, purge admin)');
+void (async () => {
+  ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', 'non-una-stanza')).motivo === 'stanza', 'elimina-tutti: roomId non valido rifiutato prima di qualsiasi chiamata');
+  ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
+})();
+
 Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');

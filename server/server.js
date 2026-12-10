@@ -1872,6 +1872,33 @@ async function handleDebriefEmail(req, res) {
   return sendJson(res, 400, { ok: false, error: 'Azione non valida' });
 }
 
+/* Elimina chat PER TUTTI (purge admin della stanza): solo il superadmin.
+ * Diversa dallo swipe "Elimina" del client, che vale solo per chi la usa. */
+async function handleChatElimina(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const dettaglio = await chatMod.dettaglioUtente(process.env, chk.utente);
+  if (!dettaglio || dettaglio.ruolo !== 'superadmin') {
+    return sendJson(res, 403, { ok: false, error: "Solo il super amministratore elimina una chat per tutti" });
+  }
+  const esito = await chatMod.eliminaStanzaPerTutti(process.env, CHAT_HOMESERVER, payload && payload.roomId);
+  if (!esito.ok) {
+    const motivi = { stanza: 400, purge: 502 };
+    return sendJson(res, motivi[esito.motivo] || 502, { ok: false, motivo: esito.motivo, error: 'Eliminazione non riuscita: ' + esito.motivo });
+  }
+  /* S3: la cancellazione per tutti resta tracciata (chi, cosa, quando). */
+  chatMod.scriviAudit(process.env, 'elimina', chk.utente, 'Chat eliminata per tutti (' + (payload && payload.roomId) + ')').catch(() => null);
+  return sendJson(res, 200, { ok: true, kicked: esito.kicked });
+}
+
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,
@@ -2203,6 +2230,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/email') {
     return handleDebriefEmail(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/elimina') {
+    return handleChatElimina(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/export') {
     return handleChatExport(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
