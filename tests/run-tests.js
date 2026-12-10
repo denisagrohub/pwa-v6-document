@@ -1120,6 +1120,30 @@ const t30Async = (async () => {
   });
   ok(pdfCert2.ok && pdfCert2.bytes.slice(0, 5).toString() === '%PDF-', 'certificato: PDF a 2 firme generato, testo lungo a capo');
 })();
+console.log('\n[29] V6 Chat: KPI aziendali (classifica pura da stanze)');
+const utentiKpi = new Map([
+  ['@anna:server', { ruolo: 'chief', reparto: 'Commerciale' }],
+  ['@marco:server', { ruolo: 'agente', reparto: 'Commerciale' }],
+  ['@denis:server', { ruolo: 'superadmin', reparto: '' }]
+]);
+const kpi = chatMod.kpiDaStanze(
+  [
+    { id: '!t1', tipo: 'tavolo', creatore: '@anna:server' },
+    { id: '!c1', tipo: 'chat', membri: ['@anna:server', '@marco:server'], messaggi: { '@marco:server': 5, '@anna:server': 2 }, debrief: 1, ultimo: 100 },
+    { id: '!c2', tipo: 'chat', membri: ['@marco:server'], messaggi: { '@marco:server': 3 }, debrief: 0, ultimo: 90 },
+    { id: '!c3', tipo: 'chat', membri: ['@anna:server'], messaggi: {}, debrief: 0, ultimo: 0 }
+  ],
+  utentiKpi
+);
+const perNome = new Map(kpi.utenti.map((r) => [r.utente, r]));
+ok(kpi.totali.chat === 3 && kpi.totali.debrief === 1 && kpi.totali.messaggi === 10, 'kpi: totali di chat, debrief e messaggi');
+ok(perNome.get('@anna:server').debriefChiusi === 1 && perNome.get('@marco:server').debriefChiusi === 1, 'kpi: chiude chi partecipa a una chat con debrief');
+ok(perNome.get('@anna:server').tavoliCreati === 1, 'kpi: tavoli creati dal creatore dello space');
+ok(perNome.get('@marco:server').messaggi === 8 && perNome.get('@marco:server').chatAttive === 2, 'kpi: messaggi e chat attive per mittente');
+ok(perNome.get('@anna:server').ultimo === 100 && perNome.get('@marco:server').ultimo === 100, 'kpi: ultimo evento per partecipante');
+ok(kpi.utenti[0].utente === '@marco:server' && kpi.utenti[1].utente === '@anna:server', 'kpi: parimerito, vince chi scrive di piu');
+ok(kpi.utenti[kpi.utenti.length - 1].utente === '@denis:server', 'kpi: chi non muove sta in fondo');
+ok(chatMod.kpiDaStanze([], utentiKpi).totali.chat === 0 && chatMod.kpiDaStanze([], utentiKpi).utenti.length === 3, 'kpi: nessuna stanza = solo anagrafica');
 
 console.log('\n[28] V6 Chat: benvenuto (messaggi guida e nome dallo mxid)');
 const benvenuto = chatMod.MESSAGGI_BENVENUTO;
