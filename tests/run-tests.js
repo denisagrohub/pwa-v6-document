@@ -1314,6 +1314,15 @@ ok(esterni37.cattivi.length === 2, 'esterni: email malformate rifiutate');
 ok(debriefMod.normalizzaEsterni('non-una-lista').buoni.length === 0, 'esterni: input non lista rifiutato');
 ok(debriefMod.DESTINATARI_MAX >= 2, 'esterni: esiste un tetto di destinatari');
 
+console.log('\n[38b] V6 Chat: chiave composita dello stato del debrief guidato');
+{
+  /* La chiave stanza|utente vive nel registro: pura, la testiamo offline. */
+  const k = debriefMod.chiaveGuidato('!abc:server', '@denis.deste:server');
+  ok(k === '!abc:server|@denis.deste:server', 'guidato: chiave composita stanza|utente');
+  ok(debriefMod.chiaveGuidato('!a:s', '@b:s') !== debriefMod.chiaveGuidato('!a:s', '@c:s'), 'guidato: utenti diversi hanno chiavi diverse');
+  ok(debriefMod.chiaveGuidato('!a:s', '@b:s') !== debriefMod.chiaveGuidato('!c:s', '@b:s'), 'guidato: stanze diverse hanno chiavi diverse');
+}
+
 console.log('\n[38] V6 Chat: elimina chat per tutti (superadmin, purge admin)');
 void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', 'non-una-stanza')).motivo === 'stanza', 'elimina-tutti: roomId non valido rifiutato prima di qualsiasi chiamata');

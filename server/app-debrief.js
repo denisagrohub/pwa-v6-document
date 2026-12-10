@@ -49,10 +49,18 @@ async function leggiTranscript(env, homeserver, roomId) {
     '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) +
     '/messages?dir=b&limit=' + TRANSCRIPT_LIMITE +
     '&filter=' + encodeURIComponent(JSON.stringify({ types: ['m.room.message'] }));
-  const res = await chatMod.richiestaJson(url, {
+  let res = await chatMod.richiestaJson(url, {
     method: 'GET',
     headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN }
   });
+  /* Auto-guarigione: se il bot non e' nella stanza lo fa entrare (invito +
+   * admin join) e riprova: copre le chat vecchie e i tavoli. */
+  if (!res.ok && res.status === 403 && (await chatMod.entraBotSeAssente(env, roomId))) {
+    res = await chatMod.richiestaJson(url, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN }
+    });
+  }
   if (!res.ok) {
     if (res.status === 403) return { ok: false, motivo: 'bot_assente' };
     return { ok: false, motivo: 'lettura' };
@@ -302,11 +310,21 @@ async function registraCall(env, homeserver, tokenRichiedente, roomId, azione, l
     azione === 'avviata'
       ? '📞 Call avviata da ' + chi + (link ? ' \u2014 ' + link : '') + '. Buon lavoro: alla fine la chat vi chiede il debrief.'
       : '📞 Call terminata (' + chi + '): buon momento per il debrief con le decisioni prese.';
-  const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
+  /* Il bot entra nella stanza se non c'e': l'annuncio e' un messaggio, e
+   * dopo il join forzato puo' scriverlo anche nelle stanze piu' vecchie. */
+  await chatMod.entraBotSeAssente(env, roomId);
+  let inviato = await inviaMessaggioBot(env, homeserver, roomId, {
     msgtype: MSGTYPE_CALL,
     body,
     azione: azione === 'avviata' ? 'avviata' : 'terminata'
   });
+  if (!inviato.ok && inviato.status === 403 && (await chatMod.entraBotSeAssente(env, roomId))) {
+    inviato = await inviaMessaggioBot(env, homeserver, roomId, {
+      msgtype: MSGTYPE_CALL,
+      body,
+      azione: azione === 'avviata' ? 'avviata' : 'terminata'
+    });
+  }
   if (!inviato.ok) return { ok: false, motivo: inviato.status === 403 ? 'bot_assente' : 'invio' };
   return { ok: true };
 }
@@ -354,12 +372,19 @@ async function salvaCall(env, homeserver, tokenRichiedente, roomId, call, utente
     promemoria: false
   };
   const stateKey = 'call-' + inizio + '-' + Math.floor(Math.random() * 1000000);
+  /* Il bot entra nella stanza se non c'e': senza join stato e annuncio
+   * falliscono. */
+  await chatMod.entraBotSeAssente(env, roomId);
   const inviato = await putStato(env, homeserver, roomId, TIPO_STATO_CALL, stateKey, contenuto);
-  if (!inviato.ok) return { ok: false, motivo: inviato.status === 403 ? 'bot_assente' : 'invio' };
-  /* Copia nel registro per lo sweeper: fail-open se il registro non c'e'. */
+  /* Copia nel registro per lo sweeper: fail-open se il registro non c'e'.
+   * Se la scrittura in stanza fallisce (es. power level insufficiente per lo
+   * stato) la copia nel registro basta: e' da li' che lo sweeper la legge. */
   const registro = await chatMod.trovaStanzaRegistro(env);
   if (registro) {
     await putStato(env, homeserver, registro, TIPO_STATO_CALL, stateKey, contenuto);
+  }
+  if (!inviato.ok && !registro) {
+    return { ok: false, motivo: inviato.status === 403 ? 'bot_assente' : 'invio' };
   }
   const quando = new Date(inizio).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   await inviaMessaggioBot(env, homeserver, roomId, {
@@ -1122,7 +1147,7 @@ async function pdfDebriefCertificato(env, homeserver, tokenRichiedente, roomId, 
  * funzionano senza cambiamenti. Il debrief redatto si puo' sempre RIPRENDERE
  * e correggere: la nuova versione e' un aggiornamento (versione+1). ─── */
 
-const TIPO_STATO_GUIDATO = 'it.v6.debrief.guidato'; /* stato per-utente nella chat */
+const TIPO_STATO_GUIDATO = 'it.v6.debrief.guidato'; /* stato per-utente nel registro (chiave stanza|utente) */
 const RISPOSTA_MAX = 1200;
 const DESTINATARI_MAX = 12;
 
@@ -1237,14 +1262,32 @@ function normalizzaEsterni(lista) {
   return { buoni, cattivi };
 }
 
-/* Stato dell'intervista per utente (null se assente). */
+/* Stato dell'intervista per utente (null se assente).
+ * Vive nel REGISTRO (dove il bot e' a PL 100) e NON nella stanza: con
+ * state_key = mxid dell'utente il bot non puo' scriverci dalla stanza
+ * (regola Matrix: chi scrive lo stato di un altro utente serve un PL
+ * superiore, e nelle stanze il bot e i membri sono a PL 0). Chiave
+ * composita stanza|utente, un evento di stato per intervista. */
+function chiaveGuidato(roomId, utente) {
+  return roomId + '|' + utente;
+}
+
 async function leggiGuidato(env, homeserver, roomId, utente) {
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return null;
   const url =
     homeserver.replace(/\/$/, '') +
-    '/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) +
-    '/state/' + encodeURIComponent(TIPO_STATO_GUIDATO) + '/' + encodeURIComponent(utente);
+    '/_matrix/client/v3/rooms/' + encodeURIComponent(registro) +
+    '/state/' + encodeURIComponent(TIPO_STATO_GUIDATO) + '/' + encodeURIComponent(chiaveGuidato(roomId, utente));
   const res = await chatMod.richiestaJson(url, { method: 'GET', headers: { Authorization: 'Bearer ' + env.V6CHAT_BOT_TOKEN } });
   return res.ok && res.json && typeof res.json === 'object' && !Array.isArray(res.json) ? res.json : null;
+}
+
+/* Scrive lo stato dell'intervista nel registro. */
+async function putStatoGuidato(env, homeserver, roomId, utente, contenuto) {
+  const registro = await chatMod.trovaStanzaRegistro(env);
+  if (!registro) return { ok: false };
+  return putStato(env, homeserver, registro, TIPO_STATO_GUIDATO, chiaveGuidato(roomId, utente), contenuto);
 }
 
 /* Nome della chat (per oggetto email e PDF). */
@@ -1264,13 +1307,16 @@ async function avviaGuidato(env, homeserver, tokenRichiedente, roomId, utente) {
   if (!(await verificaPartecipante(env, homeserver, tokenRichiedente, roomId))) {
     return { ok: false, motivo: 'fuori_dalla_chat' };
   }
+  /* Il bot deve essere in stanza per fare le domande: se non c'e' entra
+   * (invito + admin join): copre i tavoli e le chat piu' vecchie. */
+  await chatMod.entraBotSeAssente(env, roomId);
   const attuale = await leggiGuidato(env, homeserver, roomId, utente);
   const inCorso = attuale && !attuale.completa && typeof attuale.step === 'number' && Array.isArray(attuale.risposte);
   const inCorrezione = attuale && !!attuale.completa && Array.isArray(attuale.risposte) && attuale.risposte.length > 0;
   const step = inCorso ? Math.min(attuale.step, DOMANDE_GUIDATO.length - 1) : 0;
   const ripreso = inCorso || inCorrezione;
   if (!ripreso) {
-    const scritto = await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+    const scritto = await putStatoGuidato(env, homeserver, roomId, utente, {
       avviataDa: utente,
       step: 0,
       risposte: [],
@@ -1278,7 +1324,7 @@ async function avviaGuidato(env, homeserver, tokenRichiedente, roomId, utente) {
     });
     if (!scritto.ok) return { ok: false, motivo: 'stato' };
   } else {
-    await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+    await putStatoGuidato(env, homeserver, roomId, utente, {
       avviataDa: attuale.avviataDa || utente,
       step,
       risposte: attuale.risposte,
@@ -1324,7 +1370,7 @@ async function rispostaGuidato(env, homeserver, tokenRichiedente, roomId, utente
   );
   const prossimo = step + 1;
   if (prossimo < DOMANDE_GUIDATO.length) {
-    await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+    await putStatoGuidato(env, homeserver, roomId, utente, {
       avviataDa: stato.avviataDa || utente,
       step: prossimo,
       risposte,
@@ -1347,7 +1393,7 @@ async function pubblicaGuidato(env, homeserver, roomId, utente, risposte, avviat
   const versione = lettura.ok ? contaDebrief(lettura.messaggi) + 1 : 1;
   const aggiornamento = versione > 1;
   const testoDebrief = testoDebriefGuidato(risposte, utente);
-  await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {
+  await putStatoGuidato(env, homeserver, roomId, utente, {
     avviataDa: utente,
     step: DOMANDE_GUIDATO.length,
     risposte,
@@ -1374,7 +1420,7 @@ async function annullaGuidato(env, homeserver, tokenRichiedente, roomId, utente)
   }
   const stato = await leggiGuidato(env, homeserver, roomId, utente);
   if (!stato) return { ok: false, motivo: 'nessuna' };
-  await putStato(env, homeserver, roomId, TIPO_STATO_GUIDATO, utente, {});
+  await putStatoGuidato(env, homeserver, roomId, utente, {});
   const inviato = await inviaMessaggioBot(env, homeserver, roomId, {
     msgtype: 'm.text',
     body: '\u274C Debrief guidato annullato: quando vuoi riprendiamo con "/debrief guidato".'
@@ -1603,6 +1649,7 @@ module.exports = {
   /* Debrief guidato (bot intervista per riunioni fuori da V6 Chat). */
   TIPO_STATO_GUIDATO,
   DOMANDE_GUIDATO,
+  chiaveGuidato,
   DESTINATARI_MAX,
   rispostaDi,
   testoDebriefGuidato,
