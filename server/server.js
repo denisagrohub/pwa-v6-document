@@ -374,8 +374,12 @@ async function handleChatDocumentiInvia(req, res) {
       return sendJson(res, 400, { ok: false, error: 'Troppe parti: massimo ' + invite.SEQ_MAX + ' firmatari' });
     }
     for (const p of payload.parti) {
+      const io = !!(p && (p.io === true || String((p && p.email) || '').trim().toLowerCase() === 'io'));
+      if (io && !miaEmail) {
+        return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma (Organizzazione > la tua scheda).' });
+      }
       parti.push({
-        email: String((p && p.email) || '').trim().toLowerCase(),
+        email: io ? String(miaEmail).trim().toLowerCase() : String((p && p.email) || '').trim().toLowerCase(),
         campi: nomi(p && p.campi)
       });
     }
