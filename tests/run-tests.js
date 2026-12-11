@@ -1214,7 +1214,9 @@ const kpiSenzaEsiti = chatMod.kpiDaStanze([{ id: '!t1', tipo: 'tavolo', creatore
 ok(kpiSenzaEsiti.totali.vinte === 0, 'kpi-esiti: tavoli senza esito non contano');
 
 console.log('\n[33] V6 Chat: Calendario Google (selezioni eventi + cifratura token)');
-const ora33 = Date.now();
+/* Orario fisso a mezzogiorno di Roma: le etichette Oggi/Domani non devono
+ * dipendere dall'ora in cui gira la suite (il +2h non attraversa mezzanotte). */
+const ora33 = Date.parse('2026-06-15T10:00:00Z');
 const ev = (id, ms, allDay) => ({ id, summary: 'Impegno ' + id, start: allDay ? { date: new Date(ms).toISOString().slice(0, 10) } : { dateTime: new Date(ms).toISOString() } });
 const eventi33 = [
   ev('tra-2h', ora33 + 2 * 3600000),
