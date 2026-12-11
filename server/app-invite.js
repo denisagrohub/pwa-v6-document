@@ -316,6 +316,56 @@ function createSignedStore(clock) {
       let finals = 0;
       for (const rec of byDoc.values()) { entries += rec.byEmail.size; if (rec.final) finals++; }
       return { docs: byDoc.size, entries, finals };
+    },
+    /* Persistenza durabile: la firma e' un atto giuridico, l'archivio non
+     * puo' vivere solo in RAM. I byte viaggiano in base64 nel JSON (il PDF
+     * base e' condiviso per documento, le firme e il finale sono per-doc). */
+    serialize() {
+      sweep();
+      const out = [];
+      for (const [doc, rec] of byDoc) {
+        out.push({
+          doc,
+          exp: rec.exp,
+          addedAt: rec.addedAt || null,
+          meta: rec.meta || null,
+          base: rec.base ? rec.base.toString('base64') : null,
+          final: rec.final ? { bytes: rec.final.bytes.toString('base64'), at: rec.final.at } : null,
+          firme: [...rec.byEmail.entries()].map(([email, e]) => ({
+            email,
+            at: e.at || null,
+            signedSha256: e.signedSha256 || '',
+            answers: e.answers || {},
+            signs: Array.isArray(e.signs) ? e.signs : []
+          }))
+        });
+      }
+      return out;
+    },
+    hydrate(rows) {
+      if (!Array.isArray(rows)) return 0;
+      let n = 0;
+      for (const r of rows) {
+        if (!r || !/^[0-9a-f]{64}$/.test(String(r.doc))) continue;
+        const rec = { byEmail: new Map(), exp: Number(r.exp) || 0, addedAt: Number(r.addedAt) || now() };
+        if (r.meta && typeof r.meta === 'object') rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
+        try {
+          if (r.base) rec.base = Buffer.from(String(r.base), 'base64');
+          if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now() };
+        } catch (_) { continue; }
+        for (const f of Array.isArray(r.firme) ? r.firme : []) {
+          if (!f || !f.email) continue;
+          rec.byEmail.set(String(f.email), {
+            at: Number(f.at) || now(),
+            signedSha256: String(f.signedSha256 || ''),
+            answers: f.answers && typeof f.answers === 'object' ? f.answers : {},
+            signs: Array.isArray(f.signs) ? f.signs : []
+          });
+        }
+        byDoc.set(String(r.doc), rec);
+        n++;
+      }
+      return n;
     }
   };
 }

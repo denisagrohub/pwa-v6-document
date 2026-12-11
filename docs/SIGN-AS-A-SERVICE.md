@@ -136,9 +136,13 @@ Payload:
 }
 ```
 
-Gli invii sono best-effort (timeout 10 s, nessun retry in v0): in caso di mancato
-ricevimento la piattaforma rilegge lo stato con GET. Nessuna PII oltre alle email
-firmatarie già note alla piattaforma.
+Gli invii hanno timeout 10 s e una coda di retry con backoff: in caso di mancato
+ricevimento il server ritenta dopo 1 minuto, 5 minuti e 30 minuti; dopo il terzo
+fallimento la notifica è abbandonata (con log) e la piattaforma può comunque
+rileggere lo stato con GET. Gli scarti non ritentabili (URL malformato, protocollo
+non https) non consumano i retry. Per ogni coppia envelope+evento vale l'ultimo
+stato: un aggiornamento più recente sostituisce quello ancora in coda. Nessuna PII
+oltre alle email firmatarie già note alla piattaforma.
 
 ## Sicurezza e limiti
 
@@ -146,6 +150,11 @@ firmatarie già note alla piattaforma.
 - Webhook firmati HMAC-SHA256 con anti-replay a 5 minuti.
 - Gli inviti interni portano `signers: N`: l'assemblaggio finale e il certificato
   a catena di hash del server partono solo quando tutti hanno firmato.
+- Persistenza durabile: registro partner, modelli, inviti, envelope e archivio dei
+  documenti firmati sopravvivono al riavvio (scritture atomiche su disco, directory
+  configurabile con `V6_DATA_DIR`; su Render impostarlo sul mount del disco
+  persistente, es. `/var/data`). Alla migrazione i dati scritti prima nel vecchio
+  `/tmp` vengono letti come fallback e poi risalvati nel percorso nuovo.
 - Envelope in RAM volatile come gli inviti (su Render free un riavvio le svuota:
   la piattaforma rilegge con GET e riapre se serve — l'idempotenza evita duplicati).
 - Identità SPID/CIE: in v0 l'invito SaaS non richiede la verifica d'identità;

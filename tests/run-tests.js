@@ -1074,6 +1074,90 @@ const qReg2 = saas.createRegistrazioniStore(() => qClock);
 qReg2.hydrate(qRows);
 ok(qReg2.piano(qPid) === 'business', 'saas: il piano sopravvive al roundtrip di persistenza');
 
+
+console.log('\n[22d] Persistenza durabile e retry dei webhook');
+
+const persist = require('../server/store-persist.js');
+const persistDir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6-persist-test-'));
+process.env.V6_DATA_DIR = persistDir;
+ok(persist.dataDir() === persistDir, 'persist: V6_DATA_DIR configurabile');
+ok(persist.salvaJsonAtomico('test-a.json', { a: 1, b: [2, 3] }) && JSON.stringify(persist.leggiJson('test-a.json')) === '{"a":1,"b":[2,3]}', 'persist: JSON roundtrip atomico');
+ok(persist.salvaJsonAtomico('sotto/cartella/non-valida', {}) === true && require('fs').existsSync(require('path').join(persistDir, 'sotto_cartella_non-valida')) && !require('fs').existsSync(require('path').join(persistDir, 'sotto')), 'persist: nome file sanificato in un solo livello, mai path traversal');
+ok(persist.leggiJson('assente.json') === null, 'persist: file assente -> null senza lanciare');
+persist.salvaBufferAtomico('test-bin.pdf', pdfEnv);
+ok(Buffer.compare(persist.leggiBufferSync('test-bin.pdf'), pdfEnv) === 0, 'persist: buffer roundtrip identico');
+const legacyPdfPath = require('path').join(require('os').tmpdir(), 'v6-legacy-test.pdf');
+require('fs').writeFileSync(legacyPdfPath, pdfEnv);
+ok(Buffer.compare(persist.leggiBufferSync('assente.pdf', legacyPdfPath, 15 * 1024 * 1024), pdfEnv) === 0, 'persist: fallback sul vecchio percorso /tmp');
+const legacyPath = require('path').join(require('os').tmpdir(), 'v6-legacy-test.json');
+require('fs').writeFileSync(legacyPath, JSON.stringify({ legacy: true }));
+ok(persist.leggiJsonConFallback('nuovo-non-presente.json', legacyPath).legacy === true, 'persist: migrazione legge i dati scritti prima del passaggio al disco persistente');
+
+/* Envelope: serialize/hydrate con token e link (i link restano validi) */
+const envClock = T0;
+const envStoreA = saas.createEnvelopeStore(() => envClock);
+const envInput = saas.validateEnvelopeInput({ name: 'Persist.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@esempio.it' }, { email: 'b@esempio.it' }], idempotencyKey: 'persist-1' });
+envStoreA.create(envInput, { partnerId: 'partner-x', tokens: { 'a@esempio.it': 'tok-a', 'b@esempio.it': 'tok-b' }, urls: { 'a@esempio.it': 'https://v6.it/#invito=tok-a' } });
+const envRows = envStoreA.serialize();
+ok(envRows.length === 1 && envRows[0].signers[0].token === 'tok-a', 'saas: serialize conserva i token di firma');
+const envStoreB = saas.createEnvelopeStore(() => envClock);
+ok(envStoreB.hydrate(envRows) === 1, 'saas: hydrate ricarica le envelope');
+ok(envStoreB.get(envRows[0].id).signers.length === 2 && envStoreB.findByKey('partner-x', 'persist-1').id === envRows[0].id, 'saas: dopo il riavvio get e idempotenza funzionano');
+envStoreB.recordSignature(envRows[0].docSha256, 'a@esempio.it');
+ok(envStoreB.get(envRows[0].id).signers.find((s) => s.email === 'a@esempio.it').status === 'firmato', 'saas: le firme si registrano su una envelope ricaricata');
+ok(envStoreB.hydrate([{ id: 'ZZ', signers: [] }]) === 0, 'saas: hydrate scarta record non conformi');
+
+/* Archivio firmati: serialize/hydrate con byte, firme e finale */
+let archClock = T0;
+const archA = invite.createSignedStore(() => archClock);
+archA.putBase('a'.repeat(64), pdfEnv, T0 + 86400000, { name: 'Contratto.pdf', totale: 1 });
+archA.put('a'.repeat(64), 'a@esempio.it', { bytes: pdfEnv, signedSha256: 'b'.repeat(64), answers: { q1: 'ok' }, signs: [{ name: 'Firma', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: 'png' }] }, T0 + 86400000);
+archA.setFinal('a'.repeat(64), pdfEnv, T0 + 86400000);
+const archRows = archA.serialize();
+ok(archRows.length === 1 && archRows[0].base && archRows[0].final.bytes, 'archivio: serialize conserva base e finale in base64');
+const archB = invite.createSignedStore(() => archClock);
+ok(archB.hydrate(archRows) === 1, 'archivio: hydrate ricarica il documento');
+ok(Buffer.compare(archB.base('a'.repeat(64)), pdfEnv) === 0, 'archivio: PDF base identico dopo il riavvio');
+ok(archB.getFinal('a'.repeat(64)).bytes && Buffer.compare(archB.getFinal('a'.repeat(64)).bytes, pdfEnv) === 0, 'archivio: PDF finale identico dopo il riavvio');
+const archFirma = archB.signers('a'.repeat(64))[0];
+ok(archFirma.signedSha256 === 'b'.repeat(64) && archFirma.answers.q1 === 'ok' && archFirma.signs[0].name === 'Firma', 'archivio: firma con impronta, risposte e grafia ricaricate');
+
+const t22dAsync = (async () => {
+  const logCoda = [];
+  let tentativiOk = 0;
+  const coda = saas.createWebhookQueue({
+    invia: async () => { tentativiOk += 1; return { ok: tentativiOk >= 3, reason: tentativiOk >= 3 ? undefined : 'rete' }; },
+    ritardi: [5, 5],
+    log: (livello, msg) => logCoda.push(livello + ': ' + msg)
+  });
+  coda.accoda({ url: 'https://ok.example/hook', body: '{}', secret: 'v6wh_x', evento: 'envelope.aggiornata', envelopeId: 'env1' });
+  await coda._lavora();
+  await coda._lavora();
+  await coda._lavora();
+  ok(tentativiOk === 3 && coda.size() === 0 && logCoda.some((l) => l.includes('inviato (tentativo 3)')), 'webhook: due fallimenti poi successo -> 3 tentativi e svuota coda');
+  coda.ferma();
+
+  const codaMorta = saas.createWebhookQueue({ invia: async () => ({ ok: false, reason: 'timeout' }), ritardi: [5, 5], log: (livello, msg) => logCoda.push(livello + ': ' + msg) });
+  codaMorta.accoda({ url: 'https://ko.example/hook', body: '{}', secret: 'v6wh_x', evento: 'envelope.completa', envelopeId: 'env2' });
+  await codaMorta._lavora();
+  await codaMorta._lavora();
+  await codaMorta._lavora();
+  ok(codaMorta.size() === 0 && logCoda.some((l) => l.includes('abbandonato dopo 3 tentativi')), 'webhook: dopo tutti i retry la notifica e abbandonata con log');
+  codaMorta.ferma();
+
+  let chiamate = 0;
+  const codaScarta = saas.createWebhookQueue({ invia: async () => { chiamate++; return { ok: false, reason: 'protocollo' }; }, ritardi: [5, 5], log: () => {} });
+  codaScarta.accoda({ url: 'http://no.example/hook', body: '{}', secret: 'v6wh_x', evento: 'e', envelopeId: 'env3' });
+  await codaScarta._lavora();
+  ok(chiamate === 1 && codaScarta.size() === 0, 'webhook: motivo non ritentabile scartato al primo colpo');
+
+  const codaUnica = saas.createWebhookQueue({ invia: async () => ({ ok: true }), ritardi: [5], log: () => {} });
+  codaUnica.accoda({ url: 'https://x.example/h', body: '1', secret: 's', evento: 'envelope.aggiornata', envelopeId: 'env4' });
+  codaUnica.accoda({ url: 'https://x.example/h', body: '2', secret: 's', evento: 'envelope.aggiornata', envelopeId: 'env4' });
+  ok(codaUnica.size() === 1, 'webhook: lo stesso evento per la stessa envelope e collassato allultimo stato');
+  codaUnica.ferma();
+})();
+
 const t22cAsync = (async () => {
   const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
   const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);
@@ -1538,7 +1622,7 @@ void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
 })();
 
-Promise.all([t22cAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

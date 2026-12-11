@@ -18,6 +18,7 @@ const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
+const persist = require('./store-persist.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -244,24 +245,17 @@ function bearerToken(req) {
   return m ? m[1].trim() : '';
 }
 
-function inviteTmpPath(jti) {
-  return path.join(os.tmpdir(), 'v6-invite-' + jti + '.pdf');
+function inviteFileName(jti) {
+  return 'v6-invite-' + String(jti).replace(/[^a-zA-Z0-9_-]/g, '') + '.pdf';
 }
 
 /* Byte del PDF di un invito: prima la RAM (Map jti -> bytes), poi la copia
- * best-effort su /tmp scritta alla creazione (sale se la RAM e' stata azzerata).
- * Su Render free un riavvio puo' comunque perdere tutto: in quel caso 404 e l'admin
- * rinvia l'invito — limite documentato, non un bug. */
+ * su disco (store-persist, con fallback sul vecchio /tmp) scritta alla
+ * creazione: sale se la RAM e' stata azzerata dal riavvio. */
 function inviteDocumentBytes(jti) {
   const rec = inviteStore.get(jti);
   if (rec) return rec.bytes;
-  try {
-    const st = fs.statSync(inviteTmpPath(jti));
-    if (!st.isFile() || st.size > invite.PDF_MAX_BYTES) return null;
-    return fs.readFileSync(inviteTmpPath(jti));
-  } catch (_) {
-    return null;
-  }
+  return persist.leggiBufferSync(inviteFileName(jti), path.join(os.tmpdir(), 'v6-invite-' + String(jti).replace(/[^a-zA-Z0-9_-]/g, '') + '.pdf'), invite.PDF_MAX_BYTES);
 }
 
 async function handleAppInvite(req, res) {
@@ -303,9 +297,8 @@ async function handleAppInvite(req, res) {
   /* Base per l'assemblaggio del documento finale (Fase B): il PDF inviato e'
    * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
   signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp, { name: pdfName, totale: v.signers });
-  try {
-    fs.writeFileSync(inviteTmpPath(minted.jti), v.bytes);
-  } catch (_) { /* best-effort: resta la RAM */ }
+  salvaDocFirmato(payload.pdfSha256.toLowerCase());
+  persist.salvaBufferAtomico(inviteFileName(minted.jti), v.bytes);
   const mailOptions = {
     from: SMTP_FROM,
     to: payload.email,
@@ -362,9 +355,7 @@ async function handleGestioneModelli(req, res) {
   }
   const saved = modelStore.save(name, bytes);
   if (!saved.ok) return sendJson(res, 409, { ok: false, error: saved.error });
-  try {
-    fs.writeFileSync(modelloTmpPath(saved.modello.id), bytes);
-  } catch (_) { /* best-effort: resta la RAM */ }
+  persist.salvaBufferAtomico(modelloFileName(saved.modello.id), bytes);
   salvaIndiceModelli();
   console.log('Gestione V6 Sign: modello aggiunto "' + saved.modello.name + '" (' + saved.modello.sha.slice(0, 12) + ')');
   return sendJson(res, 200, { ok: true, modello: saved.modello });
@@ -376,7 +367,7 @@ async function handleGestioneModello(req, res, id) {
   if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
   if (req.method === 'DELETE') {
     modelStore.remove(rec.id);
-    try { fs.unlinkSync(modelloTmpPath(rec.id)); } catch (_) { /* best-effort */ }
+    persist.rimuovi(modelloFileName(rec.id));
     salvaIndiceModelli();
     console.log('Gestione V6 Sign: modello rimosso "' + rec.name + '"');
     return sendJson(res, 200, { ok: true });
@@ -487,13 +478,13 @@ async function handleSaasCreate(req, res) {
   }
   const shaGiaPresente = signedStore.base(v.docSha256);
   signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale: v.signers.length });
+  salvaDocFirmato(v.docSha256);
   if (!shaGiaPresente) {
-    try {
-      fs.writeFileSync(inviteTmpPath(Object.values(tokens)[0].split('.')[0]), v.bytes);
-    } catch (_) { /* best-effort */ }
+    persist.salvaBufferAtomico(inviteFileName(Object.values(tokens)[0].split('.')[0]), v.bytes);
   }
   const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls });
   if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
+  salvaEnvelopes();
   console.log('SaaS: envelope ' + created.envelope.id + ' creata da ' + auth.partnerId + ' (' + v.signers.length + ' firmatari, ' + v.name + ')');
   return sendJson(res, 200, { ok: true, envelope: created.envelope, signers: v.signers.map((email) => ({ email, url: urls[email] })) });
 }
@@ -821,8 +812,12 @@ async function handleInviteSigned(req, res) {
     answers: san.answers,
     signs: san.signs
   }, Number(p.exp) || 0);
+  salvaDocFirmato(p.doc);
   const saasEnv = saasEnvelopes.recordSignature(p.doc, p.to);
-  if (saasEnv) saasWebhookDispatch(saasEnv, 'envelope.aggiornata');
+  if (saasEnv) {
+    salvaEnvelopes();
+    saasWebhookDispatch(saasEnv, 'envelope.aggiornata');
+  }
   const total = Math.max(Number(p.signers) || 1, 1);
   let finalReady = false;
   if (uploaded >= total) {
@@ -917,10 +912,14 @@ async function assembleFinal(docSha, docName) {
     line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
     const outBytes = Buffer.from(await doc.save());
     signedStore.setFinal(docSha, outBytes);
+    salvaDocFirmato(docSha);
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
       const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
-      if (aggiornato) saasWebhookDispatch(aggiornato, 'envelope.completa');
+      if (aggiornato) {
+        salvaEnvelopes();
+        saasWebhookDispatch(aggiornato, 'envelope.completa');
+      }
     }
     /* Notifica finale: documento completo a tutti i firmatari e all'amministrazione. */
     if (EMAIL_READY) {
@@ -1260,29 +1259,61 @@ const praticaStore = pratiche.createPraticaStore();
 const signedStore = invite.createSignedStore();
 const modelStore = invite.createModelStore();
 
+/* Archivio dei documenti firmati: persistenza durabile (un file JSON per
+ * documento, base64 dentro). La firma e' un atto giuridico: un riavvio non
+ * puo' cancellarla. L'id file e' l'impronta del documento. */
+function docFileName(doc) {
+  return 'v6-sign-doc-' + String(doc).toLowerCase() + '.json';
+}
+function salvaDocFirmato(doc) {
+  const rec = signedStore.serialize().find((r) => r.doc === String(doc).toLowerCase());
+  if (rec) persist.salvaJsonAtomico(docFileName(doc), rec);
+}
+function caricaArchivioFirmati() {
+  const rows = [];
+  for (const nome of fs.readdirSync(persist.dataDir())) {
+    if (!nome.startsWith('v6-sign-doc-') || !nome.endsWith('.json')) continue;
+    const rec = persist.leggiJson(nome);
+    if (rec) rows.push(rec);
+  }
+  if (rows.length) signedStore.hydrate(rows);
+}
+
 /* Sign-as-a-Service: chiavi partner da env (V6_SAS_PARTNERS =
  * "partnerId:apiKey:webhookSecret[,altro...]"), envelope in RAM. */
 const saasPartners = saas.createPartnerAuth(saas.parsePartnersEnv(process.env.V6_SAS_PARTNERS || ''));
 const saasEnvelopes = saas.createEnvelopeStore();
 const saasRegistrazioni = saas.createRegistrazioniStore();
 
-/* Partner registrati dalla pagina pubblica: persistenza best-effort su /tmp
- * (le chiavi sono conservate solo come hash; il webhook secret serve per
- * firmare le notifiche). I partner dell'env hanno sempre la precedenza. */
-const SAAS_PARTNER_PATH = path.join(os.tmpdir(), 'v6-saas-partner.json');
+/* Envelope SaaS: persistenza durabile (tokens e link inclusi: i link di
+ * firma restano validi dopo il riavvio). */
+function salvaEnvelopes() {
+  persist.salvaJsonAtomico('v6-saas-envelope.json', saasEnvelopes.serialize());
+}
+function caricaEnvelopes() {
+  const rows = persist.leggiJsonConFallback('v6-saas-envelope.json', null);
+  if (Array.isArray(rows) && rows.length) saasEnvelopes.hydrate(rows);
+}
+
+/* Partner registrati dalla pagina pubblica: persistenza durabile via
+ * store-persist (le chiavi sono conservate solo come hash; il webhook secret
+ * serve per firmare le notifiche). I partner dell'env hanno la precedenza. */
+const SAAS_PARTNER_FILE = 'v6-saas-partner.json';
+const SAAS_PARTNER_LEGACY = path.join(os.tmpdir(), SAAS_PARTNER_FILE);
 function caricaPartnerRegistrati() {
-  try {
-    const rows = JSON.parse(fs.readFileSync(SAAS_PARTNER_PATH, 'utf8'));
-    saasRegistrazioni.hydrate(rows);
-    for (const r of saasRegistrazioni.list()) {
-      if (r.stato === 'attiva') saasPartners.add({ id: r.partnerId, keyHash: r.keyHash, webhookSecret: r.webhookSecret });
-    }
-  } catch (_) { /* niente registro: solo env */ }
+  const rows = persist.leggiJsonConFallback(SAAS_PARTNER_FILE, SAAS_PARTNER_LEGACY);
+  if (!Array.isArray(rows)) return;
+  saasRegistrazioni.hydrate(rows);
+  for (const r of saasRegistrazioni.list()) {
+    if (r.stato === 'attiva') saasPartners.add({ id: r.partnerId, keyHash: r.keyHash, webhookSecret: r.webhookSecret });
+  }
 }
 function salvaPartnerRegistrati() {
-  try { fs.writeFileSync(SAAS_PARTNER_PATH, JSON.stringify(saasRegistrazioni.serialize())); } catch (_) { /* best-effort */ }
+  persist.salvaJsonAtomico(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
 }
 caricaPartnerRegistrati();
+caricaEnvelopes();
+try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
 
 function saasAuthOk(req, res) {
   if (!saasPartners.configured()) {
@@ -1297,37 +1328,38 @@ function saasAuthOk(req, res) {
   return auth;
 }
 
+/* Coda webhook con retry: un callback perso non perde la notifica, ritenta
+ * con backoff (1 min, 5 min, 30 min) finche' la piattaforma risponde 2xx. */
+const saasWebhookQueue = saas.createWebhookQueue({});
 function saasWebhookDispatch(envelope, event) {
   const partner = saasPartners.get(envelope.partnerId);
   if (!envelope.callbackUrl || !partner || !partner.webhookSecret) return;
-  const body = saas.webhookPayload(envelope, event);
-  saas.dispatchWebhook(envelope.callbackUrl, body, partner.webhookSecret).then((esito) => {
-    console.log('SaaS webhook ' + event + ' per ' + envelope.id + ' -> ' + envelope.partnerId + ': ' + (esito.ok ? 'inviato' : 'fallito (' + (esito.reason || esito.status) + ')'));
+  saasWebhookQueue.accoda({
+    url: envelope.callbackUrl,
+    body: saas.webhookPayload(envelope, event),
+    secret: partner.webhookSecret,
+    evento: event,
+    envelopeId: envelope.id
   });
 }
 
-/* Libreria modelli: persistenza best-effort su /tmp (stesso approccio degli
- * inviti: indice JSON + un file per modello). Un riavvio puo' svuotare tutto
- * su Render free: limite documentato, non un bug. */
-const MODELLI_INDEX_PATH = path.join(os.tmpdir(), 'v6-sign-modelli.json');
-function modelloTmpPath(id) {
-  return path.join(os.tmpdir(), 'v6-sign-modello-' + String(id).replace(/[^a-f0-9]/gi, '') + '.pdf');
+/* Libreria modelli: persistenza durabile via store-persist (indice JSON + un
+ * file PDF per modello, con fallback di lettura sul vecchio /tmp). */
+const MODELLI_INDEX_FILE = 'v6-sign-modelli.json';
+const MODELLI_INDEX_LEGACY = path.join(os.tmpdir(), MODELLI_INDEX_FILE);
+function modelloFileName(id) {
+  return 'v6-sign-modello-' + String(id).replace(/[^a-f0-9]/gi, '') + '.pdf';
 }
 function caricaModelli() {
-  try {
-    const idx = JSON.parse(fs.readFileSync(MODELLI_INDEX_PATH, 'utf8'));
-    for (const m of Array.isArray(idx) ? idx : []) {
-      if (!m || !/^[a-f0-9]{6,32}$/.test(String(m.id))) continue;
-      try {
-        const st = fs.statSync(modelloTmpPath(m.id));
-        if (!st.isFile() || st.size > invite.PDF_MAX_BYTES) continue;
-        modelStore.save(m.name, fs.readFileSync(modelloTmpPath(m.id)), m.id);
-      } catch (_) { /* file perso: si salta */ }
-    }
-  } catch (_) { /* niente indice: libreria vuota */ }
+  const idx = persist.leggiJsonConFallback(MODELLI_INDEX_FILE, MODELLI_INDEX_LEGACY);
+  for (const m of Array.isArray(idx) ? idx : []) {
+    if (!m || !/^[a-f0-9]{6,32}$/.test(String(m.id))) continue;
+    const bytes = persist.leggiBufferSync(modelloFileName(m.id), path.join(os.tmpdir(), modelloFileName(m.id)), invite.PDF_MAX_BYTES);
+    if (bytes) modelStore.save(m.name, bytes, m.id);
+  }
 }
 function salvaIndiceModelli() {
-  try { fs.writeFileSync(MODELLI_INDEX_PATH, JSON.stringify(modelStore.list())); } catch (_) { /* best-effort */ }
+  persist.salvaJsonAtomico(MODELLI_INDEX_FILE, modelStore.list());
 }
 caricaModelli();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
@@ -2115,11 +2147,10 @@ async function handleDebriefFirma(req, res) {
   );
   for (const m of mintati) {
     inviteStore.save(m.jti, pdf.bytes, m.exp);
-    try {
-      fs.writeFileSync(inviteTmpPath(m.jti), pdf.bytes);
-    } catch (_) { /* best-effort: resta la RAM */ }
+    persist.salvaBufferAtomico(inviteFileName(m.jti), pdf.bytes);
   }
   signedStore.putBase(sha, pdf.bytes, mintati[0].exp, { name: pdf.nome || 'debrief.pdf', totale: firmatari.length });
+  salvaDocFirmato(sha);
   /* Il bot annuncia in chat la catena dei link, in ordine: chi deve firmare
    * dopo lo sa e il chief vede il documento senza dipendere dall'app. */
   try {

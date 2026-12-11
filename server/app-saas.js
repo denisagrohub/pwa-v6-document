@@ -419,6 +419,53 @@ function createEnvelopeStore(clock) {
     sizes() {
       return { envelopes: envelopes.size };
     },
+    serialize() {
+      return [...envelopes.values()].map((rec) => ({
+        id: rec.id,
+        partnerId: rec.partnerId,
+        name: rec.name,
+        docSha256: rec.docSha256,
+        callbackUrl: rec.callbackUrl,
+        idempotencyKey: rec.idempotencyKey,
+        status: rec.status,
+        createdAt: rec.createdAt,
+        expiresAt: rec.expiresAt,
+        signers: rec.signers.map((s) => ({
+          email: s.email,
+          token: s.token,
+          url: s.url,
+          status: s.status,
+          signedAt: s.signedAt || null
+        }))
+      }));
+    },
+    hydrate(rows) {
+      if (!Array.isArray(rows)) return 0;
+      let n = 0;
+      for (const r of rows) {
+        if (!r || !/^[a-f0-9]{8,32}$/.test(String(r.id)) || !Array.isArray(r.signers)) continue;
+        envelopes.set(String(r.id), {
+          id: String(r.id),
+          partnerId: String(r.partnerId || ''),
+          name: String(r.name || ''),
+          docSha256: String(r.docSha256 || '').toLowerCase(),
+          callbackUrl: String(r.callbackUrl || ''),
+          idempotencyKey: String(r.idempotencyKey || ''),
+          status: r.status === 'completa' ? 'completa' : 'in_firma',
+          createdAt: Number(r.createdAt) || now(),
+          expiresAt: Number(r.expiresAt) || now() + 30 * 86400000,
+          signers: r.signers.map((s) => ({
+            email: String(s.email || '').toLowerCase(),
+            token: String(s.token || ''),
+            url: String(s.url || ''),
+            status: s.status === 'firmato' ? 'firmato' : 'inviato',
+            signedAt: Number(s.signedAt) || null
+          }))
+        });
+        n++;
+      }
+      return n;
+    },
     MAX_PER_PARTNER: ENVELOPES_MAX_PER_PARTNER,
     SIGNERS_MAX
   };
@@ -495,8 +542,96 @@ function dispatchWebhook(url, body, secret, httpsMod) {
   });
 }
 
+/* ---------- Coda di retry per i webhook ----------
+ * L'invio a una piattaforma terza non deve andare perso per un istante di
+ * rete: la coda ritenta con backoff (1 min, 5 min, 30 min) e scarta subito i
+ * motivi non ritentabili (URL malformato, protocollo non https). Per ogni
+ * coppia envelope+evento vale l'ultimo stato: un aggiornamento piu' recente
+ * sostituisce quello ancora in coda. */
+
+const WEBHOOK_RETRY_RITARDI = [60000, 300000, 1800000];
+const WEBHOOK_NON_RITENTABILI = ['url', 'protocollo'];
+
+function createWebhookQueue(opts) {
+  const invia = (opts && opts.invia) || dispatchWebhook;
+  const now = (opts && typeof opts.clock === 'function' && opts.clock) || Date.now;
+  const ritardi = (opts && opts.ritardi) || WEBHOOK_RETRY_RITARDI;
+  const log = (opts && typeof opts.log === 'function' && opts.log) || ((livello, msg) => console[livello](msg));
+  const coda = new Map();
+  let timer = null;
+
+  function pianifica() {
+    if (timer) return;
+    let prossimo = null;
+    for (const item of coda.values()) {
+      if (prossimo === null || item.nextAt < prossimo) prossimo = item.nextAt;
+    }
+    if (prossimo === null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      lavora().catch(() => { timer = null; });
+    }, Math.max(0, prossimo - now()));
+    if (timer.unref) timer.unref();
+  }
+
+  async function lavora() {
+    const ora = now();
+    for (const [chiave, item] of [...coda.entries()]) {
+      if (item.nextAt > ora) continue;
+      coda.delete(chiave);
+      const esito = await invia(item.url, item.body, item.secret);
+      if (esito.ok) {
+        log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' inviato (tentativo ' + (item.tentativi + 1) + ')');
+        continue;
+      }
+      if (WEBHOOK_NON_RITENTABILI.includes(esito.reason)) {
+        log('error', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' scartato: ' + esito.reason);
+        continue;
+      }
+      if (item.tentativi >= ritardi.length) {
+        log('error', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' abbandonato dopo ' + (item.tentativi + 1) + ' tentativi (' + (esito.reason || esito.status) + ')');
+        continue;
+      }
+      item.tentativi += 1;
+      item.nextAt = now() + ritardi[item.tentativi - 1];
+      coda.set(chiave, item);
+      log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' fallito (' + (esito.reason || esito.status) + '), ritento tra ' + Math.round(ritardi[item.tentativi - 1] / 1000) + 's');
+    }
+    pianifica();
+  }
+
+  return {
+    accoda(item) {
+      if (!item || !item.url || !item.envelopeId) return;
+      coda.set(item.envelopeId + ':' + item.evento, {
+        url: String(item.url),
+        body: String(item.body || ''),
+        secret: String(item.secret || ''),
+        evento: String(item.evento || ''),
+        envelopeId: String(item.envelopeId),
+        tentativi: 0,
+        nextAt: now()
+      });
+      pianifica();
+    },
+    size() {
+      return coda.size;
+    },
+    /* Per i test: ritenta subito tutto cio' che e' in coda. */
+    async _lavora() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      for (const item of coda.values()) item.nextAt = now();
+      await lavora();
+    },
+    ferma() {
+      if (timer) { clearTimeout(timer); timer = null; }
+    }
+  };
+}
+
 module.exports = {
   API_KEY_PREFIX,
+  WEBHOOK_RETRY_RITARDI,
   CALLBACK_MAX,
   ENVELOPES_MAX_PER_PARTNER,
   IDEMPOTENCY_MAX,
@@ -505,6 +640,7 @@ module.exports = {
   WEBHOOK_TOLERANCE_MS,
   createEnvelopeStore,
   createPartnerAuth,
+  createWebhookQueue,
   dispatchWebhook,
   parsePartnersEnv,
   sha256hex,

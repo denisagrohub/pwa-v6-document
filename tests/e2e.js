@@ -12,10 +12,14 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-/* Registro partner e libreria modelli persistono in tmpdir: si riparte
- * puliti per run deterministici. */
+/* Registro partner, libreria modelli, envelope SaaS e archivio firmati
+ * persistono in tmpdir: si riparte puliti per run deterministici. */
 fs.rmSync(path.join(os.tmpdir(), 'v6-saas-partner.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-modelli.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-saas-envelope.json'), { force: true });
+for (const f of fs.readdirSync(os.tmpdir())) {
+  if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
+}
 
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
