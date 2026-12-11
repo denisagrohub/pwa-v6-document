@@ -530,6 +530,7 @@ async function handleSaasRegistrazione(req, res) {
     azienda: reg.partner.azienda,
     apiKey: chiavi.apiKey,
     webhookSecret: chiavi.webhookSecret,
+    piano: reg.partner.piano || 'gratuita',
     endpoint: '/api/saas/v1/envelopes',
     docs: '/docs/SIGN-AS-A-SERVICE.md'
   });

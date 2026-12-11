@@ -30,9 +30,9 @@ API senza intermediazione:
 
 1. `POST /api/saas/v1/registrazione` con `{ azienda, email, callbackUrl? }` (endpoint pubblico).
 2. Il server genera `apiKey` (`v6sk_…`) e `webhookSecret` (`v6wh_…`), attiva subito
-   il partner e risponde con le credenziali **in chiaro una sola volta**: la pagina
-   le mostra con copia facile e l'avviso di salvarle nel vault. Sul server resta
-   solo l'hash della chiave.
+   il partner sul piano **gratuita** e risponde con le credenziali **in chiaro una
+   sola volta** (più il campo `piano`): la pagina le mostra con copia facile e
+   l'avviso di salvarle nel vault. Sul server resta solo l'hash della chiave.
 3. Anti-abuso: max 3 richieste per email e 5 per IP all'ora; `partnerId` slug
    derivato dalla ragione sociale (suffisso casuale in caso di collisione).
 4. Persistenza best-effort su `/tmp/v6-saas-partner.json` (stesso approccio dei

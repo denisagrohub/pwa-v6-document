@@ -1,0 +1,197 @@
+/* Test end-to-end HTTP di V6 Sign: server reale (spawn) + richieste reali.
+ * Copre i percorsi completi che i test unit mockano: login Gestione, libreria
+ * modelli con revisione professionale, API SaaS (envelope, idempotenza, quota
+ * del piano), registrazione self-service, cambio piano e revoca partner.
+ * Avvio: node tests/e2e.js (dopo i test unit, anche in CI). */
+process.env.PORT = '4100';
+process.env.APP_ACCESS_CODE = 'codice-test';
+process.env.APP_TOKEN_SECRET = 'segreto-e2e';
+process.env.V6_SAS_PARTNERS = 'formanext:v6sk_test123:v6wh_segreto1';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+/* Registro partner e libreria modelli persistono in tmpdir: si riparte
+ * puliti per run deterministici. */
+fs.rmSync(path.join(os.tmpdir(), 'v6-saas-partner.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-modelli.json'), { force: true });
+
+const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+srv.stdout.on('data', (d) => { log += d; });
+srv.stderr.on('data', (d) => { log += d; });
+
+function req(method, path, body, token) {
+  return new Promise((resolve, reject) => {
+    const data = body ? Buffer.from(JSON.stringify(body)) : null;
+    const r = require('http').request({
+      host: '127.0.0.1', port: 4100, path, method,
+      headers: Object.assign(
+        data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {},
+        token ? { Authorization: 'Bearer ' + token } : {}
+      )
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        buf: Buffer.concat(chunks),
+        json: () => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { return {}; } }
+      }));
+    });
+    r.on('error', reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+
+let passati = 0;
+function assert(cond, msg) {
+  if (!cond) {
+    console.error('FAIL: ' + msg + '\nlog:\n' + log.slice(-2500));
+    srv.kill();
+    process.exit(1);
+  }
+  passati++;
+  console.log('ok ' + msg);
+}
+
+(async () => {
+  await new Promise((r) => setTimeout(r, 1200));
+
+  /* [A] Server su */
+  const health = await req('GET', '/api/health');
+  assert(health.status === 200 && health.json().ok, 'server su e health ok');
+
+  /* [B] Gestione: login, libreria modelli e revisione professionale */
+  const noTok = await req('GET', '/api/app/gestione/documenti');
+  assert(noTok.status === 401, 'gestione senza token -> 401');
+
+  const badLogin = await req('POST', '/api/app/login', { method: 'code', code: 'sbagliato' });
+  assert(badLogin.status === 401, 'login con codice sbagliato -> 401');
+  const login = await req('POST', '/api/app/login', { method: 'code', code: 'codice-test' });
+  assert(login.status === 200 && login.json().token, 'login con codice -> token');
+  const tok = login.json().token;
+
+  const pdf = Buffer.from('%PDF-1.4 e2e-modello').toString('base64');
+  const up = await req('POST', '/api/app/gestione/modelli', { name: 'Preventivo-e2e.pdf', pdfBase64: pdf }, tok);
+  assert(up.status === 200 && up.json().modello && up.json().modello.stato === 'bozza' && up.json().modello.revisione === null,
+    'upload modello -> meta con stato bozza e nessun parere');
+  const modelloId = up.json().modello.id;
+
+  const list1 = await req('GET', '/api/app/gestione/modelli', null, tok);
+  assert(list1.status === 200 && list1.json().modelli.length === 1 && list1.json().modelli[0].id === modelloId,
+    'lista modelli contiene il modello');
+
+  const get = await req('GET', '/api/app/gestione/modelli/' + modelloId, null, tok);
+  assert(get.status === 200 && get.buf.slice(0, 5).toString() === '%PDF-', 'download modello restituisce il PDF');
+
+  const revNoNome = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione', { esito: 'approvato', ruolo: 'avvocato' }, tok);
+  assert(revNoNome.status === 400, 'revisione senza nome del professionista -> 400');
+
+  const revNo = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione',
+    { esito: 'modifiche', ruolo: 'commercialista', nome: 'Marco Gialli', note: 'Cambiare la clausola 4' }, tok);
+  assert(revNo.status === 200 && revNo.json().modello.stato === 'bozza' && revNo.json().modello.revisione.esito === 'modifiche',
+    'revisione con esito modifiche -> resta bozza con parere tracciato');
+
+  const revOk = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione',
+    { esito: 'approvato', ruolo: 'avvocato', nome: 'Carla Neri', note: 'Conforme' }, tok);
+  assert(revOk.status === 200 && revOk.json().modello.stato === 'approvato' && revOk.json().modello.revisione.ruolo === 'avvocato'
+    && revOk.json().modello.revisione.nome === 'Carla Neri' && typeof revOk.json().modello.revisione.il === 'number',
+    'revisione approvata -> modello approvato con chi, ruolo e data');
+
+  const list2 = await req('GET', '/api/app/gestione/modelli', null, tok);
+  const inLista = list2.json().modelli.find((m) => m.id === modelloId);
+  assert(inLista && inLista.stato === 'approvato' && inLista.revisione && inLista.revisione.note === 'Conforme',
+    'lista modelli espone stato e parere (dato per i KPI)');
+
+  const revMissing = await req('POST', '/api/app/gestione/modelli/ffffffff/revisione', { ruolo: 'avvocato', nome: 'Chiunque' }, tok);
+  assert(revMissing.status === 400, 'revisione di modello inesistente -> 400');
+
+  const reUp = await req('POST', '/api/app/gestione/modelli', { name: 'Preventivo-e2e-v2.pdf', pdfBase64: pdf }, tok);
+  assert(reUp.status === 200 && reUp.json().modello.id !== modelloId && reUp.json().modello.stato === 'bozza' && reUp.json().modello.revisione === null,
+    'nuovo upload dello stesso PDF -> nuovo modello, nasce bozza senza parere');
+  const list3 = await req('GET', '/api/app/gestione/modelli', null, tok);
+  const vecchio = list3.json().modelli.find((m) => m.id === modelloId);
+  const nuovo = list3.json().modelli.find((m) => m.id === reUp.json().modello.id);
+  assert(vecchio && vecchio.stato === 'approvato' && nuovo && nuovo.stato === 'bozza',
+    'il parere resta sul modello revisionato: il nuovo byte deve ripartire da bozza');
+
+  const docs = await req('GET', '/api/app/gestione/documenti', null, tok);
+  assert(docs.status === 200 && Array.isArray(docs.json().documenti), 'lista documenti -> array');
+  const fin404 = await req('GET', '/api/app/gestione/documenti/' + 'f'.repeat(64) + '/final', null, tok);
+  assert(fin404.status === 404, 'finale di sha sconosciuto -> 404');
+
+  /* [C] SaaS: envelope con partner da ambiente */
+  const noKey = await req('POST', '/api/saas/v1/envelopes', {});
+  assert(noKey.status === 401, 'create senza chiave -> 401');
+  const badKey = await req('POST', '/api/saas/v1/envelopes', { name: 'x' }, 'v6sk_sbagliata');
+  assert(badKey.status === 401, 'create con chiave sbagliata -> 401');
+
+  const envPdf = Buffer.from('%PDF-1.4 e2e-contratto').toString('base64');
+  const envBody = { name: 'Contratto Corso.pdf', pdfBase64: envPdf, signers: [{ email: 'antonio@esempio.it' }, { email: 'maria@esempio.it' }], days: 7, idempotencyKey: 'e2e-42' };
+  const created = await req('POST', '/api/saas/v1/envelopes', envBody, 'v6sk_test123');
+  assert(created.status === 200 && created.json().envelope && created.json().signers.length === 2,
+    'create -> envelope con 2 link di firma');
+  assert(created.json().signers[0].url.includes('#invito='), 'link di firma nel formato atteso');
+  const envId = created.json().envelope.id;
+
+  const again = await req('POST', '/api/saas/v1/envelopes', envBody, 'v6sk_test123');
+  assert(again.status === 200 && again.json().idempotente === true && again.json().envelope.id === envId,
+    'stessa idempotencyKey -> stessa envelope');
+
+  const invalid = await req('POST', '/api/saas/v1/envelopes', Object.assign({}, envBody, { signers: [] }), 'v6sk_test123');
+  assert(invalid.status === 400, 'create senza firmatari -> 400');
+
+  const st = await req('GET', '/api/saas/v1/envelopes/' + envId, null, 'v6sk_test123');
+  assert(st.status === 200 && st.json().envelope.status === 'in_firma', 'status -> in_firma');
+  const stOther = await req('GET', '/api/saas/v1/envelopes/' + envId, null, 'v6sk_sbagliata');
+  assert(stOther.status === 401, 'status con chiave non autorizzata -> 401');
+  const st404 = await req('GET', '/api/saas/v1/envelopes/deadbeefdeadbeef', null, 'v6sk_test123');
+  assert(st404.status === 404, 'status di envelope sconosciuta -> 404');
+
+  /* [D] Registrazione self-service, piano gratuito, cambio piano, revoca */
+  const page = await req('GET', '/partner.html');
+  assert(page.status === 200 && page.buf.toString('utf8').includes('Sign as a Service'), 'pagina /partner.html servita');
+
+  const bad = await req('POST', '/api/saas/v1/registrazione', { azienda: 'X', email: 'nope' });
+  assert(bad.status === 400, 'registrazione non valida -> 400');
+  const reg = await req('POST', '/api/saas/v1/registrazione',
+    { azienda: 'Formanext E2E S.r.l.', email: 'api@formanext-e2e.it', callbackUrl: 'https://lms.formanext-e2e.it/hook' });
+  assert(reg.status === 200 && reg.json().apiKey.startsWith('v6sk_') && reg.json().webhookSecret.startsWith('v6wh_'),
+    'registrazione -> chiave v6sk_ + secret v6wh_');
+  assert(reg.json().piano === 'gratuita', 'registrazione -> piano gratuito di default');
+  const apiKey = reg.json().apiKey;
+  const partnerId = reg.json().partnerId;
+
+  const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
+  assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
+  const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);
+  assert(env2.status === 200, 'seconda envelope gratuita -> ok (2 a settimana)');
+  const env3 = await req('POST', '/api/saas/v1/envelopes', { name: 'E3.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g3' }, apiKey);
+  assert(env3.status === 429, 'terza envelope gratuita -> 429 quota esaurita');
+
+  const piano = await req('POST', '/api/app/gestione/partners/' + partnerId + '/piano', { piano: 'starter' }, tok);
+  assert(piano.status === 200 && piano.json().partner.piano === 'starter', 'cambio piano gratuito -> starter');
+  const env4 = await req('POST', '/api/saas/v1/envelopes', { name: 'E4.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g4' }, apiKey);
+  assert(env4.status === 200, 'dopo il passaggio a starter la quota si sblocca');
+
+  const partners = await req('GET', '/api/app/gestione/partners', null, tok);
+  const visto = partners.json().partners.find((p) => p.partnerId === partnerId);
+  assert(partners.status === 200 && visto && visto.chiave.includes('\u2026'), 'admin vede il partner (chiave solo impronta)');
+  assert(!JSON.stringify(partners.json()).includes(apiKey), 'la chiave in chiaro NON compare nel registro admin');
+
+  const revoca = await req('DELETE', '/api/app/gestione/partners/' + partnerId, null, tok);
+  assert(revoca.status === 200 && revoca.json().partner.stato === 'revocata', 'admin revoca il partner');
+  const dopo = await req('POST', '/api/saas/v1/envelopes', { name: 'E5.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g5' }, apiKey);
+  assert(dopo.status === 401 || dopo.status === 503, 'dopo la revoca la chiave e rifiutata (' + dopo.status + ')');
+
+  console.log('\nE2E OK: ' + passati + ' verifiche superate');
+  srv.kill();
+  process.exit(0);
+})().catch((e) => {
+  console.error('ERRORE: ' + e.message + '\nlog:\n' + log.slice(-2500));
+  srv.kill();
+  process.exit(1);
+});
