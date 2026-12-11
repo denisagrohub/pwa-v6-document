@@ -361,21 +361,47 @@ async function handleChatDocumentiInvia(req, res) {
     return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma finale (Organizzazione > la tua scheda).' });
   }
   const modalita = payload && payload.modalita === 'per_parti' ? 'per_parti' : 'tutto_io';
-  const emailLoro = String((payload && payload.emailControparte) || '').trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLoro)) {
-    return sendJson(res, 400, { ok: false, error: 'Email della controparte mancante o non valida' });
-  }
-  if (emailLoro === String(miaEmail).trim().toLowerCase()) {
-    return sendJson(res, 400, { ok: false, error: 'La controparte non puo\u2019 essere tu stesso' });
-  }
   const nomi = (v) => (Array.isArray(v) ? v
     .filter((x) => typeof x === 'string' && x.trim())
     .map((x) => x.trim().slice(0, 120))
     .slice(0, 60) : []);
-  const campiMiei = nomi(payload && payload.campiMiei);
-  const campiLoro = nomi(payload && payload.campiLoro);
-  if (!campiMiei.length || !campiLoro.length) {
-    return sendJson(res, 400, { ok: false, error: 'Servono i campi firma per entrambe le parti (il modulo non ha campi firma?: usa un modulo compilabile V6)' });
+  /* Parti: elenco ORDINATO dei firmatari (parti[0] firma per primo, l'ultima
+   * chiude). Forma generale 'parti'; per compatibilita' col client a due
+   * parti resta il vecchio campiMiei/campiLoro (agente ultimo firmatario). */
+  let parti = [];
+  if (Array.isArray(payload && payload.parti) && payload.parti.length) {
+    if (payload.parti.length > invite.SEQ_MAX) {
+      return sendJson(res, 400, { ok: false, error: 'Troppe parti: massimo ' + invite.SEQ_MAX + ' firmatari' });
+    }
+    for (const p of payload.parti) {
+      parti.push({
+        email: String((p && p.email) || '').trim().toLowerCase(),
+        campi: nomi(p && p.campi)
+      });
+    }
+  } else {
+    if (!miaEmail) {
+      return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma finale (Organizzazione > la tua scheda).' });
+    }
+    parti = [
+      { email: String((payload && payload.emailControparte) || '').trim().toLowerCase(), campi: nomi(payload && payload.campiLoro) },
+      { email: String(miaEmail).trim().toLowerCase(), campi: nomi(payload && payload.campiMiei) }
+    ];
+  }
+  if (parti.length < 2) {
+    return sendJson(res, 400, { ok: false, error: 'Servono almeno due parti alla firma' });
+  }
+  for (const p of parti) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
+      return sendJson(res, 400, { ok: false, error: 'Email non valida tra le parti: ' + (p.email || '(vuota)') });
+    }
+    if (!p.campi.length) {
+      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione o firma)' });
+    }
+  }
+  const viste = new Set(parti.map((p) => p.email));
+  if (viste.size !== parti.length) {
+    return sendJson(res, 400, { ok: false, error: 'Email doppie tra le parti: ogni parte deve avere la sua email' });
   }
   let bytes;
   try {
@@ -391,60 +417,64 @@ async function handleChatDocumentiInvia(req, res) {
   const nota = String((payload && payload.note) || '').slice(0, invite.NOTE_MAX);
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
   const base = { secret: APP_TOKEN_SECRET, doc: sha, name: nome, days: giorni };
-  /* Controparte: firma per prima (seq 1). Richiedente: firma finale (seq 2):
-   * il gate d'ordine su consume/signed la sblocca solo dopo la firma di lei. */
-  const loro = invite.mintInviteToken(Object.assign({}, base, { to: emailLoro, fields: campiLoro, seq: 1, signers: 2 }));
-  const miei = invite.mintInviteToken(Object.assign({}, base, { to: miaEmail, fields: campiMiei, seq: 2, signers: 2 }));
-  inviteStore.save(loro.jti, bytes, loro.exp);
-  inviteStore.save(miei.jti, bytes, miei.exp);
-  signedStore.putBase(sha, bytes, Math.max(loro.exp, miei.exp));
-  try {
-    fs.writeFileSync(inviteTmpPath(loro.jti), bytes);
-    fs.writeFileSync(inviteTmpPath(miei.jti), bytes);
-  } catch (_) { /* best-effort: resta la RAM */ }
-  const notaMia = 'Sei il firmatario 2 di 2: apri il tuo invito DOPO che la controparte ha firmato (' + emailLoro + ').' + (nota ? ' Nota: ' + nota : '');
-  const invii = [
-    {
-      to: emailLoro,
-      subject: 'Invito alla firma \u2014 ' + nome,
-      token: loro.token,
-      exp: loro.exp,
-      note: nota,
-      company: ''
-    },
-    {
-      to: miaEmail,
-      subject: 'La tua firma finale \u2014 ' + nome,
-      token: miei.token,
-      exp: miei.exp,
-      note: notaMia,
-      company: ''
+  const totale = parti.length;
+  /* Un invito per parte, sequenza = posizione nell'elenco: parti[0] apre
+   * (seq 1), l'ultima chiude. Il gate d'ordine su consume/signed sblocca
+   * ogni seq solo dopo che le precedenti hanno archiviato il firmato. */
+  const inviti = parti.map((p, i) => {
+    const seq = i + 1;
+    const minted = invite.mintInviteToken(Object.assign({}, base, {
+      to: p.email,
+      fields: p.campi,
+      seq: seq > 1 ? seq : undefined,
+      signers: totale
+    }));
+    let avviso = '';
+    if (totale > 1) {
+      avviso = seq === 1
+        ? 'Sei il firmatario 1 di ' + totale + ': firmi per prima, le altre parti firmano dopo di te.'
+        : 'Sei il firmatario ' + seq + ' di ' + totale + ': puoi firmare solo DOPO che le parti precedenti hanno firmato.';
     }
-  ];
-  for (const invio of invii) {
+    return {
+      email: p.email,
+      seq,
+      jti: minted.jti,
+      exp: minted.exp,
+      token: minted.token,
+      note: (avviso ? avviso + ' ' : '') + nota,
+      subject: (seq === 1 ? 'Invito alla firma' : 'La tua firma (firmatario ' + seq + ' di ' + totale + ')') + ' \u2014 ' + nome
+    };
+  });
+  for (const inv of inviti) {
+    inviteStore.save(inv.jti, bytes, inv.exp);
+    try {
+      fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
+    } catch (_) { /* best-effort: resta la RAM */ }
+  }
+  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)));
+  for (const inv of inviti) {
     try {
       const info = await sendEmail({
         from: SMTP_FROM,
-        to: invio.to,
-        subject: invio.subject,
-        text: invite.inviteEmailText({ name: nome, token: invio.token, exp: invio.exp, note: invio.note, company: invio.company }),
-        html: invite.inviteEmailHtml({ name: nome, token: invio.token, exp: invio.exp, note: invio.note, company: invio.company })
+        to: inv.email,
+        subject: inv.subject,
+        text: invite.inviteEmailText({ name: nome, token: inv.token, exp: inv.exp, note: inv.note, company: '' }),
+        html: invite.inviteEmailHtml({ name: nome, token: inv.token, exp: inv.exp, note: inv.note, company: '' })
       });
-      console.log('Documento del tavolo: invito inviato a ' + invio.to + ': ' + info.messageId + ' (' + nome + ')');
+      console.log('Documento del tavolo: invito inviato a ' + inv.email + ': ' + info.messageId + ' (' + nome + ', seq ' + inv.seq + '/' + totale + ')');
     } catch (err) {
       console.error('Documento del tavolo: invio email fallito:', err.message);
       return sendJson(res, 502, { ok: false, error: 'Invio email fallito: ' + err.message });
     }
   }
   /* S3: l'invio alla firma resta tracciato. */
-  chatMod.scriviAudit(process.env, 'documenti', chk.utente, 'Documento inviato alla firma: ' + nome + ' per ' + emailLoro + ' (' + modalita + ')').catch(() => null);
+  chatMod.scriviAudit(process.env, 'documenti', chk.utente, 'Documento inviato alla firma: ' + nome + ' per ' + totale + ' parti (' + parti.map((p) => p.email).join(', ') + ') (' + modalita + ')').catch(() => null);
   return sendJson(res, 200, {
     ok: true,
     nome,
-    scadenza: Math.max(loro.exp, miei.exp),
-    linkControparte: invite.inviteLink(loro.token),
-    linkMio: invite.inviteLink(miei.token),
-    miaEmail
+    totale,
+    scadenza: Math.max.apply(null, inviti.map((inv) => inv.exp)),
+    link: inviti.map((inv) => ({ email: inv.email, seq: inv.seq, link: invite.inviteLink(inv.token) }))
   });
 }
 
