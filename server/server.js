@@ -473,6 +473,58 @@ async function handleSaasStatus(req, res, id) {
   return sendJson(res, 200, { ok: true, envelope: env });
 }
 
+/* Registrazione self-service: la chiave API e il webhook secret tornano in
+ * chiaro SOLO in questa risposta (poi resta solo l'hash sul server). */
+async function handleSaasRegistrazione(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = saas.validateRegistrazioneInput(payload);
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const chiavi = saas.generaChiavi();
+  const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
+  if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
+  const aggiunto = saasPartners.add({ id: reg.partner.partnerId, keyHash: reg.partner.keyHash, webhookSecret: reg.partner.webhookSecret });
+  if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
+  salvaPartnerRegistrati();
+  console.log('SaaS: nuovo partner registrato "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    partnerId: reg.partner.partnerId,
+    azienda: reg.partner.azienda,
+    apiKey: chiavi.apiKey,
+    webhookSecret: chiavi.webhookSecret,
+    endpoint: '/api/saas/v1/envelopes',
+    docs: '/docs/SIGN-AS-A-SERVICE.md'
+  });
+}
+
+async function handleGestionePartners(req, res) {
+  if (!accessOk(req, res)) return;
+  return sendJson(res, 200, { ok: true, partners: saasRegistrazioni.list().map((r) => ({
+    partnerId: r.partnerId,
+    azienda: r.azienda,
+    email: r.email,
+    callbackUrl: r.callbackUrl,
+    stato: r.stato,
+    createdAt: r.createdAt,
+    chiave: 'v6sk_' + r.keyHash.slice(0, 8) + '\u2026'
+  })) });
+}
+
+async function handleGestionePartnerRevoca(req, res, partnerId) {
+  if (!accessOk(req, res)) return;
+  const revocato = saasRegistrazioni.revoca(partnerId);
+  if (!revocato) return sendJson(res, 404, { ok: false, error: 'Partner non trovato o gia\u2019 revocato' });
+  saasPartners.remove(revocato.partnerId);
+  salvaPartnerRegistrati();
+  console.log('SaaS: partner revocato ' + revocato.partnerId + ' dall\u2019azienda');
+  return sendJson(res, 200, { ok: true, partner: { partnerId: revocato.partnerId, stato: revocato.stato } });
+}
+
 function checkInviteToken(payload) {
   const check = invite.verifyInviteToken(payload && payload.token, APP_TOKEN_SECRET);
   if (!check.ok) return { status: 401, body: { ok: false, error: 'Invito non valido (' + check.reason + ')' } };
@@ -1162,6 +1214,25 @@ const modelStore = invite.createModelStore();
  * "partnerId:apiKey:webhookSecret[,altro...]"), envelope in RAM. */
 const saasPartners = saas.createPartnerAuth(saas.parsePartnersEnv(process.env.V6_SAS_PARTNERS || ''));
 const saasEnvelopes = saas.createEnvelopeStore();
+const saasRegistrazioni = saas.createRegistrazioniStore();
+
+/* Partner registrati dalla pagina pubblica: persistenza best-effort su /tmp
+ * (le chiavi sono conservate solo come hash; il webhook secret serve per
+ * firmare le notifiche). I partner dell'env hanno sempre la precedenza. */
+const SAAS_PARTNER_PATH = path.join(os.tmpdir(), 'v6-saas-partner.json');
+function caricaPartnerRegistrati() {
+  try {
+    const rows = JSON.parse(fs.readFileSync(SAAS_PARTNER_PATH, 'utf8'));
+    saasRegistrazioni.hydrate(rows);
+    for (const r of saasRegistrazioni.list()) {
+      if (r.stato === 'attiva') saasPartners.add({ id: r.partnerId, keyHash: r.keyHash, webhookSecret: r.webhookSecret });
+    }
+  } catch (_) { /* niente registro: solo env */ }
+}
+function salvaPartnerRegistrati() {
+  try { fs.writeFileSync(SAAS_PARTNER_PATH, JSON.stringify(saasRegistrazioni.serialize())); } catch (_) { /* best-effort */ }
+}
+caricaPartnerRegistrati();
 
 function saasAuthOk(req, res) {
   if (!saasPartners.configured()) {
@@ -2558,6 +2629,16 @@ const server = http.createServer((req, res) => {
   const saasEnv = /^\/api\/saas\/v1\/envelopes\/([a-f0-9]{6,40})$/.exec(pathname);
   if (saasEnv && req.method === 'GET') {
     return handleSaasStatus(req, res, saasEnv[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/registrazione') {
+    return handleSaasRegistrazione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/partners') {
+    return handleGestionePartners(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestPartner = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})$/.exec(pathname);
+  if (gestPartner && req.method === 'DELETE') {
+    return handleGestionePartnerRevoca(req, res, gestPartner[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });

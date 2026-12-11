@@ -986,6 +986,40 @@ ok(saas.verifyWebhook('v6wh_seg1', corpoHook, 'header-assurdo').reason === 'head
 const pay = JSON.parse(saas.webhookPayload(up2, 'envelope.completa'));
 ok(pay.event === 'envelope.completa' && pay.docSha256 === envV.docSha256 && Array.isArray(pay.signers) && pay.signers.length === 2 && typeof pay.timestamp === 'string', 'saas: payload webhook completo (evento, sha, firmatari, timestamp)');
 
+/* Registrazione self-service dei partner */
+ok(saas.slugifyPartnerId('Formanext S.r.l. è’') === 'formanext-s-r-l-e', 'saas: slug dal nome azienda (accenti e punteggiatura via)');
+ok(saas.slugifyPartnerId('***') === 'partner', 'saas: slug di riserva per input senza lettere');
+const regV = saas.validateRegistrazioneInput({ azienda: 'Formanext SRL', email: 'API@Formanext.it', callbackUrl: 'https://lms.formanext.it/hook' });
+ok(regV.ok && regV.email === 'api@formanext.it', 'saas: registrazione valida, email normalizzata');
+ok(!saas.validateRegistrazioneInput({ azienda: 'X', email: 'a@e.it' }).ok, 'saas: azienda troppo corta rifiutata');
+ok(!saas.validateRegistrazioneInput({ azienda: 'Azienda', email: 'no-email' }).ok, 'saas: email registrazione non valida rifiutata');
+ok(!saas.validateRegistrazioneInput({ azienda: 'Azienda', email: 'a@e.it', callbackUrl: 'http://x.example' }).ok, 'saas: webhook non https rifiutato');
+const regStore = saas.createRegistrazioniStore(() => T0);
+const chiavi1 = saas.generaChiavi();
+ok(chiavi1.apiKey.startsWith('v6sk_') && chiavi1.webhookSecret.startsWith('v6wh_') && chiavi1.apiKey.length === 53, 'saas: chiavi generate nel formato v6sk_/v6wh_');
+const reg1 = regStore.richiedi(regV, '10.0.0.1', chiavi1);
+ok(reg1.ok && reg1.partner.partnerId === 'formanext-srl' && reg1.partner.stato === 'attiva', 'saas: partner registrato e attivo');
+ok(reg1.partner.keyHash === saas.sha256hex(chiavi1.apiKey), 'saas: solo l\u2019hash della chiave è conservato');
+ok(regStore.get(reg1.partner.partnerId).azienda === 'Formanext SRL', 'saas: partner ritrovato per id');
+ok(regStore.richiedi(regV, '10.0.0.2', chiavi1).partner.partnerId !== reg1.partner.partnerId, 'saas: id duplicato => suffisso casuale');
+const envPartnerAuth = saas.createPartnerAuth(saas.parsePartnersEnv('formanext:v6sk_env:v6wh_s'));
+ok(!envPartnerAuth.add({ id: 'formanext', keyHash: 'f'.repeat(64) }).ok, 'saas: l\u2019id di un partner dell\u2019env non è sovrascrivibile');
+ok(!envPartnerAuth.add({ id: 'nuovo', keyHash: 'corto' }).ok, 'saas: keyHash non valido rifiutato');
+ok(envPartnerAuth.add({ id: 'nuovo', keyHash: 'a'.repeat(64), webhookSecret: 'v6wh_s2' }).ok && envPartnerAuth.get('nuovo').webhookSecret === 'v6wh_s2', 'saas: partner aggiunto in runtime con webhook secret');
+ok(envPartnerAuth.remove('formanext') === false && envPartnerAuth.remove('nuovo') === true, 'saas: revoca permessa solo ai partner registrati, non all\u2019env');
+for (let i = 0; i < saas.RICHIERE_MAX_PER_EMAIL; i++) regStore.richiedi({ azienda: 'Rep ' + i, email: 'spam@esempio.it' }, '10.9.9.9', chiavi1);
+ok(!regStore.richiedi({ azienda: 'Uno di troppo', email: 'spam@esempio.it' }, '10.9.9.9', chiavi1).ok, 'saas: oltre ' + saas.RICHIERE_MAX_PER_EMAIL + ' richieste per email rifiutate');
+for (let i = 0; i < saas.RICHIERE_MAX_PER_IP; i++) regStore.richiedi({ azienda: 'Ip ' + i, email: 'ip' + i + '@esempio.it' }, '10.5.5.5', chiavi1);
+ok(!regStore.richiedi({ azienda: 'Ultimo Ip', email: 'ultimo@esempio.it' }, '10.5.5.5', chiavi1).ok, 'saas: oltre ' + saas.RICHIERE_MAX_PER_IP + ' richieste per IP rifiutate');
+ok(regStore.revoca(reg1.partner.partnerId).stato === 'revocata', 'saas: revoca del partner registrata');
+ok(regStore.revoca(reg1.partner.partnerId) === null, 'saas: doppia revoca rifiutata');
+const regRows = regStore.serialize();
+const regStore2 = saas.createRegistrazioniStore(() => T0);
+regStore2.hydrate(regRows);
+ok(regStore2.list().length === regRows.length && regStore2.list()[0].keyHash === regRows[0].keyHash, 'saas: serialize/hydrate roundtrip completo');
+regStore2.hydrate([{ partnerId: 'rotto', keyHash: 'no' }]);
+ok(regStore2.sizes().partner === regRows.length, 'saas: hydrate scarta le righe malformate');
+
 const t22cAsync = (async () => {
   const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
   const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);

@@ -41,7 +41,8 @@ function parsePartnersEnv(raw) {
     partners.set(id, {
       id,
       keyHash: sha256hex(apiKey),
-      webhookSecret: webhookSecret || null
+      webhookSecret: webhookSecret || null,
+      fromEnv: true
     });
   }
   return partners;
@@ -64,6 +65,162 @@ function createPartnerAuth(partners) {
     },
     get(partnerId) {
       return partners.get(String(partnerId || '')) || null;
+    },
+    /* Registrazione self-service: aggiunge un partner in RAM (l'id dell'env
+     * non e' mai sovrascrivibile: collisione rifiutata). */
+    add(partner) {
+      const id = String(partner && partner.id || '');
+      if (!id || partners.has(id)) return { ok: false, error: partners.has(id) ? 'ID partner gia\u2019 in uso' : 'ID partner mancante' };
+      if (!/^[a-f0-9]{64}$/.test(String(partner.keyHash || ''))) return { ok: false, error: 'keyHash mancante o non valido' };
+      partners.set(id, {
+        id,
+        keyHash: String(partner.keyHash),
+        webhookSecret: partner.webhookSecret || null,
+        fromEnv: false
+      });
+      return { ok: true };
+    },
+    remove(partnerId) {
+      const p = partners.get(String(partnerId || ''));
+      if (!p || p.fromEnv) return false;
+      return partners.delete(String(partnerId || ''));
+    }
+  };
+}
+
+/* ---------- Registrazione self-service ---------- */
+
+const AZIENDA_MAX = 120;
+const RICHIERE_MAX_PER_EMAIL = 3;
+const RICHIERE_MAX_PER_IP = 5;
+const RICHIERE_WINDOW_MS = 3600000;
+
+function slugifyPartnerId(azienda) {
+  const slug = String(azienda || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return slug || 'partner';
+}
+
+function generaChiavi() {
+  return {
+    apiKey: API_KEY_PREFIX + crypto.randomBytes(24).toString('hex'),
+    webhookSecret: WEBHOOK_SECRET_PREFIX + crypto.randomBytes(16).toString('hex')
+  };
+}
+
+function validateRegistrazioneInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Corpo della richiesta non valido' };
+  }
+  const azienda = String(raw.azienda || '').trim();
+  if (azienda.length < 2 || azienda.length > AZIENDA_MAX) {
+    return { ok: false, error: 'Nome azienda richiesto (2-' + AZIENDA_MAX + ' caratteri)' };
+  }
+  const email = String(raw.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: 'Email di riferimento non valida' };
+  }
+  const callbackUrl = String(raw.callbackUrl || '').trim();
+  if (callbackUrl && (!/^https:\/\//i.test(callbackUrl) || callbackUrl.length > CALLBACK_MAX)) {
+    return { ok: false, error: 'callbackUrl deve essere un URL https (max ' + CALLBACK_MAX + ' caratteri)' };
+  }
+  return { ok: true, azienda, email, callbackUrl };
+}
+
+/* Registro dei partner registrati via pagina pubblica: in RAM con
+ * persistenza best-effort a cura del server (stesso approccio dei modelli).
+ * Rate limit: max 3 richieste per email e 5 per IP nella finestra. */
+function createRegistrazioniStore(clock) {
+  const partner = new Map();
+  const perEmail = new Map();
+  const perIp = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+
+  function contatore(map, chiave) {
+    const rec = map.get(chiave);
+    if (!rec || now() > rec.resetAt) return { count: 0, resetAt: now() + RICHIERE_WINDOW_MS };
+    return rec;
+  }
+
+  function row(rec) {
+    return {
+      partnerId: rec.partnerId,
+      azienda: rec.azienda,
+      email: rec.email,
+      callbackUrl: rec.callbackUrl,
+      keyHash: rec.keyHash,
+      webhookSecret: rec.webhookSecret,
+      stato: rec.stato,
+      createdAt: rec.createdAt
+    };
+  }
+
+  return {
+    richiedi(input, ip, chiavi) {
+      const email = input.email;
+      const recE = contatore(perEmail, email);
+      if (recE.count >= RICHIERE_MAX_PER_EMAIL) {
+        return { ok: false, error: 'Troppe richieste per questa email, riprova piu\u2019 tardi' };
+      }
+      const recI = contatore(perIp, String(ip || '?'));
+      if (recI.count >= RICHIERE_MAX_PER_IP) {
+        return { ok: false, error: 'Troppe richieste, riprova piu\u2019 tardi' };
+      }
+      let partnerId = slugifyPartnerId(input.azienda);
+      if (partner.has(partnerId)) partnerId = partnerId.slice(0, 32) + '-' + crypto.randomBytes(2).toString('hex');
+      perEmail.set(email, { count: recE.count + 1, resetAt: recE.resetAt });
+      perIp.set(String(ip || '?'), { count: recI.count + 1, resetAt: recI.resetAt });
+      const rec = {
+        partnerId,
+        azienda: input.azienda,
+        email,
+        callbackUrl: input.callbackUrl || '',
+        keyHash: sha256hex(chiavi.apiKey),
+        webhookSecret: chiavi.webhookSecret,
+        stato: 'attiva',
+        createdAt: now()
+      };
+      partner.set(partnerId, rec);
+      return { ok: true, partner: row(rec) };
+    },
+    list() {
+      return [...partner.values()].sort((a, b) => b.createdAt - a.createdAt).map(row);
+    },
+    get(partnerId) {
+      const rec = partner.get(String(partnerId || ''));
+      return rec ? row(rec) : null;
+    },
+    revoca(partnerId) {
+      const rec = partner.get(String(partnerId || ''));
+      if (!rec || rec.stato !== 'attiva') return null;
+      rec.stato = 'revocata';
+      return row(rec);
+    },
+    /* Per la persistenza best-effort del server (scrittura/lettura JSON). */
+    serialize() {
+      return this.list();
+    },
+    hydrate(rows) {
+      for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || !r.partnerId || !/^[a-f0-9]{64}$/.test(String(r.keyHash)) || partner.has(r.partnerId)) continue;
+        partner.set(r.partnerId, {
+          partnerId: String(r.partnerId),
+          azienda: String(r.azienda || ''),
+          email: String(r.email || ''),
+          callbackUrl: String(r.callbackUrl || ''),
+          keyHash: String(r.keyHash),
+          webhookSecret: r.webhookSecret || null,
+          stato: r.stato === 'revocata' ? 'revocata' : 'attiva',
+          createdAt: Number(r.createdAt) || now()
+        });
+      }
+    },
+    sizes() {
+      return { partner: partner.size };
     }
   };
 }
@@ -321,7 +478,15 @@ module.exports = {
   dispatchWebhook,
   parsePartnersEnv,
   sha256hex,
+  AZIENDA_MAX,
+  RICHIERE_MAX_PER_EMAIL,
+  RICHIERE_MAX_PER_IP,
+  RICHIERE_WINDOW_MS,
+  createRegistrazioniStore,
+  generaChiavi,
+  slugifyPartnerId,
   validateEnvelopeInput,
+  validateRegistrazioneInput,
   verifyWebhook,
   webhookPayload,
   webhookSignature

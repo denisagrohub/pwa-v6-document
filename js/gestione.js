@@ -8,6 +8,7 @@ const LS_KEY = 'v6-sign-access-token';
 let tab = 'dashboard';
 let modelli = [];
 let documenti = [];
+let partners = [];
 
 function esc(s) {
   return String(s == null ? '' : s)
@@ -95,6 +96,48 @@ function renderTab() {
   renderDashboard();
   renderModelli();
   renderDocumenti();
+  renderPartners();
+}
+
+function renderPartners() {
+  const wrap = $('gest-partners-list');
+  if (!wrap) return;
+  if (!partners.length) {
+    wrap.innerHTML = '<p class="hint">Nessuna piattaforma esterna registrata. Le aziende che attivano l\u2019account API su <a href="/partner.html" target="_blank" rel="noopener">/partner.html</a> compaiono qui con la loro chiave (solo impronta) e possono essere revocate.</p>';
+    return;
+  }
+  wrap.innerHTML = '';
+  for (const p of partners) {
+    const row = document.createElement('div');
+    row.className = 'gest-row';
+    row.innerHTML =
+      '<div class="gest-row-main"><strong>' + esc(p.azienda) + '</strong>' +
+      '<span class="hint">' + esc(p.email) + ' \u00b7 chiave ' + esc(p.chiave) + '</span>' +
+      '<span class="hint">Attivato il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' \u00b7 webhook configurato' : '') + '</span></div>' +
+      '<div class="gest-row-actions">' +
+      (p.stato === 'attiva'
+        ? '<span class="gest-badge gest-badge-ok">Attiva</span><button class="btn btn-ghost gest-revoca" type="button">Revoca</button>'
+        : '<span class="gest-badge gest-badge-err">Revocata</span>') +
+      '</div>';
+    if (p.stato === 'attiva') {
+      row.querySelector('.gest-revoca').addEventListener('click', () => revocaPartner(p.partnerId, p.azienda));
+    }
+    wrap.appendChild(row);
+  }
+}
+
+async function revocaPartner(partnerId, azienda) {
+  const st = $('gest-status');
+  if (!window.confirm('Revocare l\u2019accesso API di "' + azienda + '"? Le chiamate con la sua chiave verranno rifiutate.')) return;
+  try {
+    const res = await gestFetch('/api/app/gestione/partners/' + encodeURIComponent(partnerId), { method: 'DELETE' });
+    if (!res.ok) throw new Error('Revoca non riuscita');
+    status(st, '\ud83d\udd12 Accesso API revocato a "' + azienda + '".', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
 }
 
 function kpiChip(label, value, cls) {
@@ -223,12 +266,14 @@ function renderDocumenti() {
 async function refreshGestione() {
   const st = $('gest-status');
   try {
-    const [m, d] = await Promise.all([
+    const [m, d, p] = await Promise.all([
       gestFetch('/api/app/gestione/modelli').then((r) => r.json()),
-      gestFetch('/api/app/gestione/documenti').then((r) => r.json())
+      gestFetch('/api/app/gestione/documenti').then((r) => r.json()),
+      gestFetch('/api/app/gestione/partners').then((r) => r.json()).catch(() => ({}))
     ]);
     modelli = m.modelli || [];
     documenti = d.documenti || [];
+    partners = p.partners || [];
     renderTab();
   } catch (err) {
     if (err.needLogin) { renderGestione(); return; }
@@ -322,4 +367,4 @@ async function viewFinale(doc, name) {
   }
 }
 
-export { deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, setGestTab, uploadModello, viewFinale, viewModello };
+export { deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, setGestTab, uploadModello, viewFinale, viewModello };

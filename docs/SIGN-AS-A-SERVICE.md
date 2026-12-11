@@ -23,6 +23,27 @@ Authorization: Bearer v6sk_xxx
 
 Confronto a tempo costante sull'hash; la chiave in chiaro non è mai persistita.
 
+### Registrazione self-service
+
+La pagina pubblica **`/partner.html`** permette a un'azienda di attivare l'account
+API senza intermediazione:
+
+1. `POST /api/saas/v1/registrazione` con `{ azienda, email, callbackUrl? }` (endpoint pubblico).
+2. Il server genera `apiKey` (`v6sk_…`) e `webhookSecret` (`v6wh_…`), attiva subito
+   il partner e risponde con le credenziali **in chiaro una sola volta**: la pagina
+   le mostra con copia facile e l'avviso di salvarle nel vault. Sul server resta
+   solo l'hash della chiave.
+3. Anti-abuso: max 3 richieste per email e 5 per IP all'ora; `partnerId` slug
+   derivato dalla ragione sociale (suffisso casuale in caso di collisione).
+4. Persistenza best-effort su `/tmp/v6-saas-partner.json` (stesso approccio dei
+   modelli: un riavvio può ripristinare dal file se `/tmp` sopravvive). I partner
+   configurati via `V6_SAS_PARTNERS` hanno sempre la precedenza e non sono
+   sovrascrivibili né revocabili dalla pagina.
+5. L'azienda vede i partner registrati nella Gestione V6 Sign (Dashboard →
+   "Partner API") con chiave mascherata (`v6sk_xxxxxxxx…`) e può **revocare**
+   l'accesso: `DELETE /api/app/gestione/partners/:partnerId`.
+
+
 ## API
 
 ### POST `/api/saas/v1/envelopes` — apre una envelope
@@ -129,6 +150,19 @@ firmatarie già note alla piattaforma.
   la piattaforma rilegge con GET e riapre se serve — l'idempotenza evita duplicati).
 - Identità SPID/CIE: in v0 l'invito SaaS non richiede la verifica d'identità;
   l'estensione `requireIdentity` per envelope è prevista (campo `requireIdentity: true`).
+
+## Modello commerciale
+
+| Piano | Prezzo indicativo | Included |
+| --- | --- | --- |
+| **Starter** | 29 €/mese | 20 envelope/mese, 1 firmatario per envelope, webhook standard |
+| **Business** | 99 €/mese | 100 envelope/mese, fino a 10 firmatari, webhook, supporto prioritario |
+| **Enterprise** | da 499 €/mese | envelope illimitate, brand whitelabel, verifica identità SPID/CIE, SLA, DPIA per-tenant, onboarding dedicato |
+| **Pay-per-use** | 1,50 €/envelope | per piattaforme con volumi irregolari (senza canone) |
+
+Extra vendibili: firma qualificata / timestamp eIDAS (premium per documento),
+verifica d'identità biometrica dei firmatari (vedi `docs/FASE2-IDENTITA.md`),
+archiviazione a lungo termine con evidenze firmate.
 
 ## Roadmap
 
