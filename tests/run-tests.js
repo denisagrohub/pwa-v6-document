@@ -24,7 +24,7 @@ function ok(cond, msg) {
 /* ---------- 1. sintassi ---------- */
 
 console.log('\n[1] node --check sui file JS');
-const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'profile.js', 'main.js'];
+const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'profile.js', 'gestione.js', 'main.js'];
 for (const f of APP_FILES) {
   const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
@@ -875,6 +875,49 @@ ok(!!signedOk && signedOk.answers.referral_numero === '42', 'signed: risposte sa
 ok(invite.sanitizeSignedInput({ pdfBase64: '###', signedSha256: 'a'.repeat(64) }) === null, 'signed: PDF non decodificabile rifiutato');
 ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'corto' }) === null, 'signed: impronta non valida rifiutata');
 ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'a'.repeat(64), signs: [{ name: 'x', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: '###' }] }).signs.length === 0, 'signed: firma con PNG non valido scartata');
+
+
+console.log('\n[22b] Gestione V6 Sign: libreria modelli e archivio documenti');
+
+let mClock = T0;
+const mStore = invite.createModelStore(() => mClock);
+const mPdf = Buffer.from('%PDF-modello-1');
+const mSaved = mStore.save('Preventivo.pdf', mPdf);
+ok(mSaved.ok && /^[a-f0-9]{6,32}$/.test(mSaved.modello.id) && mSaved.modello.name === 'Preventivo.pdf', 'modelli: salvato con id generato valido');
+ok(mSaved.modello.sha === require('crypto').createHash('sha256').update(mPdf).digest('hex') && mSaved.modello.size === mPdf.length, 'modelli: sha256 e dimensione registrati');
+ok(mSaved.modello.addedAt === T0, 'modelli: data di aggiunta dal clock iniettato');
+ok(Buffer.compare(mStore.get(mSaved.modello.id).bytes, mPdf) === 0, 'modelli: byte del PDF riletti identici');
+const mFixed = mStore.save('Altro.pdf', Buffer.from('%PDF-2'), 'abc123');
+ok(mFixed.ok && mFixed.modello.id === 'abc123', 'modelli: id esplicito accettato');
+const mBad = mStore.save('Sbagliato.pdf', Buffer.from('%PDF-3'), 'NO-ID!!');
+ok(mBad.ok && /^[a-f0-9]{6,32}$/.test(mBad.modello.id) && mBad.modello.id !== 'NO-ID!!', 'modelli: id non valido sostituito da uno generato');
+ok(mStore.save('L'.repeat(150) + '.pdf', Buffer.from('%PDF-4')).modello.name.length === invite.createModelStore().NAME_MAX, 'modelli: nome oltre il massimo troncato');
+ok(mStore.list().length === 4 && mStore.list().every((m, i, a) => i === 0 || a[i - 1].addedAt >= m.addedAt), 'modelli: lista ordinata dal piu\u2019 recente');
+mClock = T0 + 1000;
+const mLater = mStore.save('Piu-recente.pdf', Buffer.from('%PDF-5'));
+ok(mStore.list()[0].id === mLater.modello.id, 'modelli: il piu\u2019 recente in testa alla lista');
+ok(mStore.remove('abc123') === true && mStore.get('abc123') === null, 'modelli: rimozione effettiva');
+ok(mStore.remove('abc123') === false, 'modelli: rimozione di un id assente rifiutata');
+ok(mStore.sizes().modelli === 4, 'modelli: contatore coerente');
+const mFull = invite.createModelStore(() => mClock);
+for (let i = 0; i < mFull.MAX; i++) mFull.save('M' + i + '.pdf', Buffer.from('%PDF-' + i));
+ok(!mFull.save('Uno-di-troppo.pdf', Buffer.from('%PDF-x')).ok, 'modelli: libreria piena (max ' + mFull.MAX + ') \u2192 salvataggio rifiutato');
+
+/* Archivio documenti firmati con meta (nome e numero firmatari) */
+let gClock = T0;
+const gStore = invite.createSignedStore(() => gClock);
+const gPdf = Buffer.from('%PDF-gestione');
+gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { name: 'Contratto.pdf', totale: 3 });
+const gRow = gStore.list()[0];
+ok(gRow.doc === 'f'.repeat(64) && gRow.name === 'Contratto.pdf' && gRow.totale === 3, 'gestione: meta nome e totale conservati nella lista');
+ok(gRow.aggiuntoIl === T0 && gRow.finale === false && gRow.firme.length === 0, 'gestione: aggiuntoIl dal clock, nessuna firma e non finale');
+gStore.put('f'.repeat(64), 'a@e.it', { bytes: gPdf, signedSha256: '1'.repeat(64), answers: {}, signs: [] }, T0 + 86400000);
+gStore.put('f'.repeat(64), 'b@e.it', { bytes: gPdf, signedSha256: '2'.repeat(64), answers: {}, signs: [] }, T0 + 86400000);
+ok(gStore.list()[0].firme.map((f) => f.email).join(',') === 'a@e.it,b@e.it', 'gestione: firme per email in lista');
+ok(gStore.list()[0].firme[0].il === T0, 'gestione: data di ogni firma dal clock');
+gStore.setFinal('f'.repeat(64), Buffer.from('%PDF-gestione-finale'), T0 + 86400000);
+ok(gStore.list()[0].finale === true, 'gestione: documento marcato finale dopo l\u2019ultima firma');
+ok(gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { nome: 'non-accettato' }) === undefined && gStore.list()[0].name === 'Contratto.pdf', 'gestione: meta senza name/totale non sovrascrive');
 
 
 console.log('\n[23] Invio allegati (/api/send): credenziale e anti-abuso');

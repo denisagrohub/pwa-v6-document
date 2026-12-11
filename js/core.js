@@ -73,7 +73,7 @@ const $ = (id) => document.getElementById(id);
 function show(screen) {
   for (const s of document.querySelectorAll('.screen')) s.classList.add('hidden');
   $('screen-' + screen).classList.remove('hidden');
-  const titles = { home: 'PDF Compilatore', quiz: 'Compilazione', sign: 'Firma', email: 'Email di invio', settings: 'Impostazioni', analisi: 'Analisi Aziendale', 'analisi-quiz': 'Intervista', 'analisi-result': 'Matrice di Kairos', bp: 'Business Plan', 'bp-quiz': 'Dati del piano', 'bp-result': 'Sostenibilità', contab: 'Contabilità & Previsionale', 'contab-forecast': 'Previsionale 12 mesi', magazzino: 'Magazzino & DDT', profile: 'Profilo Azienda' };
+  const titles = { home: 'PDF Compilatore', quiz: 'Compilazione', sign: 'Firma', email: 'Email di invio', settings: 'Impostazioni', gestione: 'V6 Sign — Gestione', analisi: 'Analisi Aziendale', 'analisi-quiz': 'Intervista', 'analisi-result': 'Matrice di Kairos', bp: 'Business Plan', 'bp-quiz': 'Dati del piano', 'bp-result': 'Sostenibilità', contab: 'Contabilità & Previsionale', 'contab-forecast': 'Previsionale 12 mesi', magazzino: 'Magazzino & DDT', profile: 'Profilo Azienda' };
   const titleText = $('title-text');
   if (titleText) titleText.textContent = titles[screen] || '';
   const homeBtn = $('btn-home');

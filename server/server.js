@@ -301,7 +301,7 @@ async function handleAppInvite(req, res) {
   inviteStore.save(minted.jti, v.bytes, minted.exp);
   /* Base per l'assemblaggio del documento finale (Fase B): il PDF inviato e'
    * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
-  signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp);
+  signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp, { name: pdfName, totale: v.signers });
   try {
     fs.writeFileSync(inviteTmpPath(minted.jti), v.bytes);
   } catch (_) { /* best-effort: resta la RAM */ }
@@ -323,6 +323,97 @@ async function handleAppInvite(req, res) {
 }
 
 /* Esito condiviso dei controlli del token invito per verify/document/consume. */
+/* ---------- Gestione V6 Sign (accesso azienda col lucchetto) ----------
+ * Libreria dei modelli PDF dell'azienda e archivio dei documenti firmati.
+ * Tutto dietro lo stesso token di accesso della PWA (Bearer dal lucchetto). */
+
+function accessOk(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    sendJson(res, 503, { ok: false, error: 'Gestione V6 Sign non configurata sul server (manca APP_TOKEN_SECRET)' });
+    return false;
+  }
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  if (!access.ok) {
+    sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (accesso azienda)' });
+    return false;
+  }
+  return true;
+}
+
+async function handleGestioneModelli(req, res) {
+  if (!accessOk(req, res)) return;
+  if (req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, modelli: modelStore.list() });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const name = String((payload && payload.name) || '').trim();
+  if (!name || name.length > modelStore.NAME_MAX) {
+    return sendJson(res, 400, { ok: false, error: 'Nome del modello mancante o troppo lungo (max ' + modelStore.NAME_MAX + ' caratteri)' });
+  }
+  const bytes = invite.decodePdfBase64(payload && payload.pdfBase64);
+  if (!bytes) {
+    return sendJson(res, 400, { ok: false, error: 'PDF non decodificabile o oltre il limite di 15 MB' });
+  }
+  const saved = modelStore.save(name, bytes);
+  if (!saved.ok) return sendJson(res, 409, { ok: false, error: saved.error });
+  try {
+    fs.writeFileSync(modelloTmpPath(saved.modello.id), bytes);
+  } catch (_) { /* best-effort: resta la RAM */ }
+  salvaIndiceModelli();
+  console.log('Gestione V6 Sign: modello aggiunto "' + saved.modello.name + '" (' + saved.modello.sha.slice(0, 12) + ')');
+  return sendJson(res, 200, { ok: true, modello: saved.modello });
+}
+
+async function handleGestioneModello(req, res, id) {
+  if (!accessOk(req, res)) return;
+  const rec = modelStore.get(id);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
+  if (req.method === 'DELETE') {
+    modelStore.remove(rec.id);
+    try { fs.unlinkSync(modelloTmpPath(rec.id)); } catch (_) { /* best-effort */ }
+    salvaIndiceModelli();
+    console.log('Gestione V6 Sign: modello rimosso "' + rec.name + '"');
+    return sendJson(res, 200, { ok: true });
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': rec.bytes.length,
+    'Content-Disposition': 'inline; filename="' + invite.safePdfFilename(rec.name) + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(rec.bytes);
+}
+
+async function handleGestioneDocumenti(req, res) {
+  if (!accessOk(req, res)) return;
+  return sendJson(res, 200, { ok: true, documenti: signedStore.list() });
+}
+
+async function handleGestioneDocumentoFinale(req, res, sha) {
+  if (!accessOk(req, res)) return;
+  const doc = String(sha || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(doc)) {
+    return sendJson(res, 400, { ok: false, error: 'Impronta documento non valida' });
+  }
+  const fin = signedStore.getFinal(doc);
+  if (!fin) {
+    if (!signedStore.base(doc)) return sendJson(res, 404, { ok: false, error: 'Documento non trovato' });
+    return sendJson(res, 409, { ok: false, error: 'Il documento finale non e\u2019 ancora assemblato: serve l\u2019ultima firma' });
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': fin.bytes.length,
+    'Content-Disposition': 'attachment; filename="documento-firmato.pdf"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(fin.bytes);
+}
+
 function checkInviteToken(payload) {
   const check = invite.verifyInviteToken(payload && payload.token, APP_TOKEN_SECRET);
   if (!check.ok) return { status: 401, body: { ok: false, error: 'Invito non valido (' + check.reason + ')' } };
@@ -999,6 +1090,32 @@ const identityStore = invite.createIdentityStore();
 const authFlowStore = invite.createAuthFlowStore();
 const praticaStore = pratiche.createPraticaStore();
 const signedStore = invite.createSignedStore();
+const modelStore = invite.createModelStore();
+
+/* Libreria modelli: persistenza best-effort su /tmp (stesso approccio degli
+ * inviti: indice JSON + un file per modello). Un riavvio puo' svuotare tutto
+ * su Render free: limite documentato, non un bug. */
+const MODELLI_INDEX_PATH = path.join(os.tmpdir(), 'v6-sign-modelli.json');
+function modelloTmpPath(id) {
+  return path.join(os.tmpdir(), 'v6-sign-modello-' + String(id).replace(/[^a-f0-9]/gi, '') + '.pdf');
+}
+function caricaModelli() {
+  try {
+    const idx = JSON.parse(fs.readFileSync(MODELLI_INDEX_PATH, 'utf8'));
+    for (const m of Array.isArray(idx) ? idx : []) {
+      if (!m || !/^[a-f0-9]{6,32}$/.test(String(m.id))) continue;
+      try {
+        const st = fs.statSync(modelloTmpPath(m.id));
+        if (!st.isFile() || st.size > invite.PDF_MAX_BYTES) continue;
+        modelStore.save(m.name, fs.readFileSync(modelloTmpPath(m.id)), m.id);
+      } catch (_) { /* file perso: si salta */ }
+    }
+  } catch (_) { /* niente indice: libreria vuota */ }
+}
+function salvaIndiceModelli() {
+  try { fs.writeFileSync(MODELLI_INDEX_PATH, JSON.stringify(modelStore.list())); } catch (_) { /* best-effort */ }
+}
+caricaModelli();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 
 /* V6 Chat (chat agenti): homeserver, bot per il registro dei ruoli e shared
@@ -1788,7 +1905,7 @@ async function handleDebriefFirma(req, res) {
       fs.writeFileSync(inviteTmpPath(m.jti), pdf.bytes);
     } catch (_) { /* best-effort: resta la RAM */ }
   }
-  signedStore.putBase(sha, pdf.bytes, mintati[0].exp);
+  signedStore.putBase(sha, pdf.bytes, mintati[0].exp, { name: pdf.nome || 'debrief.pdf', totale: firmatari.length });
   /* Il bot annuncia in chat la catena dei link, in ordine: chi deve firmare
    * dopo lo sa e il chief vede il documento senza dipendere dall'app. */
   try {
@@ -2326,6 +2443,21 @@ const server = http.createServer((req, res) => {
       res.writeHead(302, { Location: 'https://www.v6impresa.it/sign/' });
       res.end();
     });
+  }
+  /* Gestione V6 Sign: libreria modelli e archivio documenti firmati. */
+  if (pathname === '/api/app/gestione/modelli' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneModelli(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestModello = /^\/api\/app\/gestione\/modelli\/([a-f0-9]{6,32})$/.exec(pathname);
+  if (gestModello && (req.method === 'GET' || req.method === 'DELETE')) {
+    return handleGestioneModello(req, res, gestModello[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
+    return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestFinale = /^\/api\/app\/gestione\/documenti\/([0-9a-fA-F]{64})\/final$/.exec(pathname);
+  if (gestFinale && req.method === 'GET') {
+    return handleGestioneDocumentoFinale(req, res, gestFinale[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });

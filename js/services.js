@@ -3,6 +3,7 @@
 import { renderArchive } from './compilatore.js';
 import { renderContab } from './contab.js';
 import { renderMagazzino } from './magazzino.js';
+import { renderGestione } from './gestione.js';
 import { PROFILE_KEYS, apiBase, applyLogo, extractQuestions, saveSettings, show, state, status } from './core.js';
 import { prefillAnalisi, renderProfile } from './profile.js';
 import { dbAll, dbDelete, dbPut } from './db.js';
@@ -18,6 +19,7 @@ const PLANES = [
 const SERVICES = [
   { id: 'profilo', plane: 'gestione', name: 'Profilo Azienda', glyph: '\ud83c\udfe2', gradient: 'svc-gold', available: true, hint: 'Anagrafica unica, clienti e fornitori (Data Core)' },
   { id: 'contab', plane: 'gestione', name: 'Contabilit\u00e0 & Previsionale', glyph: '\ud83d\udcb0', gradient: 'svc-gold', available: true, hint: 'Prima nota, cash flow e budget a 12 mesi' },
+  { id: 'v6sign', plane: 'gestione', name: 'V6 Sign \u2014 Gestione', glyph: '\u270d\ufe0f', gradient: 'svc-indigo', available: true, hint: 'Libreria modelli PDF e documenti firmati' },
   { id: 'magazzino', plane: 'gestione', name: 'Magazzino & DDT', glyph: '\ud83d\udce6', gradient: 'svc-indigo', available: true, hint: 'Articoli, giacenze, movimenti e DDT in PDF' },
   { id: 'analisi', plane: 'studio', name: 'Analisi Aziendale', glyph: '\ud83d\udcca', gradient: 'svc-indigo', available: true, hint: 'Diagnosi Kairos e piano di intervento sui clienti' },
   { id: 'bp', plane: 'studio', name: 'Business Plan', glyph: '\ud83d\udcc8', gradient: 'svc-gold', available: true, hint: 'VAN, TIR, Payback e DSCR del progetto' },
@@ -79,6 +81,10 @@ function openService(s) {
   if (s.id === 'contab') {
     show('contab');
     renderContab();
+    return;
+  }
+  if (s.id === 'v6sign') {
+    renderGestione();
     return;
   }
   if (s.id === 'magazzino') {
