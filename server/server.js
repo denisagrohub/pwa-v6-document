@@ -390,6 +390,25 @@ async function handleGestioneModello(req, res, id) {
   return res.end(rec.bytes);
 }
 
+/* Revisione professionale di un modello: esito 'approvato' o 'modifiche',
+ * con ruolo (avvocato/commercialista), nome del professionista e note. */
+async function handleGestioneModelloRevisione(req, res, id) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const aggiornato = modelStore.setRevisione(id, payload);
+  if (!aggiornato) {
+    return sendJson(res, 400, { ok: false, error: 'Modello non trovato o parere non valido: serve ruolo (avvocato/commercialista) e nome del professionista (min 2 caratteri)' });
+  }
+  salvaIndiceModelli();
+  console.log('Gestione V6 Sign: revisione ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + aggiornato.revisione.ruolo + ' ' + aggiornato.revisione.nome + ')');
+  return sendJson(res, 200, { ok: true, modello: aggiornato });
+}
+
 async function handleGestioneDocumenti(req, res) {
   if (!accessOk(req, res)) return;
   return sendJson(res, 200, { ok: true, documenti: signedStore.list() });
@@ -2645,6 +2664,10 @@ const server = http.createServer((req, res) => {
   const gestModello = /^\/api\/app\/gestione\/modelli\/([a-f0-9]{6,32})$/.exec(pathname);
   if (gestModello && (req.method === 'GET' || req.method === 'DELETE')) {
     return handleGestioneModello(req, res, gestModello[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestRevisione = /^\/api\/app\/gestione\/modelli\/([a-f0-9]{6,32})\/revisione$/.exec(pathname);
+  if (gestRevisione && req.method === 'POST') {
+    return handleGestioneModelloRevisione(req, res, gestRevisione[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

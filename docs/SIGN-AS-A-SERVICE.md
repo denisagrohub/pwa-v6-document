@@ -163,7 +163,49 @@ firmatarie già note alla piattaforma.
 
 Extra vendibili: firma qualificata / timestamp eIDAS (premium per documento),
 verifica d'identità biometrica dei firmatari (vedi `docs/FASE2-IDENTITA.md`),
-archiviazione a lungo termine con evidenze firmate.
+revisione professionale dei modelli (sezione sotto), archiviazione a lungo
+termine con evidenze firmate.
+
+## Revisione professionale (add-on avvocato/commercialista)
+
+Prima che un modello PDF sia mandato in firma, un professionista partner
+(avvocato o commercialista, scelto in base alla tipologia di documento) lo
+revisiona e lascia un parere. Il modello nasce **bozza** e diventa
+**approvato** solo dopo il parere: fino ad allora non è considerato pronto
+per l'uso. Ogni nuovo salvataggio del PDF resetta il modello a bozza: cambia
+il byte, il parere precedente non vale più.
+
+Il parere è tracciato nel meta del modello e persiste nell'indice:
+
+| Campo | Contenuto |
+| --- | --- |
+| `ruolo` | `avvocato` o `commercialista` |
+| `nome` | nome e cognome del professionista (max 80) |
+| `note` | note del parere (max 300) |
+| `esito` | `approvato` o `modifiche` |
+| `il` | data del parere (dal server) |
+
+Endpoint (autenticazione Gestione, Bearer `v6-app`):
+
+```http
+POST /api/app/gestione/modelli/:id/revisione
+{ "esito": "approvato", "ruolo": "avvocato", "nome": "Carla Neri", "note": "Conforme" }
+```
+
+`esito: 'modifiche'` riporta il modello in bozza mantenendo il parere visibile.
+Ruolo o nome mancanti/invalidi → `400`.
+
+**Flusso target (v1):** Sign spinge il modello al professionista partner per
+categoria documento (es. contratti → avvocato, bilanci/dichiarazioni →
+commercialista) con notifica e portale professionista; oggi il parere viene
+registrato dall'azienda in Gestione (V6 Sign → Libreria modelli → ⚖️ Revisione)
+con la piena tracciabilità di chi, quando e con quale esito.
+
+**Pricing:** incluso nel canone Enterprise aziendale (è l'add-on che
+giustifica il salto di piano); per il SaaS a consumo, a prezzo per parere
+(vedi tabella prezzi indicativa nella sezione sopra, tipicamente 25-75 € a
+documento a seconda della complessità e del professionista) con ricavo
+condiviso col professionista partner.
 
 ## Roadmap
 
@@ -173,7 +215,8 @@ archiviazione a lungo termine con evidenze firmate.
 
 ### Quota piani (implementata server-side)
 
-La quota è applicata in `POST /api/saas/v1/envelopes` **prima** dell'idempotenza:
+La quota è applicata in `POST /api/saas/v1/envelopes` **dopo** l'idempotenza
+(i retry con la stessa `idempotencyKey` non consumano quota):
 
 | Piano | Quota envelope | Firmatari max |
 | --- | --- | --- |

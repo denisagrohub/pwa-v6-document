@@ -903,6 +903,30 @@ const mFull = invite.createModelStore(() => mClock);
 for (let i = 0; i < mFull.MAX; i++) mFull.save('M' + i + '.pdf', Buffer.from('%PDF-' + i));
 ok(!mFull.save('Uno-di-troppo.pdf', Buffer.from('%PDF-x')).ok, 'modelli: libreria piena (max ' + mFull.MAX + ') \u2192 salvataggio rifiutato');
 
+/* Revisione professionale: parere avvocato/commercialista prima dell'uso */
+ok(invite.sanitizeRevisione(null) === null && invite.sanitizeRevisione('no') === null, 'revisione: input non-oggetto rifiutato');
+ok(invite.sanitizeRevisione({ ruolo: 'notaio', nome: 'Mario Rossi' }) === null, 'revisione: ruolo non in lista rifiutato');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'M' }) === null, 'revisione: nome troppo corto rifiutato');
+const revOk = invite.sanitizeRevisione({ ruolo: ' Commercialista ', nome: '  Maria Bianchi  ', note: '  Clausole ok  ' });
+ok(revOk && revOk.ruolo === 'commercialista' && revOk.nome === 'Maria Bianchi' && revOk.note === 'Clausole ok', 'revisione: parere pulito da spazi e ruolo normalizzato');
+ok(revOk.esito === 'approvato', 'revisione: esito di default approvato');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'Luigi Verdi', esito: 'modifiche' }).esito === 'modifiche', 'revisione: esito modifiche accettato');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'Luigi Verdi', note: 'N'.repeat(400) }).note.length === 300, 'revisione: note oltre il massimo troncate');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'L'.repeat(100) }).nome.length === 80, 'revisione: nome oltre il massimo troncato');
+
+mClock = T0 + 2000;
+const revApprova = mStore.setRevisione(mSaved.modello.id, { ruolo: 'avvocato', nome: 'Carla Neri', note: 'Conforme' });
+ok(revApprova && revApprova.stato === 'approvato', 'revisione: esito approvato \u2192 modello in stato approvato');
+ok(revApprova.revisione && revApprova.revisione.ruolo === 'avvocato' && revApprova.revisione.nome === 'Carla Neri' && revApprova.revisione.il === T0 + 2000, 'revisione: parere tracciato con chi, ruolo e data dal clock');
+ok(mStore.list().find((m) => m.id === mSaved.modello.id).stato === 'approvato', 'revisione: stato approvato visibile in lista');
+const revModifiche = mStore.setRevisione(mSaved.modello.id, { ruolo: 'commercialista', nome: 'Marco Gialli', esito: 'modifiche', note: 'Cambiare la clausola 4' });
+ok(revModifiche.stato === 'bozza' && revModifiche.revisione.esito === 'modifiche' && revModifiche.revisione.note === 'Cambiare la clausola 4', 'revisione: esito modifiche \u2192 torna bozza mantenendo il parere');
+ok(mStore.setRevisione('inesistente', { ruolo: 'avvocato', nome: 'Chiunque' }) === null, 'revisione: modello assente \u2192 null');
+ok(mStore.setRevisione(mSaved.modello.id, { ruolo: 'notaio', nome: 'Chiunque' }) === null, 'revisione: ruolo invalido \u2192 null (stato invariato)');
+ok(mStore.get(mSaved.modello.id).stato === 'bozza', 'revisione: parere invalido non tocca lo stato');
+mStore.save('Preventivo.pdf', mPdf, mSaved.modello.id);
+ok(mStore.get(mSaved.modello.id).stato === 'bozza' && mStore.get(mSaved.modello.id).revisione === null, 'revisione: risalvataggio del modello resetta a bozza (nuovo byte, parere non piu\u2019 valido)');
+
 /* Archivio documenti firmati con meta (nome e numero firmatari) */
 let gClock = T0;
 const gStore = invite.createSignedStore(() => gClock);

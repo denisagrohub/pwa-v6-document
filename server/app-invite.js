@@ -327,11 +327,42 @@ function createSignedStore(clock) {
 const MODELLI_MAX = 50;
 const MODELLO_NAME_MAX = 120;
 
+/* Revisione professionale dei modelli (avvocato/commercialista): il modello
+ * nasce 'bozza' e diventa 'approvato' solo dopo il parere del professionista.
+ * Il parere resta tracciato nel meta (chi, ruolo, note, quando) e scorre
+ * nell'indice persistito. Ogni nuovo salvataggio del modello resetta la
+ * revisione: il byte cambia, il parere precedente non vale piu'. */
+const REVISIONE_RUOLI = ['avvocato', 'commercialista'];
+const REVISIONE_NOME_MAX = 80;
+const REVISIONE_NOTE_MAX = 300;
+
+function sanitizeRevisione(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const ruolo = String(raw.ruolo || '').trim().toLowerCase();
+  if (!REVISIONE_RUOLI.includes(ruolo)) return null;
+  const nome = String(raw.nome || '').trim().slice(0, REVISIONE_NOME_MAX);
+  if (nome.length < 2) return null;
+  return {
+    ruolo,
+    nome,
+    note: String(raw.note || '').trim().slice(0, REVISIONE_NOTE_MAX),
+    esito: raw.esito === 'modifiche' ? 'modifiche' : 'approvato'
+  };
+}
+
 function createModelStore(clock) {
   const modelli = new Map();
   const now = typeof clock === 'function' ? clock : Date.now;
   function meta(rec) {
-    return { id: rec.id, name: rec.name, sha: rec.sha, size: rec.size, addedAt: rec.addedAt };
+    return {
+      id: rec.id,
+      name: rec.name,
+      sha: rec.sha,
+      size: rec.size,
+      addedAt: rec.addedAt,
+      stato: rec.stato || 'bozza',
+      revisione: rec.revisione || null
+    };
   }
   return {
     save(name, bytes, id) {
@@ -344,10 +375,21 @@ function createModelStore(clock) {
         sha: crypto.createHash('sha256').update(bytes).digest('hex'),
         size: bytes.length,
         addedAt: now(),
+        stato: 'bozza',
+        revisione: null,
         bytes
       };
       modelli.set(rec.id, rec);
       return { ok: true, modello: meta(rec) };
+    },
+    setRevisione(id, raw) {
+      const rec = modelli.get(String(id || ''));
+      if (!rec) return null;
+      const rev = sanitizeRevisione(raw);
+      if (!rev) return null;
+      rec.stato = rev.esito === 'approvato' ? 'approvato' : 'bozza';
+      rec.revisione = { ruolo: rev.ruolo, nome: rev.nome, note: rev.note, esito: rev.esito, il: now() };
+      return meta(rec);
     },
     list() {
       return [...modelli.values()].map(meta).sort((a, b) => b.addedAt - a.addedAt);
@@ -642,6 +684,8 @@ module.exports = {
   createInviteStore,
   createSignedStore,
   createModelStore,
+  REVISIONE_RUOLI,
+  sanitizeRevisione,
   decodePdfBase64,
   formatDeadline,
   inviteEmailHtml,

@@ -10,6 +10,19 @@ let modelli = [];
 let documenti = [];
 let partners = [];
 
+const RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
+
+function badgeRevisione(m) {
+  if (m.stato === 'approvato' && m.revisione) {
+    const chi = RUOLO_LABEL[m.revisione.ruolo] || 'Revisore';
+    return '<span class="gest-badge gest-badge-ok">\u2705 Approvato \u2014 ' + esc(chi) + ' ' + esc(m.revisione.nome) + '</span>';
+  }
+  if (m.revisione && m.revisione.esito === 'modifiche') {
+    return '<span class="gest-badge gest-badge-err">\u270f\ufe0f Modifiche richieste</span>';
+  }
+  return '<span class="gest-badge">\ud83d\udd0d Da revisionare</span>';
+}
+
 function esc(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -206,7 +219,8 @@ function renderDashboard() {
     kpiChip('Scaduti', k.scaduti, k.scaduti ? 'gest-kpi-err' : '') +
     kpiChip('Firme raccolte', k.raccolte + ' / ' + k.attese) +
     kpiChip('Completamento', k.pct + '%') +
-    kpiChip('Modelli in libreria', modelli.length);
+    kpiChip('Modelli in libreria', modelli.length) +
+    kpiChip('Modelli approvati', modelli.filter((m) => m.stato === 'approvato').length + ' / ' + modelli.length, 'gest-kpi-ok');
   const al = $('gest-kpi-alerts');
   al.innerHTML = k.alerts.map((a) => '<p class="gest-alert">' + esc(a) + '</p>').join('');
   const rows = $('gest-kpi-rows');
@@ -247,18 +261,62 @@ function renderModelli() {
   }
   wrap.innerHTML = '';
   for (const m of modelli) {
+    const parere = m.revisione && m.revisione.nome
+      ? '<span class="hint">' + esc(RUOLO_LABEL[m.revisione.ruolo] || 'Revisore') + ' ' + esc(m.revisione.nome) +
+        ' \u00b7 il ' + fmtDate(m.revisione.il) + (m.revisione.note ? ' \u00b7 \u201c' + esc(m.revisione.note) + '\u201d' : '') + '</span>'
+      : '';
     const row = document.createElement('div');
-    row.className = 'gest-row';
+    row.className = 'gest-row gest-row-modello';
     row.innerHTML =
       '<div class="gest-row-main"><strong>' + esc(m.name) + '</strong>' +
-      '<span class="hint">' + fmtSize(m.size) + ' \u00b7 aggiunto il ' + fmtDate(m.addedAt) + '</span></div>' +
-      '<div class="gest-row-actions">' +
+      '<span class="hint">' + fmtSize(m.size) + ' \u00b7 aggiunto il ' + fmtDate(m.addedAt) + '</span>' +
+      parere + '</div>' +
+      '<div class="gest-row-actions">' + badgeRevisione(m) +
       '<button class="btn btn-ghost gest-view" type="button">\ud83d\udc41\ufe0f Apri</button>' +
+      '<button class="btn btn-ghost gest-rev-toggle" type="button">\u2696\ufe0f Revisione</button>' +
       '<button class="btn btn-ghost gest-del" type="button">\ud83d\uddd1\ufe0f Rimuovi</button>' +
       '</div>';
+    const form = document.createElement('div');
+    form.className = 'gest-rev-form';
+    form.hidden = true;
+    form.innerHTML =
+      '<label>Professionista <input class="rev-nome" type="text" maxlength="80" placeholder="Nome e cognome"></label>' +
+      '<label>Ruolo <select class="rev-ruolo"><option value="avvocato">Avvocato</option><option value="commercialista">Commercialista</option></select></label>' +
+      '<label>Note del parere <textarea class="rev-note" maxlength="300" rows="2" placeholder="Esito della revisione, eventuali modifiche richieste\u2026"></textarea></label>' +
+      '<div class="gest-row-actions"><button class="btn btn-ghost rev-ok" type="button">\u2705 Approva per l\u2019uso</button>' +
+      '<button class="btn btn-ghost rev-no" type="button">\u270f\ufe0f Richiedi modifiche</button></div>';
+    row.appendChild(form);
+    row.querySelector('.gest-rev-toggle').addEventListener('click', () => { form.hidden = !form.hidden; });
+    row.querySelector('.rev-ok').addEventListener('click', () => revisionaModello(m, 'approvato', form));
+    row.querySelector('.rev-no').addEventListener('click', () => revisionaModello(m, 'modifiche', form));
     row.querySelector('.gest-view').addEventListener('click', () => viewModello(m.id, m.name));
     row.querySelector('.gest-del').addEventListener('click', () => deleteModello(m.id, m.name));
     wrap.appendChild(row);
+  }
+}
+
+async function revisionaModello(m, esito, box) {
+  const st = $('gest-status');
+  const nome = box.querySelector('.rev-nome').value.trim();
+  const ruolo = box.querySelector('.rev-ruolo').value;
+  const note = box.querySelector('.rev-note').value.trim();
+  if (nome.length < 2) { status(st, '\u274c Indica il nome del professionista che ha revisionato il modello.', 'err'); return; }
+  try {
+    const r = await gestFetch('/api/app/gestione/modelli/' + encodeURIComponent(m.id) + '/revisione', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ esito, ruolo, nome, note })
+    });
+    if (!r.ok) {
+      const err = new Error('Revisione non registrata.');
+      err.needLogin = r.status === 401;
+      throw err;
+    }
+    status(st, esito === 'approvato' ? '\u2705 Parere registrato: modello approvato per l\u2019uso.' : '\u270f\ufe0f Parere registrato: modello in bozza fino a nuove modifiche.', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
   }
 }
 
@@ -393,4 +451,4 @@ async function viewFinale(doc, name) {
   }
 }
 
-export { cambioPiano, deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, setGestTab, uploadModello, viewFinale, viewModello };
+export { cambioPiano, deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, revisionaModello, setGestTab, uploadModello, viewFinale, viewModello };
