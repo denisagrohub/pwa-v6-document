@@ -920,6 +920,82 @@ ok(gStore.list()[0].finale === true, 'gestione: documento marcato finale dopo l\
 ok(gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { nome: 'non-accettato' }) === undefined && gStore.list()[0].name === 'Contratto.pdf', 'gestione: meta senza name/totale non sovrascrive');
 
 
+console.log('\n[22c] Sign-as-a-Service: chiavi partner, envelope e webhook');
+
+const saas = require('../server/app-saas.js');
+
+const partners = saas.parsePartnersEnv(' formanext:v6sk_abc123:v6wh_seg1 , generali:v6sk_def456 , rotto , male:chiave-senza-prefix ');
+ok(partners.size === 2 && !!partners.get('formanext') && !!partners.get('generali'), 'saas: env partner letto (2 validi, scarti ignorati)');
+ok(partners.get('formanext').webhookSecret === 'v6wh_seg1' && partners.get('generali').webhookSecret === null, 'saas: webhook secret opzionale per partner');
+const saasAuth = saas.createPartnerAuth(partners);
+ok(saasAuth.configured() === true, 'saas: partner configurati');
+ok(saasAuth.authenticate('v6sk_abc123').ok && saasAuth.authenticate('v6sk_abc123').partnerId === 'formanext', 'saas: chiave valida autenticata col partner giusto');
+ok(!saasAuth.authenticate('v6sk_sbagliata').ok && !saasAuth.authenticate('').ok && !saasAuth.authenticate('no-prefix').ok, 'saas: chiave sbagliata/vuota/senza prefisso rifiutata');
+ok(saasAuth.authenticate('v6sk_abc123 ').ok, 'saas: spazi attorno alla chiave tollerati');
+
+const pdfEnv = Buffer.from('%PDF-envelope-test');
+const envOk = { name: 'Contratto Formanext', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'Antonio@Esempio.IT' }, { email: 'maria@esempio.it' }], days: 10, callbackUrl: 'https://formanext.example/hook', idempotencyKey: 'corso-42' };
+const envV = saas.validateEnvelopeInput(envOk);
+ok(envV.ok && envV.docSha256 === saas.sha256hex(pdfEnv) && envV.signers[0] === 'antonio@esempio.it', 'saas: envelope valida, sha256 del PDF, email minuscole');
+ok(envV.days === 10 && envV.callbackUrl === 'https://formanext.example/hook' && envV.idempotencyKey === 'corso-42', 'saas: giorni, callback e idempotenza conservati');
+ok(!saas.validateEnvelopeInput(null).ok && !saas.validateEnvelopeInput('x').ok && !saas.validateEnvelopeInput([]).ok, 'saas: corpo non-oggetto rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { name: '' })).ok, 'saas: nome mancante rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: [] })).ok, 'saas: zero firmatari rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: [{ email: 'a@e.it' }, { email: 'a@e.it' }] })).ok, 'saas: firmatario duplicato rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: [{ email: 'non-email' }] })).ok, 'saas: email non valida rifiutata');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: Array.from({ length: 11 }, (_, i) => ({ email: i + '@e.it' })) })).ok, 'saas: oltre ' + saas.SIGNERS_MAX + ' firmatari rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { pdfBase64: '###' })).ok, 'saas: PDF non decodificabile rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { days: 31 })).ok, 'saas: days > 30 rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { callbackUrl: 'http://insicuro.example/hook' })).ok, 'saas: callback non https rifiutato');
+
+let saasClock = T0;
+const envStore = saas.createEnvelopeStore(() => saasClock);
+const envCreata = envStore.create(envV, { partnerId: 'formanext', tokens: { 'antonio@esempio.it': 'tokA' }, urls: { 'antonio@esempio.it': 'https://sign/#invito=tokA' } });
+ok(envCreata.ok && envCreata.envelope.status === 'in_firma' && envCreata.envelope.signers.length === 2, 'saas: envelope creata in_firma con 2 firmatari');
+const envId = envCreata.envelope.id;
+ok(envStore.get(envId).signers[0].url === 'https://sign/#invito=tokA', 'saas: link firma per firmatario conservato');
+ok(envStore.findByKey('formanext', 'corso-42').id === envId, 'saas: idempotenza ritorna la envelope esistente');
+ok(envStore.findByKey('formanext', 'altro') === null && envStore.findByKey('generali', 'corso-42') === null, 'saas: idempotenza legata a partner e chiave');
+ok(envStore.byDoc(envV.docSha256).id === envId, 'saas: envelope ritrovata dallo sha del documento');
+saasClock = T0 + 3600000;
+const up1 = envStore.recordSignature(envV.docSha256, 'antonio@esempio.it');
+ok(up1.status === 'in_firma' && up1.signers[0].status === 'firmato' && up1.signers[0].signedAt === T0 + 3600000, 'saas: prima firma registrata, envelope ancora in_firma');
+ok(envStore.recordSignature(envV.docSha256, 'antonio@esempio.it').signers[0].signedAt === T0 + 3600000, 'saas: firma ripetuta non sovrascrive la data');
+const up2 = envStore.recordSignature(envV.docSha256, 'maria@esempio.it');
+ok(up2.status === 'completa' && up2.signers.every((s) => s.status === 'firmato'), 'saas: ultime firme -> envelope completa');
+ok(envStore.recordSignature('f'.repeat(64), 'x@e.it') === null, 'saas: firma su sha sconosciuto -> null');
+ok(envStore.list('formanext').length === 1 && envStore.list('generali').length === 0, 'saas: lista per partner');
+saasClock = T0 + 31 * 86400000;
+envStore.sweep();
+ok(envStore.sizes().envelopes === 0, 'saas: sweep scarta le envelope scadute');
+
+const piccolo = saas.createEnvelopeStore(() => saasClock);
+const envPic = saas.validateEnvelopeInput({ name: 'M', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it' }] });
+for (let i = 0; i < piccolo.MAX_PER_PARTNER; i++) piccolo.create(envPic, { partnerId: 'p' });
+ok(!piccolo.create(envPic, { partnerId: 'p' }).ok, 'saas: oltre il limite di envelope per partner rifiutato');
+ok(piccolo.create(envPic, { partnerId: 'altro' }).ok, 'saas: il limite e\u2019 per partner, non globale');
+
+const corpoHook = JSON.stringify({ event: 'envelope.completa', envelopeId: envId });
+const firmaHook = saas.webhookSignature('v6wh_seg1', corpoHook, 1700000000000);
+ok(/^t=1700000000000,v1=[a-f0-9]{64}$/.test(firmaHook), 'saas: header firma nel formato t=...,v1=...');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook, firmaHook, 1700000000000 + 1000).ok, 'saas: webhook verificato entro la tolleranza');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook, firmaHook, 1700000000000 + saas.WEBHOOK_TOLERANCE_MS + 1).reason === 'replay', 'saas: webhook fuori tolleranza rifiutato (replay)');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook.replace('completa', 'aggiornata'), firmaHook, 1700000000000).reason === 'firma', 'saas: corpo manomesso rifiutato');
+ok(saas.verifyWebhook('v6wh_altro', corpoHook, firmaHook, 1700000000000).reason === 'firma', 'saas: segreto diverso rifiutato');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook, 'header-assurdo').reason === 'header', 'saas: header malformato rifiutato');
+const pay = JSON.parse(saas.webhookPayload(up2, 'envelope.completa'));
+ok(pay.event === 'envelope.completa' && pay.docSha256 === envV.docSha256 && Array.isArray(pay.signers) && pay.signers.length === 2 && typeof pay.timestamp === 'string', 'saas: payload webhook completo (evento, sha, firmatari, timestamp)');
+
+const t22cAsync = (async () => {
+  const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
+  const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);
+  ok(r1.reason === 'protocollo', 'saas: dispatch su http rifiutato prima della connessione');
+  const r2 = await saas.dispatchWebhook('non-un-url', corpoHook, 'v6wh_seg1', httpMod);
+  ok(r2.reason === 'url', 'saas: dispatch su URL non valido rifiutato');
+  const r3 = await saas.dispatchWebhook('https://127.0.0.1:1/hook', corpoHook, 'v6wh_seg1');
+  ok(r3.ok === false, 'saas: dispatch verso destinazione irraggiungibile fallisce senza lanciare');
+})();
+
 console.log('\n[23] Invio allegati (/api/send): credenziale e anti-abuso');
 
 const sendMod = require('../server/app-send.js');
@@ -1374,7 +1450,7 @@ void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
 })();
 
-Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
+Promise.all([t22cAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

@@ -1,0 +1,137 @@
+# Sign-as-a-Service — firma documenti via API per piattaforme terze
+
+Contratto implementato dal server (`server/app-saas.js` + routing in `server/server.js`).
+Le piattaforme terze (LMS/HR/gestionali come Formanext) aprono **envelope di firma**:
+un PDF + l'elenco dei firmatari. Il motore riusa il flusso di inviti interno di V6 Sign
+(token firmati, verifica identità SPID/CIE opzionale, assemblaggio finale con
+certificato a catena di hash) e avvisa la piattaforma con **webhook firmati HMAC-SHA256**.
+
+## Configurazione (Render → Environment)
+
+| Variabile | Significato |
+| --- | --- |
+| `V6_SAS_PARTNERS` | `partnerId:apiKey:webhookSecret[,altro...]` — le chiavi API (`v6sk_…`) sono conservate solo come hash; il webhook secret (`v6wh_…`) serve per firmare le notifiche |
+| `APP_TOKEN_SECRET` | già presente: motore degli inviti interni |
+
+Se `V6_SAS_PARTNERS` manca, le API SaaS rispondono 503 (spente, il resto del server è invariato).
+
+## Autenticazione
+
+```
+Authorization: Bearer v6sk_xxx
+```
+
+Confronto a tempo costante sull'hash; la chiave in chiaro non è mai persistita.
+
+## API
+
+### POST `/api/saas/v1/envelopes` — apre una envelope
+
+```json
+{
+  "name": "Contratto Corso Sicurezza.pdf",
+  "pdfBase64": "<PDF AcroForm in base64, max 15 MB>",
+  "signers": [
+    { "email": "antonio@esempio.it" },
+    { "email": "maria@esempio.it" }
+  ],
+  "days": 15,
+  "callbackUrl": "https://lms.formanext.it/hook/v6sign",
+  "idempotencyKey": "corso-sicurezza-2026-42"
+}
+```
+
+| Campo | Vincoli |
+| --- | --- |
+| `name` | obbligatorio, max 120 caratteri |
+| `pdfBase64` | obbligatorio, `%PDF-`, max 15 MB |
+| `signers` | 1–10 email valide, senza duplicati |
+| `days` | 1–30 (default 30) |
+| `callbackUrl` | opzionale, https, max 500 caratteri |
+| `idempotencyKey` | opzionale, max 128: stessa chiave → stessa envelope (nessun duplicato) |
+
+Risposta `200`:
+
+```json
+{
+  "ok": true,
+  "envelope": {
+    "id": "993dabd14701bb5d",
+    "partnerId": "formanext",
+    "name": "Contratto Corso Sicurezza.pdf",
+    "docSha256": "<sha256 del PDF>",
+    "status": "in_firma",
+    "createdAt": 1765430000000,
+    "expiresAt": 1766639600000,
+    "callbackUrl": "https://lms.formanext.it/hook/v6sign",
+    "signers": [
+      { "email": "antonio@esempio.it", "status": "inviato", "signedAt": null, "url": "" }
+    ]
+  },
+  "signers": [
+    { "email": "antonio@esempio.it", "url": "https://www.v6impresa.it/sign/#invito=<token>" }
+  ]
+}
+```
+
+La piattaforma consegna ogni `url` al suo utente (link, QR, iframe): il firmatario
+apre la V6 Sign esistente — firma grafometrica, identità opzionale, nessun account.
+Errori: `400` validazione, `401` chiave, `409` limite (200 envelope attive per partner), `503` non configurato.
+
+### GET `/api/saas/v1/envelopes/:id` — rilegge lo stato
+
+Risposta: `{ ok, envelope }` con `status` (`in_firma` | `completa`) e i firmatari
+con `status` (`inviato` | `firmato`) e `signedAt`. `404` se l'id non esiste o
+appartiene a un altro partner.
+
+## Webhook (se `callbackUrl` e webhook secret sono configurati)
+
+POST verso la piattaforma con header:
+
+```
+X-V6-Signature: t=<ms>,v1=<hmac_sha256(segreto, "<t>.<corpo>")>
+```
+
+Verifica lato piattaforma (schema Stripe): rigettare se |now − t| > 5 minuti
+(replay) o se l'HMAC non corrisponde.
+
+Eventi:
+- `envelope.aggiornata` — a ogni firma apposta (snapshot envelope)
+- `envelope.completa` — tutte le firme apposte e documento finale assemblato
+
+Payload:
+
+```json
+{
+  "event": "envelope.completa",
+  "envelopeId": "993dabd14701bb5d",
+  "docSha256": "<sha256>",
+  "name": "Contratto Corso Sicurezza.pdf",
+  "status": "completa",
+  "signers": [
+    { "email": "antonio@esempio.it", "status": "firmato", "signedAt": 1765430500000 }
+  ],
+  "timestamp": "2026-12-11T22:45:00.000Z"
+}
+```
+
+Gli invii sono best-effort (timeout 10 s, nessun retry in v0): in caso di mancato
+ricevimento la piattaforma rilegge lo stato con GET. Nessuna PII oltre alle email
+firmatarie già note alla piattaforma.
+
+## Sicurezza e limiti
+
+- Chiavi API conservate solo come hash SHA-256; confronto `timingSafeEqual`.
+- Webhook firmati HMAC-SHA256 con anti-replay a 5 minuti.
+- Gli inviti interni portano `signers: N`: l'assemblaggio finale e il certificato
+  a catena di hash del server partono solo quando tutti hanno firmato.
+- Envelope in RAM volatile come gli inviti (su Render free un riavvio le svuota:
+  la piattaforma rilegge con GET e riapre se serve — l'idempotenza evita duplicati).
+- Identità SPID/CIE: in v0 l'invito SaaS non richiede la verifica d'identità;
+  l'estensione `requireIdentity` per envelope è prevista (campo `requireIdentity: true`).
+
+## Roadmap
+
+1. **v0 (questa)** — envelope, link firma, stato, webhook firmati. ✔
+2. **v1** — `requireIdentity` per envelope (SPID/CIE), retry webhook con backoff, lista envelope per partner (`GET /api/saas/v1/envelopes`).
+3. **v2** — brand whitelabel per partner (logo e dominio nella pagina di firma), rate limit per partner, dashboard partner in lettura.

@@ -17,6 +17,7 @@ const sendMod = require('./app-send.js');
 const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
+const saas = require('./app-saas.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -414,6 +415,64 @@ async function handleGestioneDocumentoFinale(req, res, sha) {
   return res.end(fin.bytes);
 }
 
+/* ---------- Sign-as-a-Service (API partner) ----------
+ * Le piattaforme terze aprono envelope di firma: un PDF + i firmatari. Il
+ * server minta un invito interno per firmatario (stesso motore dell'azienda)
+ * e restituisce i link di firma; la piattaforma li consegna ai suoi utenti.
+ * Gli esiti arrivano via webhook firmato HMAC o si rileggono con GET. */
+
+async function handleSaasCreate(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Motore di firma non configurato sul server (manca APP_TOKEN_SECRET)' });
+  }
+  const v = saas.validateEnvelopeInput(payload);
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const giaEsiste = saasEnvelopes.findByKey(auth.partnerId, v.idempotencyKey);
+  if (giaEsiste) return sendJson(res, 200, { ok: true, idempotente: true, envelope: giaEsiste });
+  const tokens = {};
+  const urls = {};
+  for (const email of v.signers) {
+    const minted = invite.mintInviteToken({
+      secret: APP_TOKEN_SECRET,
+      doc: v.docSha256,
+      name: v.name,
+      to: email,
+      fields: ['firma'],
+      days: v.days,
+      signers: v.signers.length
+    });
+    tokens[email] = minted.token;
+    urls[email] = invite.inviteLink(minted.token);
+  }
+  const shaGiaPresente = signedStore.base(v.docSha256);
+  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale: v.signers.length });
+  if (!shaGiaPresente) {
+    try {
+      fs.writeFileSync(inviteTmpPath(Object.values(tokens)[0].split('.')[0]), v.bytes);
+    } catch (_) { /* best-effort */ }
+  }
+  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls });
+  if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
+  console.log('SaaS: envelope ' + created.envelope.id + ' creata da ' + auth.partnerId + ' (' + v.signers.length + ' firmatari, ' + v.name + ')');
+  return sendJson(res, 200, { ok: true, envelope: created.envelope, signers: v.signers.map((email) => ({ email, url: urls[email] })) });
+}
+
+async function handleSaasStatus(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const env = saasEnvelopes.get(id);
+  if (!env || env.partnerId !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Envelope non trovata' });
+  return sendJson(res, 200, { ok: true, envelope: env });
+}
+
 function checkInviteToken(payload) {
   const check = invite.verifyInviteToken(payload && payload.token, APP_TOKEN_SECRET);
   if (!check.ok) return { status: 401, body: { ok: false, error: 'Invito non valido (' + check.reason + ')' } };
@@ -660,6 +719,8 @@ async function handleInviteSigned(req, res) {
     answers: san.answers,
     signs: san.signs
   }, Number(p.exp) || 0);
+  const saasEnv = saasEnvelopes.recordSignature(p.doc, p.to);
+  if (saasEnv) saasWebhookDispatch(saasEnv, 'envelope.aggiornata');
   const total = Math.max(Number(p.signers) || 1, 1);
   let finalReady = false;
   if (uploaded >= total) {
@@ -754,6 +815,11 @@ async function assembleFinal(docSha, docName) {
     line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
     const outBytes = Buffer.from(await doc.save());
     signedStore.setFinal(docSha, outBytes);
+    const saasEnvFinale = saasEnvelopes.byDoc(docSha);
+    if (saasEnvFinale) {
+      const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
+      if (aggiornato) saasWebhookDispatch(aggiornato, 'envelope.completa');
+    }
     /* Notifica finale: documento completo a tutti i firmatari e all'amministrazione. */
     if (EMAIL_READY) {
       const dest = [...new Set(signedStore.signers(docSha).map((s) => s.email)
@@ -1091,6 +1157,33 @@ const authFlowStore = invite.createAuthFlowStore();
 const praticaStore = pratiche.createPraticaStore();
 const signedStore = invite.createSignedStore();
 const modelStore = invite.createModelStore();
+
+/* Sign-as-a-Service: chiavi partner da env (V6_SAS_PARTNERS =
+ * "partnerId:apiKey:webhookSecret[,altro...]"), envelope in RAM. */
+const saasPartners = saas.createPartnerAuth(saas.parsePartnersEnv(process.env.V6_SAS_PARTNERS || ''));
+const saasEnvelopes = saas.createEnvelopeStore();
+
+function saasAuthOk(req, res) {
+  if (!saasPartners.configured()) {
+    sendJson(res, 503, { ok: false, error: 'Sign-as-a-Service non configurato sul server (manca V6_SAS_PARTNERS)' });
+    return null;
+  }
+  const auth = saasPartners.authenticate(bearerToken(req));
+  if (!auth.ok) {
+    sendJson(res, 401, { ok: false, error: 'Chiave API partner mancante o non valida' });
+    return null;
+  }
+  return auth;
+}
+
+function saasWebhookDispatch(envelope, event) {
+  const partner = saasPartners.get(envelope.partnerId);
+  if (!envelope.callbackUrl || !partner || !partner.webhookSecret) return;
+  const body = saas.webhookPayload(envelope, event);
+  saas.dispatchWebhook(envelope.callbackUrl, body, partner.webhookSecret).then((esito) => {
+    console.log('SaaS webhook ' + event + ' per ' + envelope.id + ' -> ' + envelope.partnerId + ': ' + (esito.ok ? 'inviato' : 'fallito (' + (esito.reason || esito.status) + ')'));
+  });
+}
 
 /* Libreria modelli: persistenza best-effort su /tmp (stesso approccio degli
  * inviti: indice JSON + un file per modello). Un riavvio puo' svuotare tutto
@@ -2458,6 +2551,13 @@ const server = http.createServer((req, res) => {
   const gestFinale = /^\/api\/app\/gestione\/documenti\/([0-9a-fA-F]{64})\/final$/.exec(pathname);
   if (gestFinale && req.method === 'GET') {
     return handleGestioneDocumentoFinale(req, res, gestFinale[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/envelopes') {
+    return handleSaasCreate(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasEnv = /^\/api\/saas\/v1\/envelopes\/([a-f0-9]{6,40})$/.exec(pathname);
+  if (saasEnv && req.method === 'GET') {
+    return handleSaasStatus(req, res, saasEnv[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });
