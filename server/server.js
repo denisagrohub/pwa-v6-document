@@ -437,6 +437,20 @@ async function handleSaasCreate(req, res) {
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
   const giaEsiste = saasEnvelopes.findByKey(auth.partnerId, v.idempotencyKey);
   if (giaEsiste) return sendJson(res, 200, { ok: true, idempotente: true, envelope: giaEsiste });
+  /* Quota del piano (finestra mobile): gratuita = 2 envelope/settimana. */
+  const pianoNome = saasRegistrazioni.piano(auth.partnerId) || 'enterprise';
+  const piano = saas.PIANI[pianoNome] || saas.PIANI.enterprise;
+  if (v.signers.length > piano.firmatariMax) {
+    return sendJson(res, 403, { ok: false, error: 'Piano ' + piano.nome + ': massimo ' + piano.firmatariMax + ' firmatari per envelope (richiesti ' + v.signers.length + ')' });
+  }
+  if (piano.envelopeSettimana > 0 || piano.envelopeMese > 0) {
+    const daTs = Date.now() - (piano.envelopeSettimana > 0 ? 7 : 30) * 86400000;
+    const limite = piano.envelopeSettimana > 0 ? piano.envelopeSettimana : piano.envelopeMese;
+    if (saasEnvelopes.conteggioPeriodo(auth.partnerId, daTs) >= limite) {
+      const periodo = piano.envelopeSettimana > 0 ? 'settimana' : 'mese';
+      return sendJson(res, 429, { ok: false, error: 'Piano ' + piano.nome + ': ' + limite + ' envelope a ' + periodo + ' esaurite. Passa a un piano superiore.' });
+    }
+  }
   const tokens = {};
   const urls = {};
   for (const email of v.signers) {
@@ -509,6 +523,7 @@ async function handleGestionePartners(req, res) {
     azienda: r.azienda,
     email: r.email,
     callbackUrl: r.callbackUrl,
+    piano: r.piano,
     stato: r.stato,
     createdAt: r.createdAt,
     chiave: 'v6sk_' + r.keyHash.slice(0, 8) + '\u2026'
@@ -523,6 +538,21 @@ async function handleGestionePartnerRevoca(req, res, partnerId) {
   salvaPartnerRegistrati();
   console.log('SaaS: partner revocato ' + revocato.partnerId + ' dall\u2019azienda');
   return sendJson(res, 200, { ok: true, partner: { partnerId: revocato.partnerId, stato: revocato.stato } });
+}
+
+async function handleGestionePartnerPiano(req, res, partnerId) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const aggiornato = saasRegistrazioni.setPiano(partnerId, payload && payload.piano);
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Partner non trovato o piano non valido' });
+  salvaPartnerRegistrati();
+  console.log('SaaS: piano di ' + partnerId + ' -> ' + aggiornato.piano);
+  return sendJson(res, 200, { ok: true, partner: { partnerId: aggiornato.partnerId, piano: aggiornato.piano } });
 }
 
 function checkInviteToken(payload) {
@@ -2639,6 +2669,10 @@ const server = http.createServer((req, res) => {
   const gestPartner = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})$/.exec(pathname);
   if (gestPartner && req.method === 'DELETE') {
     return handleGestionePartnerRevoca(req, res, gestPartner[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestPiano = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})\/piano$/.exec(pathname);
+  if (gestPiano && req.method === 'POST') {
+    return handleGestionePartnerPiano(req, res, gestPiano[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });

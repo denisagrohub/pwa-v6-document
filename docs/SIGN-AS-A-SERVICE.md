@@ -155,6 +155,7 @@ firmatarie già note alla piattaforma.
 
 | Piano | Prezzo indicativo | Included |
 | --- | --- | --- |
+| **Gratuito** | 0 € | 2 envelope/settimana (finestra mobile di 7 giorni), 1 firmatario per envelope, webhook incluso — attivazione self-service, è il piano di default |
 | **Starter** | 29 €/mese | 20 envelope/mese, 1 firmatario per envelope, webhook standard |
 | **Business** | 99 €/mese | 100 envelope/mese, fino a 10 firmatari, webhook, supporto prioritario |
 | **Enterprise** | da 499 €/mese | envelope illimitate, brand whitelabel, verifica identità SPID/CIE, SLA, DPIA per-tenant, onboarding dedicato |
@@ -168,4 +169,21 @@ archiviazione a lungo termine con evidenze firmate.
 
 1. **v0 (questa)** — envelope, link firma, stato, webhook firmati. ✔
 2. **v1** — `requireIdentity` per envelope (SPID/CIE), retry webhook con backoff, lista envelope per partner (`GET /api/saas/v1/envelopes`).
-3. **v2** — brand whitelabel per partner (logo e dominio nella pagina di firma), rate limit per partner, dashboard partner in lettura.
+3. **v2** — brand whitelabel per partner (logo e dominio nella pagina di firma), rate limit per partner, dashboard partner in lettura, fatturazione automatica dei piani (Stripe Billing) invece del cambio piano manuale dall'admin.
+
+### Quota piani (implementata server-side)
+
+La quota è applicata in `POST /api/saas/v1/envelopes` **prima** dell'idempotenza:
+
+| Piano | Quota envelope | Firmatari max |
+| --- | --- | --- |
+| `gratuita` | 2 / settimana (finestra mobile 7 giorni) | 1 |
+| `starter` | 20 / mese (finestra mobile 30 giorni) | 1 |
+| `business` | 100 / mese | 10 |
+| `enterprise` | illimitate | 10 |
+
+Quota esaurita → `429` con messaggio esplicito; troppo firmatari per il piano → `403`.
+Il partner `gratuita` è il default dell'attivazione self-service; il cambio piano
+è manuale dall'admin (Gestione → Partner API → selettore piano) fino alla
+fatturazione automatica. Le envelope contano dal momento di creazione (anche
+scadute, finché restano in RAM).

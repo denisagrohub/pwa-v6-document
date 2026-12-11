@@ -90,6 +90,16 @@ function createPartnerAuth(partners) {
 
 /* ---------- Registrazione self-service ---------- */
 
+/* Piani commerciali: quota envelope per periodo (finestra mobile) e massimo
+ * firmatari per envelope. 'gratuita' e' il piano di default dell'attivazione
+ * self-service; 'enterprise' non ha quota envelope (0 = illimitato). */
+const PIANI = {
+  gratuita: { nome: 'Gratuita', envelopeSettimana: 2, envelopeMese: 0, firmatariMax: 1 },
+  starter: { nome: 'Starter', envelopeSettimana: 0, envelopeMese: 20, firmatariMax: 1 },
+  business: { nome: 'Business', envelopeSettimana: 0, envelopeMese: 100, firmatariMax: 10 },
+  enterprise: { nome: 'Enterprise', envelopeSettimana: 0, envelopeMese: 0, firmatariMax: 10 }
+};
+
 const AZIENDA_MAX = 120;
 const RICHIERE_MAX_PER_EMAIL = 3;
 const RICHIERE_MAX_PER_IP = 5;
@@ -154,6 +164,7 @@ function createRegistrazioniStore(clock) {
       callbackUrl: rec.callbackUrl,
       keyHash: rec.keyHash,
       webhookSecret: rec.webhookSecret,
+      piano: rec.piano,
       stato: rec.stato,
       createdAt: rec.createdAt
     };
@@ -181,6 +192,7 @@ function createRegistrazioniStore(clock) {
         callbackUrl: input.callbackUrl || '',
         keyHash: sha256hex(chiavi.apiKey),
         webhookSecret: chiavi.webhookSecret,
+        piano: 'gratuita',
         stato: 'attiva',
         createdAt: now()
       };
@@ -193,6 +205,16 @@ function createRegistrazioniStore(clock) {
     get(partnerId) {
       const rec = partner.get(String(partnerId || ''));
       return rec ? row(rec) : null;
+    },
+    setPiano(partnerId, piano) {
+      const rec = partner.get(String(partnerId || ''));
+      if (!rec || !PIANI[piano]) return null;
+      rec.piano = piano;
+      return row(rec);
+    },
+    piano(partnerId) {
+      const rec = partner.get(String(partnerId || ''));
+      return rec ? rec.piano : null;
     },
     revoca(partnerId) {
       const rec = partner.get(String(partnerId || ''));
@@ -214,6 +236,7 @@ function createRegistrazioniStore(clock) {
           callbackUrl: String(r.callbackUrl || ''),
           keyHash: String(r.keyHash),
           webhookSecret: r.webhookSecret || null,
+          piano: PIANI[r.piano] ? r.piano : 'gratuita',
           stato: r.stato === 'revocata' ? 'revocata' : 'attiva',
           createdAt: Number(r.createdAt) || now()
         });
@@ -348,6 +371,13 @@ function createEnvelopeStore(clock) {
     get(id) {
       const rec = envelopes.get(String(id || ''));
       return rec ? summary(rec) : null;
+    },
+    conteggioPeriodo(partnerId, daTs) {
+      let n = 0;
+      for (const rec of envelopes.values()) {
+        if (rec.partnerId === partnerId && rec.createdAt >= daTs) n++;
+      }
+      return n;
     },
     byDoc(docSha256) {
       const sha = String(docSha256 || '').toLowerCase();
@@ -486,6 +516,7 @@ module.exports = {
   generaChiavi,
   slugifyPartnerId,
   validateEnvelopeInput,
+  PIANI,
   validateRegistrazioneInput,
   verifyWebhook,
   webhookPayload,

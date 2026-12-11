@@ -1020,6 +1020,36 @@ ok(regStore2.list().length === regRows.length && regStore2.list()[0].keyHash ===
 regStore2.hydrate([{ partnerId: 'rotto', keyHash: 'no' }]);
 ok(regStore2.sizes().partner === regRows.length, 'saas: hydrate scarta le righe malformate');
 
+/* Piani: quota gratuita 2/settimana e cambio piano */
+ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
+ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
+let qClock = T0;
+const qEnvelopes = saas.createEnvelopeStore(() => qClock);
+const qReg = saas.createRegistrazioniStore(() => qClock);
+const qChiavi = saas.generaChiavi();
+const qInput = { azienda: 'Quota SRL', email: 'quota@esempio.it' };
+const qRegRec = qReg.richiedi(qInput, '10.7.7.7', qChiavi);
+ok(qRegRec.partner.piano === 'gratuita', 'saas: il piano di default della registrazione e gratuità');
+const qPid = qRegRec.partner.partnerId;
+const qEnvInput = saas.validateEnvelopeInput({ name: 'Q.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'uno@esempio.it' }] });
+ok(qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok && qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok, 'saas: piano gratuito -> prime 2 envelope accettate');
+ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 2, 'saas: conteggio periodo = 2 nella finestra di 7 giorni');
+ok(!qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok === false, 'saas: la terza envelope viene comunque creata dallo store (la quota la applica il server)');
+qClock = T0 + 8 * 86400000;
+ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 0, 'saas: a finestra mobile scorsa le envelope vecchie escono dal conteggio (si riparte da zero)');
+qClock = T0 + 8 * 86400000 + 3600000;
+ok(qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok, 'saas: dopo la finestra mobile una nuova envelope e accettata');
+ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 1, 'saas: la nuova envelope rientra nella finestra e riconteggia');
+ok(qReg.setPiano(qPid, 'starter').piano === 'starter', 'saas: cambio piano a starter');
+ok(qReg.setPiano(qPid, 'piano-inesistente') === null, 'saas: piano sconosciuto rifiutato');
+qReg.setPiano(qPid, 'business');
+ok(qReg.piano(qPid) === 'business', 'saas: piano letto correttamente');
+ok(qReg.revoca(qPid).piano === 'business', 'saas: il piano resta nel record revocato (storico)');
+const qRows = qReg.serialize();
+const qReg2 = saas.createRegistrazioniStore(() => qClock);
+qReg2.hydrate(qRows);
+ok(qReg2.piano(qPid) === 'business', 'saas: il piano sopravvive al roundtrip di persistenza');
+
 const t22cAsync = (async () => {
   const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
   const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);

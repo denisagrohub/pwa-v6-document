@@ -112,17 +112,43 @@ function renderPartners() {
     row.className = 'gest-row';
     row.innerHTML =
       '<div class="gest-row-main"><strong>' + esc(p.azienda) + '</strong>' +
-      '<span class="hint">' + esc(p.email) + ' \u00b7 chiave ' + esc(p.chiave) + '</span>' +
+      '<span class="hint">' + esc(p.email) + ' \u00b7 chiave ' + esc(p.chiave) + ' \u00b7 piano ' + esc(PIANO_LABEL[p.piano] || p.piano) + '</span>' +
       '<span class="hint">Attivato il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' \u00b7 webhook configurato' : '') + '</span></div>' +
       '<div class="gest-row-actions">' +
       (p.stato === 'attiva'
-        ? '<span class="gest-badge gest-badge-ok">Attiva</span><button class="btn btn-ghost gest-revoca" type="button">Revoca</button>'
+        ? '<span class="gest-badge gest-badge-ok">Attiva</span>' +
+          '<select class="gest-piano" aria-label="Piano">' +
+          Object.keys(PIANO_QUOTA).map((k) => '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + PIANO_QUOTA[k] + '</option>').join('') +
+          '</select>' +
+          '<button class="btn btn-ghost gest-revoca" type="button">Revoca</button>'
         : '<span class="gest-badge gest-badge-err">Revocata</span>') +
       '</div>';
     if (p.stato === 'attiva') {
       row.querySelector('.gest-revoca').addEventListener('click', () => revocaPartner(p.partnerId, p.azienda));
+      row.querySelector('.gest-piano').addEventListener('change', (e) => cambioPiano(p.partnerId, e.target.value));
     }
     wrap.appendChild(row);
+  }
+}
+
+const PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
+const PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
+
+async function cambioPiano(partnerId, piano) {
+  const st = $('gest-status');
+  try {
+    const res = await gestFetch('/api/app/gestione/partners/' + encodeURIComponent(partnerId) + '/piano', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piano })
+    });
+    if (!res.ok) throw new Error('Cambio piano non riuscito');
+    status(st, '\ud83d\udcc8 Piano aggiornato a "' + (PIANO_LABEL[piano] || piano) + '".', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+    await refreshGestione();
   }
 }
 
@@ -367,4 +393,4 @@ async function viewFinale(doc, name) {
   }
 }
 
-export { deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, setGestTab, uploadModello, viewFinale, viewModello };
+export { cambioPiano, deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, setGestTab, uploadModello, viewFinale, viewModello };
