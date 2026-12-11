@@ -9,6 +9,8 @@ let tab = 'dashboard';
 let modelli = [];
 let documenti = [];
 let partners = [];
+let professionisti = [];
+let richieste = [];
 
 const RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
 
@@ -110,6 +112,8 @@ function renderTab() {
   renderModelli();
   renderDocumenti();
   renderPartners();
+  renderProfessionisti();
+  renderRichiesteRevisione();
 }
 
 function renderPartners() {
@@ -133,14 +137,36 @@ function renderPartners() {
           '<select class="gest-piano" aria-label="Piano">' +
           Object.keys(PIANO_QUOTA).map((k) => '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + PIANO_QUOTA[k] + '</option>').join('') +
           '</select>' +
+          '<button class="btn btn-ghost gest-checkout" type="button">\ud83d\udcb3 Abbonamento</button>' +
           '<button class="btn btn-ghost gest-revoca" type="button">Revoca</button>'
         : '<span class="gest-badge gest-badge-err">Revocata</span>') +
       '</div>';
     if (p.stato === 'attiva') {
       row.querySelector('.gest-revoca').addEventListener('click', () => revocaPartner(p.partnerId, p.azienda));
       row.querySelector('.gest-piano').addEventListener('change', (e) => cambioPiano(p.partnerId, e.target.value));
+      row.querySelector('.gest-checkout').addEventListener('click', () => apriCheckout(p.partnerId, row.querySelector('.gest-piano').value, p.azienda));
     }
     wrap.appendChild(row);
+  }
+}
+
+async function apriCheckout(partnerId, piano, azienda) {
+  const st = $('gest-status');
+  status(st, '\u23f3 Apro il checkout Stripe\u2026', 'info');
+  try {
+    const res = await gestFetch('/api/app/gestione/partners/' + encodeURIComponent(partnerId) + '/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piano })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.url) throw new Error(data.error || 'Checkout non disponibile');
+    status(st, '\ud83d\udcb3 Checkout "' + (PIANO_LABEL[piano] || piano) + '" per "' + azienda + '": completa il pagamento nella finestra aperta.', 'info');
+    const w = window.open(data.url, '_blank');
+    if (!w) location.href = data.url;
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
   }
 }
 
@@ -274,6 +300,7 @@ function renderModelli() {
       '<div class="gest-row-actions">' + badgeRevisione(m) +
       '<button class="btn btn-ghost gest-view" type="button">\ud83d\udc41\ufe0f Apri</button>' +
       '<button class="btn btn-ghost gest-rev-toggle" type="button">\u2696\ufe0f Revisione</button>' +
+      '<button class="btn btn-ghost gest-spinta-toggle" type="button">\ud83d\udce8 Invia a revisione</button>' +
       '<button class="btn btn-ghost gest-del" type="button">\ud83d\uddd1\ufe0f Rimuovi</button>' +
       '</div>';
     const form = document.createElement('div');
@@ -286,13 +313,124 @@ function renderModelli() {
       '<div class="gest-row-actions"><button class="btn btn-ghost rev-ok" type="button">\u2705 Approva per l\u2019uso</button>' +
       '<button class="btn btn-ghost rev-no" type="button">\u270f\ufe0f Richiedi modifiche</button></div>';
     row.appendChild(form);
-    row.querySelector('.gest-rev-toggle').addEventListener('click', () => { form.hidden = !form.hidden; });
+    const spinta = document.createElement('div');
+    spinta.className = 'gest-rev-form';
+    spinta.hidden = true;
+    spinta.innerHTML = professionisti.filter((p) => p.attivo !== false).length
+      ? '<label>Professionista <select class="spinta-prof">' +
+        professionisti.filter((p) => p.attivo !== false).map((p) => '<option value="' + p.id + '">' + esc(p.nome) + ' (' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + (p.categorie && p.categorie.length ? ' \u00b7 ' + esc(p.categorie.join(', ')) : '') + ')</option>').join('') +
+        '</select></label>' +
+        '<div class="gest-row-actions"><button class="btn btn-ghost spinta-ok" type="button">\ud83d\udce8 Spedisci il modello con notifica email</button></div>'
+      : '<p class="hint">Nessun professionista nel registro: aggiungilo nella sezione Professionisti partner qui sotto, poi torna qui per la spinta.</p>';
+    row.appendChild(spinta);
+    row.querySelector('.gest-rev-toggle').addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) spinta.hidden = true; });
+    row.querySelector('.gest-spinta-toggle').addEventListener('click', () => { spinta.hidden = !spinta.hidden; if (!spinta.hidden) form.hidden = true; });
+    const spintaOk = spinta.querySelector('.spinta-ok');
+    if (spintaOk) spintaOk.addEventListener('click', () => spintaRevisione(m, spinta.querySelector('.spinta-prof').value));
     row.querySelector('.rev-ok').addEventListener('click', () => revisionaModello(m, 'approvato', form));
     row.querySelector('.rev-no').addEventListener('click', () => revisionaModello(m, 'modifiche', form));
     row.querySelector('.gest-view').addEventListener('click', () => viewModello(m.id, m.name));
     row.querySelector('.gest-del').addEventListener('click', () => deleteModello(m.id, m.name));
     wrap.appendChild(row);
   }
+}
+
+async function spintaRevisione(m, professionistaId) {
+  const st = $('gest-status');
+  status(st, '\u23f3 Spedisco il modello al professionista\u2026', 'info');
+  try {
+    const res = await gestFetch('/api/app/gestione/modelli/' + encodeURIComponent(m.id) + '/revisione-richiesta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ professionistaId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Spinta non riuscita');
+    status(st, data.emailInviata
+      ? '\u2705 Modello "' + m.name + '" inviato: il professionista riceve il link del portale via email.'
+      : '\u26a0\ufe0f Richiesta creata ma email non inviata (SMTP non configurato): consegna a mano il link del portale.', data.emailInviata ? 'ok' : 'info');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+function renderProfessionisti() {
+  const wrap = $('gest-professionisti-list');
+  if (!wrap) return;
+  if (!professionisti.length) {
+    wrap.innerHTML = '<p class="hint">Nessun professionista: aggiungi avvocati e commercialisti partner per spingere loro i modelli da revisionare (ricevono il link del portale via email).</p>';
+    return;
+  }
+  wrap.innerHTML = '';
+  for (const p of professionisti) {
+    const row = document.createElement('div');
+    row.className = 'gest-row';
+    row.innerHTML =
+      '<div class="gest-row-main"><strong>' + esc(p.nome) + '</strong>' +
+      '<span class="hint">' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + ' \u00b7 ' + esc(p.email) + (p.categorie && p.categorie.length ? ' \u00b7 ' + esc(p.categorie.join(', ')) : '') + '</span></div>' +
+      '<div class="gest-row-actions"><button class="btn btn-ghost gest-prof-del" type="button">\ud83d\uddd1\ufe0f Rimuovi</button></div>';
+    row.querySelector('.gest-prof-del').addEventListener('click', () => rimuoviProfessionista(p.id, p.nome));
+    wrap.appendChild(row);
+  }
+}
+
+async function salvaProfessionista() {
+  const st = $('gest-status');
+  const dati = {
+    nome: $('gest-prof-nome').value.trim(),
+    ruolo: $('gest-prof-ruolo').value,
+    email: $('gest-prof-email').value.trim(),
+    categorie: $('gest-prof-categorie').value.split(',').map((c) => c.trim()).filter(Boolean)
+  };
+  if (dati.nome.length < 2 || !dati.email) { status(st, '\u274c Servono nome (min 2 caratteri) ed email valide.', 'err'); return; }
+  try {
+    const res = await gestFetch('/api/app/gestione/professionisti', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dati)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+    $('gest-prof-nome').value = '';
+    $('gest-prof-email').value = '';
+    $('gest-prof-categorie').value = '';
+    status(st, '\u2705 Professionista "' + data.professionista.nome + '" nel registro.', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+async function rimuoviProfessionista(id, nome) {
+  const st = $('gest-status');
+  if (!window.confirm('Rimuovere "' + nome + '" dal registro? Le richieste già inviate restano valide fino a scadenza.')) return;
+  try {
+    const res = await gestFetch('/api/app/gestione/professionisti/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!res.ok) throw new Error('Rimozione non riuscita');
+    status(st, '\ud83d\uddd1\ufe0f "' + nome + '" rimosso dal registro.', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+function renderRichiesteRevisione() {
+  const wrap = $('gest-richieste-list');
+  if (!wrap) return;
+  if (!richieste.length) {
+    wrap.innerHTML = '<p class="hint">Nessuna revisione spinta: usa "Invia a revisione" su un modello della libreria.</p>';
+    return;
+  }
+  const STATO_LABEL = { in_attesa: '\u23f3 In attesa del parere', sostituita: '\u21aa\ufe0f Sostituita (nuova versione del file)', eseguita: '\u2705 Parere rilasciato' };
+  wrap.innerHTML = richieste.slice(0, 10).map((r) =>
+    '<div class="gest-row"><div class="gest-row-main"><strong>' + esc(r.professionista && r.professionista.nome ? r.professionista.nome : 'Professionista') + '</strong>' +
+    '<span class="hint">creata il ' + fmtDate(r.creataIl) + (r.eseguitaIl ? ' \u00b7 parere il ' + fmtDate(r.eseguitaIl) : ' \u00b7 scade il ' + fmtDate(r.scadeIl)) + '</span></div>' +
+    '<div class="gest-row-actions"><span class="gest-badge">' + (STATO_LABEL[r.stato] || r.stato) + '</span></div></div>'
+  ).join('');
 }
 
 async function revisionaModello(m, esito, box) {
@@ -350,14 +488,18 @@ function renderDocumenti() {
 async function refreshGestione() {
   const st = $('gest-status');
   try {
-    const [m, d, p] = await Promise.all([
+    const [m, d, p, prof, rev] = await Promise.all([
       gestFetch('/api/app/gestione/modelli').then((r) => r.json()),
       gestFetch('/api/app/gestione/documenti').then((r) => r.json()),
-      gestFetch('/api/app/gestione/partners').then((r) => r.json()).catch(() => ({}))
+      gestFetch('/api/app/gestione/partners').then((r) => r.json()).catch(() => ({})),
+      gestFetch('/api/app/gestione/professionisti').then((r) => r.json()).catch(() => ({})),
+      gestFetch('/api/app/gestione/revisioni').then((r) => r.json()).catch(() => ({}))
     ]);
     modelli = m.modelli || [];
     documenti = d.documenti || [];
     partners = p.partners || [];
+    professionisti = prof.professionisti || [];
+    richieste = rev.richieste || [];
     renderTab();
   } catch (err) {
     if (err.needLogin) { renderGestione(); return; }

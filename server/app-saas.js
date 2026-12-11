@@ -552,6 +552,76 @@ function dispatchWebhook(url, body, secret, httpsMod) {
 const WEBHOOK_RETRY_RITARDI = [60000, 300000, 1800000];
 const WEBHOOK_NON_RITENTABILI = ['url', 'protocollo'];
 
+/* ---------- Billing (Stripe Checkout, v0) ----------
+ * I prezzi live vivono in Stripe: l'env STRIPE_PRICE_<PIANO> contiene il price
+ * ID di ogni piano vendibile online. Senza chiave o senza prezzi il billing
+ * e' spento e l'API risponde 503 con istruzioni (nessun crash, nessun
+ * fallimento silenzioso). Il webhook firma con lo schema Stripe ufficiale
+ * (t in secondi, HMAC su "t.corpo"). */
+const STRIPE_TOLLERANZA_MS = 300000;
+
+function verificaFirmaStripe(segreto, corpo, header, nowMs) {
+  const m = /^t=(\d+),v1=([a-f0-9]{64})$/.exec(String(header || ''));
+  if (!m) return { ok: false, reason: 'header' };
+  const ora = Number.isFinite(nowMs) ? nowMs : Date.now();
+  if (Math.abs(ora - Number(m[1]) * 1000) > STRIPE_TOLLERANZA_MS) return { ok: false, reason: 'replay' };
+  const atteso = crypto.createHmac('sha256', String(segreto || '')).update(m[1] + '.' + String(corpo || '')).digest('hex');
+  const a = Buffer.from(atteso);
+  const b = Buffer.from(m[2]);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'firma' };
+  return { ok: true };
+}
+
+function createStripeBilling(opts) {
+  const chiave = String((opts && opts.chiave) || '').trim();
+  const prezzoPerPiano = {};
+  const prezziRaw = (opts && opts.prezzi) || {};
+  for (const piano of Object.keys(prezziRaw)) {
+    const id = String(prezziRaw[piano] || '').trim();
+    if (id) prezzoPerPiano[piano] = id;
+  }
+  const fai = (opts && typeof opts.fetchImpl === 'function' && opts.fetchImpl) || fetch;
+  return {
+    configurato() {
+      return !!chiave && Object.keys(prezzoPerPiano).length > 0;
+    },
+    prezziDisponibili() {
+      return Object.keys(prezzoPerPiano);
+    },
+    async creaCheckout({ piano, partnerId, email, successoUrl, cancelUrl }) {
+      if (!chiave) return { ok: false, stato: 503, error: 'Stripe non configurato: imposta STRIPE_SECRET_KEY' };
+      const price = prezzoPerPiano[String(piano || '')];
+      if (!price) return { ok: false, stato: 400, error: 'Piano non vendibile online (serve STRIPE_PRICE_' + String(piano || '').toUpperCase() + '): ' + String(piano || '') };
+      if (!successoUrl || !cancelUrl) return { ok: false, stato: 400, error: 'URL di ritorno mancanti' };
+      const params = new URLSearchParams();
+      params.set('mode', 'subscription');
+      params.set('client_reference_id', String(partnerId || ''));
+      params.set('metadata[piano]', String(piano));
+      params.set('metadata[partnerId]', String(partnerId || ''));
+      params.set('success_url', String(successoUrl));
+      params.set('cancel_url', String(cancelUrl));
+      if (email) params.set('customer_email', String(email));
+      params.set('line_items[0][price]', price);
+      params.set('line_items[0][quantity]', '1');
+      let out;
+      try {
+        const res = await fai('https://api.stripe.com/v1/checkout/sessions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + chiave, 'content-type': 'application/x-www-form-urlencoded' },
+          body: params.toString()
+        });
+        out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, stato: 502, error: (out && out.error && out.error.message) || 'Stripe ' + res.status };
+        }
+      } catch (e) {
+        return { ok: false, stato: 502, error: 'Stripe non raggiungibile: ' + ((e && e.message) || 'rete') };
+      }
+      return { ok: true, id: out.id || null, url: out.url || null, customerId: out.customer || null };
+    }
+  };
+}
+
 function createWebhookQueue(opts) {
   const invia = (opts && opts.invia) || dispatchWebhook;
   const now = (opts && typeof opts.clock === 'function' && opts.clock) || Date.now;
@@ -655,6 +725,9 @@ module.exports = {
   PIANI,
   validateRegistrazioneInput,
   verifyWebhook,
+  verificaFirmaStripe,
+  STRIPE_TOLLERANZA_MS,
+  createStripeBilling,
   webhookPayload,
   webhookSignature
 };

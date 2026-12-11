@@ -901,6 +901,26 @@
         </div>
         <div id="gest-pane-modelli">
           <div class="card">
+            <h2>&#9878;&#65039; Professionisti partner</h2>
+            <p class="hint">Avvocati e commercialisti a cui spingere i modelli da revisionare: ricevono il link del portale via email e lasciano il parere tracciato (approvato o modifiche richieste).</p>
+            <div id="gest-professionisti-list"></div>
+            <div class="row gest-rev-form">
+              <input id="gest-prof-nome" type="text" maxlength="80" placeholder="Nome e cognome" aria-label="Nome del professionista">
+              <select id="gest-prof-ruolo" aria-label="Ruolo">
+                <option value="avvocato">Avvocato</option>
+                <option value="commercialista">Commercialista</option>
+              </select>
+              <input id="gest-prof-email" type="email" placeholder="Email" aria-label="Email del professionista">
+              <input id="gest-prof-categorie" type="text" maxlength="200" placeholder="Categorie (contratti, bilanci&#8230;)" aria-label="Categorie di competenza">
+              <button id="gest-prof-add" class="btn btn-primary">&#10133; Aggiungi</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>&#128230; Richieste di revisione</h2>
+            <p class="hint">Le ultime revisioni spinte ai professionisti e il loro stato.</p>
+            <div id="gest-richieste-list"></div>
+          </div>
+          <div class="card">
             <h2>&#128193; Modelli PDF dell&rsquo;azienda</h2>
             <p class="hint">I PDF compilabili caricati qui sono disponibili per l&rsquo;invio in firma dalla chat dei tavoli (compendio o tavolo aperto). Massimo 50 modelli, fino a 15 MB l&rsquo;uno.</p>
             <div id="gest-modelli-list"></div>

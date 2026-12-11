@@ -12,6 +12,10 @@ certificato a catena di hash) e avvisa la piattaforma con **webhook firmati HMAC
 | --- | --- |
 | `V6_SAS_PARTNERS` | `partnerId:apiKey:webhookSecret[,altro...]` — le chiavi API (`v6sk_…`) sono conservate solo come hash; il webhook secret (`v6wh_…`) serve per firmare le notifiche |
 | `APP_TOKEN_SECRET` | già presente: motore degli inviti interni |
+| `STRIPE_SECRET_KEY` | chiave segreta Stripe per il checkout degli abbonamenti partner (senza chiave il checkout risponde `503` e il cambio piano resta manuale dall'admin) |
+| `STRIPE_PRICE_STARTER` / `STRIPE_PRICE_BUSINESS` / `STRIPE_PRICE_ENTERPRISE` | price ID Stripe (`price_…`) dei tre canoni; senza il price del piano richiesto il checkout risponde `400` |
+| `STRIPE_WEBHOOK_SECRET` | secret per verificare la firma `t=…,v1=…` degli eventi Stripe sul corpo raw; senza secret l'endpoint webhook risponde `503` |
+| `STRIPE_TOLLERANZA_MS` | opzionale (default 300000): tolleranza sul timestamp dell'evento Stripe anti-replay |
 
 Se `V6_SAS_PARTNERS` manca, le API SaaS rispondono 503 (spente, il resto del server è invariato).
 
@@ -204,11 +208,37 @@ POST /api/app/gestione/modelli/:id/revisione
 `esito: 'modifiche'` riporta il modello in bozza mantenendo il parere visibile.
 Ruolo o nome mancanti/invalidi → `400`.
 
-**Flusso target (v1):** Sign spinge il modello al professionista partner per
-categoria documento (es. contratti → avvocato, bilanci/dichiarazioni →
-commercialista) con notifica e portale professionista; oggi il parere viene
-registrato dall'azienda in Gestione (V6 Sign → Libreria modelli → ⚖️ Revisione)
-con la piena tracciabilità di chi, quando e con quale esito.
+**Flusso v1 (implementato):** Sign spinge il modello al professionista partner
+con notifica email e portale professionista a token.
+
+1. L'azienda registra i professionisti in Gestione (⚙️ Professionisti partner:
+   nome, ruolo, email, categorie documento — max 50).
+2. Da Libreria modelli l'azienda invia il modello in revisione: nasce una
+   richiesta con token monouso (48 hex, conservato solo come hash sha256,
+   scadenza 14 giorni); un nuovo push sullo stesso modello sostituisce le
+   richieste in attesa precedenti (stato `sostituita`). L'azienda riceve il
+   link `/revisione.html?token=…` e il professionista riceve l'email con lo
+   stesso link (best-effort via SMTP/Brevo: senza SMTP configurato la spinta
+   va comunque a buon fine con `emailInviata: false`).
+3. Il professionista apre il portale, vede il PDF e lascia il parere: il
+   parere chiude la richiesta (monouso) e viene registrato nel meta del
+   modello con ruolo, nome ed esito — la stessa tracciabilità della revisione
+   manuale. Token falso, scaduto o già usato → `410`.
+
+Endpoint:
+
+| Endpoint | Accesso | Funzione |
+| --- | --- | --- |
+| `GET/POST /api/app/gestione/professionisti` | Bearer `v6-app` | lista e upsert professionista |
+| `DELETE /api/app/gestione/professionisti/:id` | Bearer `v6-app` | rimozione (le richieste restano tracciate) |
+| `GET /api/app/gestione/revisioni` | Bearer `v6-app` | registro richieste (ultime, senza token) |
+| `POST /api/app/gestione/modelli/:id/revisione-richiesta` | Bearer `v6-app` | spinta: `{professionistaId}` → richiesta + link portale + email |
+| `POST /api/revisione-esterna/leggi` | pubblico (token) | il portale legge modello + PDF da compilare |
+| `POST /api/revisione-esterna/parere` | pubblico (token) | il professionista registra il parere (monouso) |
+
+La revisione manuale dall'azienda (endpoint `…/revisione` qui sopra) resta
+disponibile come fallback: scrive lo stesso meta, quindi i due percorsi sono
+compatibili.
 
 **Pricing:** incluso nel canone Enterprise aziendale (è l'add-on che
 giustifica il salto di piano); per il SaaS a consumo, a prezzo per parere
@@ -219,8 +249,8 @@ condiviso col professionista partner.
 ## Roadmap
 
 1. **v0 (questa)** — envelope, link firma, stato, webhook firmati. ✔
-2. **v1** — `requireIdentity` per envelope (SPID/CIE), retry webhook con backoff, lista envelope per partner (`GET /api/saas/v1/envelopes`).
-3. **v2** — brand whitelabel per partner (logo e dominio nella pagina di firma), rate limit per partner, dashboard partner in lettura, fatturazione automatica dei piani (Stripe Billing) invece del cambio piano manuale dall'admin.
+2. **v1** — `requireIdentity` per envelope (SPID/CIE), retry webhook con backoff, lista envelope per partner (`GET /api/saas/v1/envelopes`). ✔ (retry e webhook firmati con backoff già attivi)
+3. **v2** — brand whitelabel per partner (logo e dominio nella pagina di firma), rate limit per partner, dashboard partner in lettura, portale partner self-service con checkout Stripe (v0 già attiva: `POST /api/app/gestione/partners/:id/checkout` apre una Checkout Session `mode=subscription` e l'evento `checkout.session.completed` aggiorna il piano via webhook firmato; senza `STRIPE_*` configurate tutto si degrada a cambio piano manuale dall'admin).
 
 ### Quota piani (implementata server-side)
 

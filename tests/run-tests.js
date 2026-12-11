@@ -1158,6 +1158,72 @@ const t22dAsync = (async () => {
   codaUnica.ferma();
 })();
 
+console.log('\n[22e] Professionisti, richieste di revisione e billing Stripe');
+
+const profClock = T0;
+const profReg = invite.createProfessionistiStore(() => profClock);
+ok(profReg.salva({ nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it', categorie: ['contratti', ' ', 'privacy'] }).ok, 'professionisti: record valido inserito con categorie ripulite');
+ok(!profReg.salva({ nome: 'X', ruolo: 'avvocato', email: 'x@y.it' }).ok && !profReg.salva({ nome: 'Mario Rossi', ruolo: 'notaio', email: 'm@y.it' }).ok && !profReg.salva({ nome: 'Mario Rossi', ruolo: 'avvocato', email: 'nope' }).ok, 'professionisti: scartati nome corto, ruolo inesistente, email invalida');
+const profRec = profReg.lista()[0];
+ok(profRec.nome === 'Carla Neri' && profRec.categorie.length === 2 && profReg.getAttivo(profRec.id).email === 'carla@studio.it', 'professionisti: il registro espone il professionista attivo');
+const profAgg = profReg.salva({ nome: 'Carla Neri Bianchi', ruolo: 'avvocato', email: 'carla@studio.it' }, profRec.id);
+ok(profAgg.ok && profReg.lista().length === 1 && profAgg.professionista.nome === 'Carla Neri Bianchi', 'professionisti: update in place con id (nessun duplicato)');
+const profReg2 = invite.createProfessionistiStore(() => profClock);
+ok(profReg2.hydrate(profReg.serialize()) === 1 && profReg2.getAttivo(profRec.id).nome === 'Carla Neri Bianchi' && profReg2.hydrate([{ id: 'zz', ruolo: 'avvocato', email: 'x@y.it' }]) === 0, 'professionisti: roundtrip di persistenza con scarto dei record non conformi');
+ok(profReg2.rimuovi(profRec.id) === true && profReg2.getAttivo(profRec.id) === null, 'professionisti: rimozione');
+
+const richClock = { ora: T0 };
+const richReg = invite.createRichiesteRevisioneStore(() => richClock.ora);
+const crea1 = richReg.crea('modello1', { id: 'p1', nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it' });
+ok(crea1.ok && /^[a-f0-9]{48}$/.test(crea1.token) && crea1.richiesta.stato === 'in_attesa' && crea1.richiesta.scadeIl === T0 + 14 * 86400000, 'richieste: token monouso e scadenza a 14 giorni');
+ok(richReg.crea('modello1', { id: 'p1', nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it' }).ok && richReg.lista().find((r) => r.id === crea1.richiesta.id).stato === 'sostituita', 'richieste: un nuovo push sullo stesso modello sostituisce quello in attesa');
+ok(richReg.valida('token-falso').motivo === 'non_valida', 'richieste: token sconosciuto rifiutato');
+richClock.ora = T0 + 20 * 86400000;
+ok(richReg.valida(crea1.token).motivo === 'non_valida', 'richieste: richiesta sostituita non e piu valida');
+richClock.ora = T0;
+const richScad = invite.createRichiesteRevisioneStore(() => richClock.ora);
+const creaScad = richScad.crea('modello0', { id: 'p0', nome: 'Anna Verdi', ruolo: 'avvocato', email: 'anna@studio.it' }, 1);
+richClock.ora = T0 + 2 * 86400000;
+ok(richScad.valida(creaScad.token).motivo === 'scaduta', 'richieste: token scaduto rifiutato');
+richClock.ora = T0;
+const richReg3 = invite.createRichiesteRevisioneStore(() => T0);
+const crea3 = richReg3.crea('modello2', { id: 'p2', nome: 'Marco Gialli', ruolo: 'commercialista', email: 'marco@studio.it' });
+ok(richReg3.valida(crea3.token).ok === true && richReg3.segnaEseguita(crea3.richiesta.id).stato === 'eseguita', 'richieste: token valido e parere segnato come eseguito');
+ok(richReg3.valida(crea3.token).motivo === 'eseguita', 'richieste: dopo il parere il token non vale piu');
+const richReg4 = invite.createRichiesteRevisioneStore(() => T0);
+ok(richReg4.hydrate(richReg3.serialize()) === 1 && richReg4.valida(crea3.token).motivo === 'eseguita', 'richieste: roundtrip di persistenza (token hashato, mai in chiaro)');
+
+const bill = saas.createStripeBilling({ chiave: 'sk_test_x', prezzi: { starter: 'price_starter' }, fetchImpl: async () => ({ ok: true, json: async () => ({ id: 'cs_1', url: 'https://checkout.stripe.com/c/1', customer: 'cus_1' }) }) });
+ok(bill.configurato() === true && JSON.stringify(bill.prezziDisponibili()) === JSON.stringify(['starter']), 'billing: configurato con chiave e almeno un prezzo');
+ok(saas.createStripeBilling({}).configurato() === false, 'billing: senza chiave e prezzi resta spento');
+const t22eAsync = (async () => {
+  let billOut = null;
+  const billConFetch = saas.createStripeBilling({
+    chiave: 'sk_test_x',
+    prezzi: { starter: 'price_starter' },
+    fetchImpl: async (url, opts) => {
+      billOut = { url, opts: opts || {} };
+      return { ok: true, json: async () => ({ id: 'cs_2', url: 'https://checkout.stripe.com/c/2' }) };
+    }
+  });
+  const ck = await billConFetch.creaCheckout({ piano: 'starter', partnerId: 'formanext-e2e-s-r-l', email: 'i@x.it', successoUrl: 'https://v6.it/?gestione', cancelUrl: 'https://v6.it/?gestione' });
+  ok(ck.ok === true && ck.url === 'https://checkout.stripe.com/c/2', 'billing: checkout creato con URL di Stripe');
+  ok(billOut.url === 'https://api.stripe.com/v1/checkout/sessions' && billOut.opts.headers.Authorization === 'Bearer sk_test_x', 'billing: chiamata API firmata con la chiave');
+  ok(new URLSearchParams(billOut.opts.body).get('mode') === 'subscription' && new URLSearchParams(billOut.opts.body).get('client_reference_id') === 'formanext-e2e-s-r-l' && new URLSearchParams(billOut.opts.body).get('metadata[piano]') === 'starter', 'billing: payload checkout con piano e partner nei metadata');
+  ok((await billConFetch.creaCheckout({ piano: 'enterprise', successoUrl: 'https://x', cancelUrl: 'https://x' })).stato === 400, 'billing: piano senza price ID configurato -> 400 con istruzioni');
+  ok((await billConFetch.creaCheckout({ piano: 'starter' })).stato === 400, 'billing: senza URL di ritorno -> 400');
+  ok((await saas.createStripeBilling({ prezzi: { starter: 'price_x' } }).creaCheckout({ piano: 'starter', successoUrl: 'https://x', cancelUrl: 'https://x' })).stato === 503, 'billing: senza chiave -> 503, mai crash');
+  const billRotto = saas.createStripeBilling({ chiave: 'sk_test_x', prezzi: { starter: 'price_x' }, fetchImpl: async () => { throw new Error('giu'); } });
+  ok((await billRotto.creaCheckout({ piano: 'starter', successoUrl: 'https://x', cancelUrl: 'https://x' })).stato === 502, 'billing: Stripe irraggiungibile -> 502 senza lanciare');
+})();
+
+const SW = (t, body, segreto) => 't=' + t + ',v1=' + require('crypto').createHmac('sha256', segreto).update(t + '.' + body).digest('hex');
+const corpoStripe = JSON.stringify({ id: 'evt_1', type: 'checkout.session.completed' });
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, SW(Math.floor(T0 / 1000), corpoStripe, 'whsec_x'), T0).ok === true, 'stripe: firma valida su timestamp in secondi');
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe + 'x', SW(Math.floor(T0 / 1000), corpoStripe, 'whsec_x'), T0).reason === 'firma', 'stripe: corpo manomesso rifiutato');
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, SW(Math.floor(T0 / 1000) - 1000, corpoStripe, 'whsec_x'), T0).reason === 'replay', 'stripe: evento piu vecchio di 5 minuti rifiutato (anti-replay)');
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, 't=abc,v1=zz', T0).reason === 'header', 'stripe: header malformato rifiutato');
+
 const t22cAsync = (async () => {
   const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
   const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);
@@ -1622,7 +1688,7 @@ void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
 })();
 
-Promise.all([t22cAsync, t22dAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

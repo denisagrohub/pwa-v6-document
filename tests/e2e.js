@@ -17,6 +17,8 @@ const { spawn } = require('child_process');
 fs.rmSync(path.join(os.tmpdir(), 'v6-saas-partner.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-modelli.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-saas-envelope.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-professionisti.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-richieste-revisione.json'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
@@ -126,6 +128,42 @@ function assert(cond, msg) {
   assert(docs.status === 200 && Array.isArray(docs.json().documenti), 'lista documenti -> array');
   const fin404 = await req('GET', '/api/app/gestione/documenti/' + 'f'.repeat(64) + '/final', null, tok);
   assert(fin404.status === 404, 'finale di sha sconosciuto -> 404');
+
+  /* [B2] Spinta al professionista: registro, push, portale a token e parere */
+  const profBad = await req('POST', '/api/app/gestione/professionisti', { nome: 'X', ruolo: 'avvocato', email: 'c@studio.it' }, tok);
+  assert(profBad.status === 400, 'professionista non valido -> 400');
+  const profAdd = await req('POST', '/api/app/gestione/professionisti',
+    { nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it', categorie: ['contratti'] }, tok);
+  assert(profAdd.status === 200 && profAdd.json().professionista && profAdd.json().professionista.id, 'professionista aggiunto al registro');
+  const profId = profAdd.json().professionista.id;
+  const profList = await req('GET', '/api/app/gestione/professionisti', null, tok);
+  assert(profList.status === 200 && profList.json().professionisti.length === 1, 'lista professionisti');
+
+  const spintaNoProf = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione-richiesta', { professionistaId: 'inventato' }, tok);
+  assert(spintaNoProf.status === 400, 'spinta con professionista inesistente -> 400');
+  const spinta = await req('POST', '/api/app/gestione/modelli/' + reUp.json().modello.id + '/revisione-richiesta', { professionistaId: profId }, tok);
+  assert(spinta.status === 200 && spinta.json().richiesta && spinta.json().link.includes('/revisione.html?token='),
+    'spinta del modello -> richiesta con link del portale (email best-effort nel sandbox)');
+  const tokenPortale = /token=([a-f0-9]+)/.exec(spinta.json().link)[1];
+
+  const leggiBad = await req('POST', '/api/revisione-esterna/leggi', { token: 'f'.repeat(48) });
+  assert(leggiBad.status === 410, 'portale con token falso -> 410');
+  const leggi = await req('POST', '/api/revisione-esterna/leggi', { token: tokenPortale });
+  assert(leggi.status === 200 && leggi.json().modello.name === 'Preventivo-e2e-v2.pdf' && leggi.json().professionista.nome === 'Carla Neri'
+    && leggi.json().pdfBase64.startsWith('JVBERi'), 'portale: token valido porta modello, professionista e PDF');
+  const parereBad = await req('POST', '/api/revisione-esterna/parere', { token: 'f'.repeat(48), esito: 'approvato' });
+  assert(parereBad.status === 410, 'parere con token falso -> 410');
+  const parere = await req('POST', '/api/revisione-esterna/parere', { token: tokenPortale, esito: 'approvato', note: 'Conforme al modello di riferimento' });
+  assert(parere.status === 200 && parere.json().stato === 'approvato', 'portale: parere approvato registrato');
+  const listRev = await req('GET', '/api/app/gestione/modelli', null, tok);
+  const rivisto = listRev.json().modelli.find((m) => m.id === reUp.json().modello.id);
+  assert(rivisto && rivisto.stato === 'approvato' && rivisto.revisione.nome === 'Carla Neri' && rivisto.revisione.note === 'Conforme al modello di riferimento',
+    'il parere del portale arriva sulla libreria con nome e note');
+  const richieste = await req('GET', '/api/app/gestione/revisioni', null, tok);
+  const eseguita = richieste.json().richieste.find((r) => r.stato === 'eseguita');
+  assert(eseguita && eseguita.professionista.ruolo === 'avvocato', 'registro richieste: la spinta risulta eseguita col parere');
+  const riuso = await req('POST', '/api/revisione-esterna/leggi', { token: tokenPortale });
+  assert(riuso.status === 410, 'portale: dopo il parere il token non vale piu (monouso)');
 
   /* [C] SaaS: envelope con partner da ambiente */
   const noKey = await req('POST', '/api/saas/v1/envelopes', {});

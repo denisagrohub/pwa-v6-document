@@ -405,6 +405,188 @@ async function handleGestioneDocumenti(req, res) {
   return sendJson(res, 200, { ok: true, documenti: signedStore.list() });
 }
 
+/* ─── Spinta al professionista (flusso v1) ───
+ * Registro professionisti, richieste di revisione e portale a token. */
+function baseAppUrl(req) {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
+  const proto = String(req.headers['x-forwarded-proto'] || (host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https'));
+  return proto + '://' + host;
+}
+
+async function handleGestioneProfessionisti(req, res) {
+  if (!accessOk(req, res)) return;
+  if (req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, professionisti: professionistiStore.lista() });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const salvato = professionistiStore.salva(payload, payload && payload.id);
+  if (!salvato.ok) return sendJson(res, 400, { ok: false, error: salvato.error });
+  salvaProfessionisti();
+  console.log('Gestione V6 Sign: professionista salvato ' + salvato.professionista.nome + ' (' + salvato.professionista.ruolo + ')');
+  return sendJson(res, 200, { ok: true, professionista: salvato.professionista });
+}
+
+async function handleGestioneProfessionistaRimozione(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!professionistiStore.rimuovi(id)) return sendJson(res, 404, { ok: false, error: 'Professionista non trovato' });
+  salvaProfessionisti();
+  return sendJson(res, 200, { ok: true });
+}
+
+async function handleGestioneRevisioni(req, res) {
+  if (!accessOk(req, res)) return;
+  return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista() });
+}
+
+async function handleGestioneModelloSpintaRevisione(req, res, id) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const rec = modelStore.get(id);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
+  const prof = professionistiStore.getAttivo(payload && payload.professionistaId);
+  if (!prof) return sendJson(res, 400, { ok: false, error: 'Professionista non trovato o disattivato' });
+  const creata = richiesteRevisione.crea(rec.id, prof);
+  if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
+  salvaRichiesteRevisione();
+  const link = baseAppUrl(req) + '/revisione.html?token=' + creata.token;
+  let emailInviata = false;
+  let emailErrore = null;
+  try {
+    await sendEmail({
+      from: SMTP_FROM,
+      to: prof.email,
+      subject: 'V6 Sign: documento da revisionare — ' + rec.name,
+      text: 'Buongiorno ' + prof.nome + ',\n\n' +
+        'e' + String.fromCharCode(232) + ' stato caricato un documento per la sua revisione su V6 Sign:\n' +
+        rec.name + '\n\n' +
+        'Apra qui per leggere il documento e lasciare il suo parere (valido 14 giorni):\n' + link + '\n\n' +
+        'Grazie.\nV6 Sign',
+      html: '<p>Buongiorno ' + prof.nome + ',</p><p>&#232; stato caricato un documento per la sua revisione su V6 Sign: <strong>' + rec.name + '</strong>.</p><p><a href="' + link + '">Apri il documento e lascia il parere</a> (valido 14 giorni).</p><p>V6 Sign</p>'
+    });
+    emailInviata = true;
+  } catch (e) {
+    emailErrore = e.message;
+  }
+  console.log('Gestione V6 Sign: modello "' + rec.name + '" spinto a ' + prof.nome + ' (' + prof.ruolo + ')' + (emailInviata ? ' con notifica email' : ' SENZA email (' + (emailErrore || 'trasporto assente') + ')'));
+  return sendJson(res, 200, { ok: true, richiesta: creata.richiesta, link, emailInviata });
+}
+
+/* Portale professionista: token monouso e a scadenza (hashato nel registro). */
+async function handleRevisioneEsternaLeggi(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = richiesteRevisione.valida(payload && payload.token);
+  if (!v.ok) return sendJson(res, 410, { ok: false, error: 'Richiesta di revisione ' + v.motivo });
+  const rec = modelStore.get(v.richiesta.modelloId);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non più presente nella libreria' });
+  return sendJson(res, 200, {
+    ok: true,
+    modello: { id: rec.id, name: rec.name, size: rec.size },
+    pdfBase64: rec.bytes.toString('base64'),
+    professionista: v.richiesta.professionista,
+    scadeIl: v.richiesta.scadeIl
+  });
+}
+
+async function handleRevisioneEsternaParere(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = richiesteRevisione.valida(payload && payload.token);
+  if (!v.ok) return sendJson(res, 410, { ok: false, error: 'Richiesta di revisione ' + v.motivo });
+  const rec = modelStore.get(v.richiesta.modelloId);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non più presente nella libreria' });
+  const aggiornato = modelStore.setRevisione(rec.id, {
+    esito: payload.esito,
+    ruolo: v.richiesta.professionista.ruolo,
+    nome: v.richiesta.professionista.nome,
+    note: payload.note
+  });
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Parere non valido: serve esito (approvato/modifiche)' });
+  salvaIndiceModelli();
+  richiesteRevisione.segnaEseguita(v.richiesta.id);
+  salvaRichiesteRevisione();
+  console.log('Portale professionista: parere ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + aggiornato.revisione.ruolo + ' ' + aggiornato.revisione.nome + ')');
+  return sendJson(res, 200, { ok: true, stato: aggiornato.stato });
+}
+
+/* Webhook Stripe: firma sul corpo RAW (t in secondi), poi aggiorna il piano. */
+async function handleStripeWebhook(req, res) {
+  const segreto = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!segreto) return sendJson(res, 503, { ok: false, error: 'Stripe non configurato (manca STRIPE_WEBHOOK_SECRET)' });
+  const corpoRaw = await readRawBody(req);
+  const check = saas.verificaFirmaStripe(segreto, corpoRaw, req.headers['stripe-signature']);
+  if (!check.ok) return sendJson(res, 400, { ok: false, error: 'Firma webhook non valida (' + check.reason + ')' });
+  let evt;
+  try {
+    evt = JSON.parse(corpoRaw);
+  } catch (_) {
+    return sendJson(res, 400, { ok: false, error: 'Evento non leggibile' });
+  }
+  const obj = (evt && evt.data && evt.data.object) || {};
+  if (evt.type === 'checkout.session.completed') {
+    const partnerId = String(obj.client_reference_id || (obj.metadata && obj.metadata.partnerId) || '');
+    const piano = obj.metadata && obj.metadata.piano;
+    const aggiornato = partnerId && piano ? saasRegistrazioni.setPiano(partnerId, piano) : null;
+    if (aggiornato) {
+      salvaPartnerRegistrati();
+      console.log('SaaS: piano di ' + partnerId + ' -> ' + aggiornato.piano + ' (Stripe)');
+    } else {
+      console.log('SaaS: checkout completato senza partner/piano riconosciuto');
+    }
+    return sendJson(res, 200, { ok: true, ricevuto: true });
+  }
+  if (evt.type === 'customer.subscription.deleted') {
+    const partnerId = String((obj.metadata && obj.metadata.partnerId) || '');
+    if (partnerId && saasRegistrazioni.setPiano(partnerId, 'gratuita')) {
+      salvaPartnerRegistrati();
+      console.log('SaaS: abbonamento annullato su Stripe, piano di ' + partnerId + ' -> gratuita');
+    }
+    return sendJson(res, 200, { ok: true, ricevuto: true });
+  }
+  return sendJson(res, 200, { ok: true, ricevuto: true });
+}
+
+async function handleGestionePartnerCheckout(req, res, partnerId) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const rec = saasRegistrazioni.list().find((p) => p.partnerId === partnerId);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Partner non trovato' });
+  const origine = baseAppUrl(req) + '/?gestione';
+  const esito = await stripeBilling.creaCheckout({
+    piano: payload && payload.piano,
+    partnerId,
+    email: rec.email,
+    successoUrl: origine,
+    cancelUrl: origine
+  });
+  if (!esito.ok) return sendJson(res, esito.stato || 502, { ok: false, error: esito.error });
+  console.log('SaaS: checkout ' + (payload && payload.piano) + ' aperto per ' + partnerId);
+  return sendJson(res, 200, { ok: true, url: esito.url });
+}
+
 async function handleGestioneDocumentoFinale(req, res, sha) {
   if (!accessOk(req, res)) return;
   const doc = String(sha || '').toLowerCase();
@@ -1314,6 +1496,30 @@ function salvaPartnerRegistrati() {
 caricaPartnerRegistrati();
 caricaEnvelopes();
 try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
+
+/* Professionisti partner e richieste di revisione: persistenza durabile
+ * (il registro dell'azienda non si svuota a ogni riavvio). */
+const professionistiStore = invite.createProfessionistiStore();
+const richiesteRevisione = invite.createRichiesteRevisioneStore();
+function salvaProfessionisti() {
+  persist.salvaJsonAtomico('v6-sign-professionisti.json', professionistiStore.serialize());
+}
+function salvaRichiesteRevisione() {
+  persist.salvaJsonAtomico('v6-sign-richieste-revisione.json', richiesteRevisione.serialize());
+}
+professionistiStore.hydrate(persist.leggiJson('v6-sign-professionisti.json') || []);
+richiesteRevisione.hydrate(persist.leggiJson('v6-sign-richieste-revisione.json') || []);
+
+/* Billing Stripe (Checkout + webhook): senza env resta spento e l'API
+ * risponde 503 con istruzioni. I prezzi live sono i price ID Stripe. */
+const stripeBilling = saas.createStripeBilling({
+  chiave: process.env.STRIPE_SECRET_KEY,
+  prezzi: {
+    starter: process.env.STRIPE_PRICE_STARTER,
+    business: process.env.STRIPE_PRICE_BUSINESS,
+    enterprise: process.env.STRIPE_PRICE_ENTERPRISE
+  }
+});
 
 function saasAuthOk(req, res) {
   if (!saasPartners.configured()) {
@@ -2408,27 +2614,31 @@ function serveStatic(req, res) {
   });
 }
 
-function readJsonBody(req) {
+function readRawBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > (maxBytes || MAX_BODY)) {
         reject(new Error('Payload troppo grande'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      } catch (_) {
-        reject(new Error('JSON non valido'));
-      }
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
+  });
+}
+
+function readJsonBody(req) {
+  return readRawBody(req).then((raw) => {
+    try {
+      return JSON.parse(raw);
+    } catch (_) {
+      throw new Error('JSON non valido');
+    }
   });
 }
 
@@ -2701,6 +2911,32 @@ const server = http.createServer((req, res) => {
   if (gestRevisione && req.method === 'POST') {
     return handleGestioneModelloRevisione(req, res, gestRevisione[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  const gestSpinta = /^\/api\/app\/gestione\/modelli\/([a-f0-9]{6,32})\/revisione-richiesta$/.exec(pathname);
+  if (gestSpinta && req.method === 'POST') {
+    return handleGestioneModelloSpintaRevisione(req, res, gestSpinta[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/professionisti') {
+    return handleGestioneProfessionisti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/professionisti') {
+    return handleGestioneProfessionisti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestProf = /^\/api\/app\/gestione\/professionisti\/([a-f0-9]{6,32})$/.exec(pathname);
+  if (gestProf && req.method === 'DELETE') {
+    return handleGestioneProfessionistaRimozione(req, res, gestProf[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/revisioni') {
+    return handleGestioneRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/revisione-esterna/leggi') {
+    return handleRevisioneEsternaLeggi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/revisione-esterna/parere') {
+    return handleRevisioneEsternaParere(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/stripe/webhook') {
+    return handleStripeWebhook(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -2728,6 +2964,10 @@ const server = http.createServer((req, res) => {
   const gestPiano = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})\/piano$/.exec(pathname);
   if (gestPiano && req.method === 'POST') {
     return handleGestionePartnerPiano(req, res, gestPiano[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestCheckout = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})\/checkout$/.exec(pathname);
+  if (gestCheckout && req.method === 'POST') {
+    return handleGestionePartnerCheckout(req, res, gestCheckout[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET') return serveStatic(req, res);
   sendJson(res, 405, { error: 'Metodo non consentito' });

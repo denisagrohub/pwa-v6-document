@@ -10,7 +10,7 @@ import { addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWare
 import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
-import { loginGestione, logoutGestione, refreshGestione, renderGestione, setGestTab, uploadModello } from './gestione.js';
+import { loginGestione, logoutGestione, refreshGestione, renderGestione, salvaProfessionista, setGestTab, uploadModello } from './gestione.js';
 import { addParty, profileSave } from './profile.js';
 
 /* ---------- init ---------- */
@@ -22,6 +22,7 @@ function bind() {
   $('gest-tab-modelli').addEventListener('click', () => setGestTab('modelli'));
   $('gest-tab-documenti').addEventListener('click', () => setGestTab('documenti'));
   $('gest-add-modello').addEventListener('click', () => $('gest-file-input').click());
+  $('gest-prof-add').addEventListener('click', salvaProfessionista);
   $('gest-file-input').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0];
     e.target.value = '';

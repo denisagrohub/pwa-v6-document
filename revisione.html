@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6 Sign — Revisione professionista</title>
+<style>
+  :root { --blu:#0f2a43; --oro:#c9a227; --bordo:#e3e8ef; --errore:#b3261e; --ok:#1e7d43; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'Segoe UI',system-ui,-apple-system,sans-serif; background:#f4f6f9; color:var(--blu); }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  .badge { display:inline-flex; align-items:center; gap:8px; background:var(--blu); color:#fff; padding:6px 14px; border-radius:999px; font-size:13px; letter-spacing:.4px; }
+  .badge b { color: var(--oro); }
+  h1 { font-size: 24px; margin: 18px 0 6px; }
+  .sotto { color:#5b6b7c; margin:0 0 22px; font-size:14px; }
+  .card { background:#fff; border:1px solid var(--bordo); border-radius:14px; padding:20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(15,42,67,.06); }
+  .etichetta { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:#5b6b7c; margin-bottom:4px; }
+  .valore { font-size:16px; font-weight:600; }
+  .pdf { width:100%; height:640px; border:1px solid var(--bordo); border-radius:10px; background:#525659; }
+  label { display:block; font-size:14px; font-weight:600; margin:14px 0 6px; }
+  select, textarea { width:100%; padding:10px 12px; border:1px solid var(--bordo); border-radius:8px; font-size:15px; font-family:inherit; }
+  textarea { min-height:90px; resize:vertical; }
+  .esiti { display:flex; gap:10px; margin-top:14px; }
+  .esiti button { flex:1; padding:12px 10px; border-radius:10px; border:1px solid var(--bordo); background:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+  .esiti .ok { border-color:var(--ok); color:var(--ok); }
+  .esiti .mod { border-color:#b97a00; color:#8a5b00; }
+  .esiti button:hover { background:#f8f9fb; }
+  .nota-errore { color:var(--errore); font-size:14px; margin-top:10px; display:none; }
+  .stato { text-align:center; padding:32px 20px; }
+  .stato .icona { font-size:44px; }
+  .stato h2 { margin:12px 0 6px; }
+  .stato p { color:#5b6b7c; margin:0; }
+  .nascondi { display:none; }
+  .pie { margin-top:26px; text-align:center; font-size:12px; color:#8a97a5; }
+  .avviso { background:#fdf6e3; border:1px solid #ecd9a0; color:#6b5410; border-radius:8px; padding:10px 12px; font-size:13px; margin-bottom:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div><span class="badge">V6 <b>Sign</b> · Revisione professionale</span></div>
+  <h1>Revisione del documento</h1>
+  <p class="sotto">Area riservata al professionista: lettura del documento e rilascio del parere.</p>
+
+  <div id="blocco-caricamento" class="card stato"><div class="icona">⏳</div><h2>Verifica del collegamento…</h2></div>
+
+  <div id="blocco-errore" class="card stato nascondi"><div class="icona">🔒</div><h2 id="errore-titolo">Richiesta non valida</h2><p id="errore-testo">Il link non è più valido. Chiedete un nuovo invito da V6 Sign.</p></div>
+
+  <div id="blocco-parere" class="nascondi">
+    <div class="avviso">Il parere è registrato con il vostro nome, ruolo e data: è tracciato in modo permanente nella libreria del documento. Ogni nuovo caricamento del file richiederà una nuova revisione.</div>
+    <div class="card">
+      <div style="display:flex; gap:28px; flex-wrap:wrap;">
+        <div><div class="etichetta">Documento</div><div class="valore" id="nome-modello">—</div></div>
+        <div><div class="etichetta">Ruolo richiesto</div><div class="valore" id="ruolo-prof">—</div></div>
+        <div><div class="etichetta">Scadenza</div><div class="valore" id="scadenza">—</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="etichetta">Documento da revisionare</div>
+      <iframe id="pdf-frame" class="pdf" title="Documento PDF"></iframe>
+    </div>
+    <div class="card">
+      <label for="esito">Esito della revisione</label>
+      <select id="esito">
+        <option value="approvato">✅ Approvato — pronto per l'uso</option>
+        <option value="modifiche">✏️ Da modificare — resta in bozza</option>
+      </select>
+      <label for="note">Note del parere</label>
+      <textarea id="note" maxlength="300" placeholder="Osservazioni, condizioni, riferimenti normativi… (max 300 caratteri)"></textarea>
+      <div class="nota-errore" id="errore-parere"></div>
+      <div class="esiti">
+        <button class="ok" onclick="invia('approvato')">Firma approvato</button>
+        <button class="mod" onclick="invia('modifiche')">Invia con modifiche richieste</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="blocco-fine" class="card stato nascondi">
+    <div class="icona" id="fine-icona">✅</div>
+    <h2 id="fine-titolo">Parere registrato</h2>
+    <p id="fine-testo">Il documento è stato aggiornato in V6 Sign con il vostro parere.</p>
+  </div>
+
+  <div class="pie">V6 Sign — firma e revisione dei documenti aziendali. Il parere è una valutazione professionale tracciata, non sostituisce la certificazione legale del documento.</div>
+</div>
+<script>
+(function () {
+  var token = new URLSearchParams(location.search).get('token') || '';
+  var D = function (ms) { return new Date(ms).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' }); };
+  function mostraErrore(titolo, testo) {
+    document.getElementById('blocco-caricamento').classList.add('nascondi');
+    document.getElementById('errore-titolo').textContent = titolo;
+    document.getElementById('errore-testo').textContent = testo;
+    document.getElementById('blocco-errore').classList.remove('nascondi');
+  }
+  fetch('/api/revisione-esterna/leggi', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: token })
+  }).then(function (r) { return r.json().then(function (j) { return { stato: r.status, j: j }; }); }).then(function (out) {
+    if (out.stato !== 200 || !out.j || !out.j.ok) {
+      var motivo = (out.j && out.j.error) || 'non valida';
+      mostraErrore(motivo.indexOf('scaduta') >= 0 ? 'Richiesta scaduta' : 'Richiesta non valida', 'Il link non è più valido (' + motivo + '). Chiedete un nuovo invito da V6 Sign.');
+      return;
+    }
+    document.getElementById('blocco-caricamento').classList.add('nascondi');
+    document.getElementById('blocco-parere').classList.remove('nascondi');
+    document.getElementById('nome-modello').textContent = out.j.modello.name;
+    document.getElementById('ruolo-prof').textContent = out.j.professionista.ruolo === 'avvocato' ? '⚖️ Avvocato' : '🧮 Commercialista';
+    document.getElementById('scadenza').textContent = D(out.j.scadeIl);
+    document.getElementById('pdf-frame').src = 'data:application/pdf;base64,' + out.j.pdfBase64;
+  }).catch(function () { mostraErrore('Connessione non riuscita', 'Riprova tra poco.'); });
+
+  window.invia = function (esito) {
+    var err = document.getElementById('errore-parere');
+    err.style.display = 'none';
+    fetch('/api/revisione-esterna/parere', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token, esito: esito, note: document.getElementById('note').value })
+    }).then(function (r) { return r.json().then(function (j) { return { stato: r.status, j: j }; }); }).then(function (out) {
+      if (out.stato !== 200 || !out.j || !out.j.ok) {
+        err.textContent = (out.j && out.j.error) || 'Invio non riuscito.';
+        err.style.display = 'block';
+        return;
+      }
+      document.getElementById('blocco-parere').classList.add('nascondi');
+      document.getElementById('fine-icona').textContent = esito === 'approvato' ? '✅' : '✏️';
+      document.getElementById('fine-titolo').textContent = esito === 'approvato' ? 'Documento approvato' : 'Modifiche richieste';
+      document.getElementById('fine-testo').textContent = esito === 'approvato'
+        ? 'Il modello è ora APPROVATO in V6 Sign: pronto per essere compilato e mandato in firma.'
+        : 'Il modello resta in BOZZA: l\'azienda vedrà le vostre note e ricaricherà il documento corretto.';
+      document.getElementById('blocco-fine').classList.remove('nascondi');
+      window.scrollTo(0, 0);
+    }).catch(function () {
+      err.textContent = 'Connessione non riuscita: riprova tra poco.';
+      err.style.display = 'block';
+    });
+  };
+})();
+</script>
+</body>
+</html>

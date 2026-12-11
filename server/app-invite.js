@@ -400,6 +400,175 @@ function sanitizeRevisione(raw) {
   };
 }
 
+/* ─── Registro professionisti partner (revisione documenti) ───
+ * L'azienda (o V6) tiene l'elenco dei professionisti a cui spingere i modelli
+ * da revisionare: ruolo (avvocato/commercialista), email per la notifica e
+ * categorie di competenza (es. 'contratti', 'bilanci'). La spinta v1 crea una
+ * richiesta con token monouso e a scadenza per il portale professionista. */
+const PROFESSIONISTI_MAX = 50;
+const PROFESSIONISTA_NOME_MAX = 80;
+const PROFESSIONISTA_CATEGORIE_MAX = 5;
+const PROFESSIONISTA_CATEGORIA_MAX = 40;
+const RICHIESTE_REVISIONE_MAX = 500;
+const RICHIESTA_REVISIONE_GIORNI = 14;
+
+function emailValida(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '').trim());
+}
+
+function createProfessionistiStore(clock) {
+  const elenco = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sanitize(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const nome = String(raw.nome || '').trim().slice(0, PROFESSIONISTA_NOME_MAX);
+    const ruolo = String(raw.ruolo || '').trim().toLowerCase();
+    if (nome.length < 2 || !REVISIONE_RUOLI.includes(ruolo)) return null;
+    const email = String(raw.email || '').trim().toLowerCase();
+    if (!emailValida(email)) return null;
+    const categorie = Array.isArray(raw.categorie)
+      ? raw.categorie.map((c) => String(c || '').trim().slice(0, PROFESSIONISTA_CATEGORIA_MAX)).filter(Boolean).slice(0, PROFESSIONISTA_CATEGORIE_MAX)
+      : [];
+    return { nome, ruolo, email, categorie };
+  }
+  function view(rec) {
+    return { id: rec.id, nome: rec.nome, ruolo: rec.ruolo, email: rec.email, categorie: rec.categorie, attivo: rec.attivo, creatoIl: rec.creatoIl };
+  }
+  return {
+    salva(raw, id) {
+      const dati = sanitize(raw);
+      if (!dati) return { ok: false, error: 'Professionista non valido: servono nome (min 2), ruolo (avvocato/commercialista) ed email' };
+      if (!id && elenco.size >= PROFESSIONISTI_MAX) return { ok: false, error: 'Registro pieno: massimo ' + PROFESSIONISTI_MAX + ' professionisti' };
+      let rec = id ? elenco.get(String(id)) : null;
+      if (!rec) {
+        if (elenco.size >= PROFESSIONISTI_MAX) return { ok: false, error: 'Registro pieno: massimo ' + PROFESSIONISTI_MAX + ' professionisti' };
+        rec = { id: crypto.randomBytes(6).toString('hex'), creatoIl: now(), attivo: true };
+        elenco.set(rec.id, rec);
+      }
+      Object.assign(rec, dati);
+      return { ok: true, professionista: view(rec) };
+    },
+    lista() {
+      return [...elenco.values()].sort((a, b) => b.creatoIl - a.creatoIl).map(view);
+    },
+    getAttivo(id) {
+      const rec = elenco.get(String(id || ''));
+      return rec && rec.attivo ? rec : null;
+    },
+    rimuovi(id) {
+      return elenco.delete(String(id || ''));
+    },
+    serialize() {
+      return [...elenco.values()].map((r) => ({ id: r.id, nome: r.nome, ruolo: r.ruolo, email: r.email, categorie: r.categorie, attivo: r.attivo, creatoIl: r.creatoIl }));
+    },
+    hydrate(rows) {
+      let n = 0;
+      for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || !/^[a-f0-9]{6,32}$/.test(String(r.id || '')) || !REVISIONE_RUOLI.includes(r.ruolo) || !emailValida(r.email)) continue;
+        if (elenco.size >= PROFESSIONISTI_MAX) break;
+        elenco.set(String(r.id), {
+          id: String(r.id),
+          nome: String(r.nome || '').trim().slice(0, PROFESSIONISTA_NOME_MAX) || 'Professionista',
+          ruolo: r.ruolo,
+          email: String(r.email).trim().toLowerCase(),
+          categorie: Array.isArray(r.categorie) ? r.categorie.slice(0, PROFESSIONISTA_CATEGORIE_MAX).map((c) => String(c).slice(0, PROFESSIONISTA_CATEGORIA_MAX)) : [],
+          attivo: r.attivo !== false,
+          creatoIl: Number.isFinite(r.creatoIl) ? r.creatoIl : now()
+        });
+        n += 1;
+      }
+      return n;
+    }
+  };
+}
+
+/* Richieste di revisione spinte a un professionista: il token (hashato nel
+ * registro) apre il portale professionista; a scadenza o dopo il parere non
+ * vale piu'. Un nuovo push sullo stesso modello invalida le richieste aperte
+ * precedenti: vale l'ultima versione del byte. */
+function createRichiesteRevisioneStore(clock) {
+  const richieste = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  const hash = (token) => crypto.createHash('sha256').update(String(token || '')).digest('hex');
+  function view(rec) {
+    return { id: rec.id, modelloId: rec.modelloId, professionistaId: rec.professionistaId, professionista: rec.professionista, stato: rec.stato, creataIl: rec.creataIl, scadeIl: rec.scadeIl, eseguitaIl: rec.eseguitaIl || null };
+  }
+  return {
+    crea(modelloId, professionista, giorni) {
+      if (richieste.size >= RICHIESTE_REVISIONE_MAX) {
+        for (const [k, r] of richieste) {
+          if (r.scadeIl < now() || r.stato !== 'in_attesa') richieste.delete(k);
+        }
+        if (richieste.size >= RICHIESTE_REVISIONE_MAX) return { ok: false, error: 'Troppe richieste di revisione aperte' };
+      }
+      for (const [k, r] of richieste) {
+        if (r.modelloId === modelloId && r.stato === 'in_attesa') {
+          r.stato = 'sostituita';
+        }
+      }
+      const gg = Number(giorni) > 0 ? Number(giorni) : RICHIESTA_REVISIONE_GIORNI;
+      const token = crypto.randomBytes(24).toString('hex');
+      const rec = {
+        id: crypto.randomBytes(6).toString('hex'),
+        modelloId: String(modelloId || ''),
+        professionistaId: String(professionista.id || ''),
+        professionista: { nome: professionista.nome, ruolo: professionista.ruolo, email: professionista.email },
+        tokenHash: hash(token),
+        stato: 'in_attesa',
+        creataIl: now(),
+        scadeIl: now() + gg * 86400000,
+        eseguitaIl: null
+      };
+      richieste.set(rec.id, rec);
+      return { ok: true, token, richiesta: view(rec) };
+    },
+    lista() {
+      return [...richieste.values()].sort((a, b) => b.creataIl - a.creataIl).map(view);
+    },
+    valida(token) {
+      const h = hash(token);
+      for (const r of richieste.values()) {
+        if (r.tokenHash === h) {
+          if (r.stato !== 'in_attesa') return { ok: false, motivo: r.stato === 'eseguita' ? 'eseguita' : 'non_valida' };
+          if (r.scadeIl < now()) return { ok: false, motivo: 'scaduta' };
+          return { ok: true, richiesta: r };
+        }
+      }
+      return { ok: false, motivo: 'non_valida' };
+    },
+    segnaEseguita(id) {
+      const r = richieste.get(String(id || ''));
+      if (!r) return null;
+      r.stato = 'eseguita';
+      r.eseguitaIl = now();
+      return view(r);
+    },
+    serialize() {
+      return [...richieste.values()].map((r) => ({ id: r.id, modelloId: r.modelloId, professionistaId: r.professionistaId, professionista: r.professionista, tokenHash: r.tokenHash, stato: r.stato, creataIl: r.creataIl, scadeIl: r.scadeIl, eseguitaIl: r.eseguitaIl }));
+    },
+    hydrate(rows) {
+      let n = 0;
+      for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || !/^[a-f0-9]{6,32}$/.test(String(r.id || '')) || !/^[a-f0-9]{64}$/.test(String(r.tokenHash || ''))) continue;
+        if (richieste.size >= RICHIESTE_REVISIONE_MAX) break;
+        richieste.set(String(r.id), {
+          id: String(r.id),
+          modelloId: String(r.modelloId || ''),
+          professionistaId: String(r.professionistaId || ''),
+          professionista: r.professionista && typeof r.professionista === 'object' ? { nome: String(r.professionista.nome || ''), ruolo: String(r.professionista.ruolo || ''), email: String(r.professionista.email || '') } : null,
+          tokenHash: String(r.tokenHash),
+          stato: ['in_attesa', 'sostituita', 'eseguita'].includes(r.stato) ? r.stato : 'sostituita',
+          creataIl: Number.isFinite(r.creataIl) ? r.creataIl : now(),
+          scadeIl: Number.isFinite(r.scadeIl) ? r.scadeIl : now(),
+          eseguitaIl: Number.isFinite(r.eseguitaIl) ? r.eseguitaIl : null
+        });
+        n += 1;
+      }
+      return n;
+    }
+  };
+}
+
 function createModelStore(clock) {
   const modelli = new Map();
   const now = typeof clock === 'function' ? clock : Date.now;
@@ -734,8 +903,11 @@ module.exports = {
   createInviteStore,
   createSignedStore,
   createModelStore,
+  createProfessionistiStore,
+  createRichiesteRevisioneStore,
   REVISIONE_RUOLI,
   sanitizeRevisione,
+  emailValida,
   decodePdfBase64,
   formatDeadline,
   inviteEmailHtml,
