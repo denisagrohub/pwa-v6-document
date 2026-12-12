@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>V6 Sign — Dashboard aziendale</title>
-<meta name="description" content="Dashboard dedicata V6 Sign: KPI dei documenti in firma, archivio, libreria modelli e revisioni professionali.">
+<meta name="description" content="Dashboard dedicata V6 Sign: KPI dei documenti in firma, archivio, libreria modelli, revisioni professionali e tutte le operazioni.">
 <link rel="icon" href="/icons/icon-192.png">
 <style>
   :root {
@@ -39,7 +39,7 @@
   .marchio { display: flex; align-items: baseline; gap: 10px; }
   .marchio .v6 { font-size: 26px; font-weight: 800; color: var(--oro); letter-spacing: .5px; }
   .marchio .nome { font-size: 15px; color: var(--testo-soft); }
-  .azioni { display: flex; gap: 10px; flex-wrap: wrap; }
+  .azioni { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
   .btn {
     appearance: none; border: 1px solid var(--linea); border-radius: 10px;
     background: linear-gradient(180deg, rgba(226,194,92,.16), rgba(226,194,92,.06));
@@ -48,14 +48,14 @@
   }
   .btn:hover { transform: translateY(-1px); border-color: rgba(226,194,92,.45); }
   .btn.ghost { background: transparent; color: var(--testo-soft); font-weight: 600; }
+  .btn.mini { padding: 7px 12px; font-size: 12.5px; border-radius: 8px; }
+  .btn.pericolo { color: var(--err); border-color: rgba(255,107,107,.35); background: rgba(255,107,107,.06); }
   .contenuto { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
   h1 { font-size: 22px; margin-bottom: 4px; }
   .sotto { color: var(--testo-soft); font-size: 14px; margin-bottom: 22px; }
   .stato { font-size: 13px; color: var(--testo-soft); min-height: 18px; margin: 10px 0 18px; }
   .stato.err { color: var(--err); }
-  .kpi-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 26px;
-  }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 26px; }
   .kpi {
     position: relative; background: linear-gradient(180deg, var(--navy-700), var(--navy-800));
     border: 1px solid var(--linea); border-radius: 14px; padding: 16px 14px 14px; overflow: hidden;
@@ -74,19 +74,24 @@
     color: var(--warn); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 8px;
   }
   .sezione { margin-top: 30px; }
-  .sezione > h2 {
-    font-size: 15px; text-transform: uppercase; letter-spacing: .6px; color: var(--oro);
+  .sezione > .intestazione {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     border-bottom: 1px solid var(--linea); padding-bottom: 8px; margin-bottom: 14px;
+  }
+  .sezione > .intestazione h2 {
+    font-size: 15px; text-transform: uppercase; letter-spacing: .6px; color: var(--oro);
   }
   .riga {
     display: flex; align-items: center; justify-content: space-between; gap: 14px;
     background: linear-gradient(180deg, var(--navy-700), var(--navy-800));
     border: 1px solid var(--linea); border-radius: 12px; padding: 13px 16px; margin-bottom: 10px;
-    transition: transform .12s ease, border-color .12s ease;
+    transition: transform .12s ease, border-color .12s ease; flex-wrap: wrap;
   }
   .riga:hover { transform: translateY(-1px); border-color: rgba(226,194,92,.4); }
+  .riga .principale { flex: 1 1 260px; }
   .riga .principale strong { font-size: 15px; display: block; }
   .riga .principale .dettaglio { font-size: 12.5px; color: var(--testo-soft); display: block; margin-top: 2px; }
+  .riga .azioni { gap: 8px; }
   .badge {
     display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px;
     padding: 4px 11px; border: 1px solid var(--linea); color: var(--testo-soft); white-space: nowrap;
@@ -95,7 +100,30 @@
   .badge.err { color: var(--err); border-color: rgba(255, 107, 107, .4); background: rgba(255, 107, 107, .08); }
   .badge.warn { color: var(--warn); border-color: rgba(240, 179, 94, .4); background: rgba(240, 179, 94, .08); }
   .badge.oro { color: var(--oro); border-color: rgba(226, 194, 92, .45); background: rgba(226, 194, 92, .08); }
-  .btn.mini { padding: 7px 12px; font-size: 12.5px; border-radius: 8px; }
+  .modulo {
+    background: rgba(11, 20, 38, .6); border: 1px dashed rgba(226,194,92,.3); border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 14px;
+    display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;
+  }
+  .modulo label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--testo-soft); flex: 1 1 160px; }
+  .modulo input, .modulo select, .modulo textarea {
+    background: var(--navy-800); border: 1px solid var(--linea); border-radius: 8px;
+    color: var(--testo); font-size: 13.5px; padding: 9px 11px; font-family: inherit; width: 100%;
+  }
+  .modulo input:focus, .modulo select:focus, .modulo textarea:focus { outline: none; border-color: rgba(226,194,92,.5); }
+  .modulo textarea { resize: vertical; }
+  .modulo .btn { flex: 0 0 auto; }
+  .sottoform {
+    background: rgba(7, 13, 26, .55); border: 1px solid var(--linea); border-radius: 10px;
+    padding: 12px 14px; margin: 10px 0 4px; display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; width: 100%;
+  }
+  .sottoform.nascosto { display: none; }
+  .sottoform label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--testo-soft); flex: 1 1 150px; }
+  .sottoform input, .sottoform select, .sottoform textarea {
+    background: var(--navy-800); border: 1px solid var(--linea); border-radius: 8px;
+    color: var(--testo); font-size: 13px; padding: 8px 10px; font-family: inherit; width: 100%;
+  }
+  .sottoform textarea { resize: vertical; }
   .vuoto { color: var(--testo-soft); font-size: 14px; padding: 12px 2px; }
   .piede { text-align: center; color: var(--testo-soft); font-size: 12.5px; padding: 26px 16px; border-top: 1px solid var(--linea); }
   .piede a { color: var(--oro); text-decoration: none; }
@@ -107,32 +135,57 @@
     <div class="marchio"><span class="v6">V6 Sign</span><span class="nome">Dashboard aziendale</span></div>
     <div class="azioni">
       <button class="btn ghost" id="btn-aggiorna" type="button">🔄 Aggiorna</button>
-      <a class="btn ghost" href="/?apri=gestione" style="text-decoration:none">🗂 Gestione completa</a>
+      <a class="btn ghost" href="/?apri=gestione" style="text-decoration:none">🗂 Vista classica</a>
       <button class="btn" id="btn-esci" type="button">Esci</button>
     </div>
   </header>
 
   <main class="contenuto">
     <h1>Benvenuta in V6 Sign</h1>
-    <p class="sotto">Lo stato dei tuoi documenti in firma, la libreria dei modelli e le revisioni professionali — solo V6 Sign, nient'altro.</p>
+    <p class="sotto">Tutte le operazioni V6 Sign in un'unica pagina: documenti in firma, libreria modelli, revisioni professionali e piattaforme API.</p>
     <p class="stato" id="stato"></p>
 
     <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
     <section id="allerte" aria-label="Avvisi di scadenza"></section>
 
     <section class="sezione">
-      <h2>✍️ Documenti firmati</h2>
-      <div id="lista-documenti"></div>
-    </section>
-
-    <section class="sezione">
-      <h2>📁 Libreria modelli</h2>
+      <div class="intestazione">
+        <h2>📥 Libreria modelli</h2>
+        <label class="btn mini" style="display:inline-flex;align-items:center;gap:6px">📎 Carica modello
+          <input type="file" id="file-modello" accept="application/pdf" style="display:none">
+        </label>
+      </div>
       <div id="lista-modelli"></div>
     </section>
 
     <section class="sezione">
-      <h2>⚖️ Revisioni professionali</h2>
+      <div class="intestazione"><h2>✍️ Documenti firmati</h2></div>
+      <p class="vuoto" id="nota-documenti" style="display:none">I documenti in firma nascono dalla chat del tavolo (basta scegliere "firma" su un PDF) o dalle piattaforme collegate via API.</p>
+      <div id="lista-documenti"></div>
+    </section>
+
+    <section class="sezione">
+      <div class="intestazione"><h2>⚖️ Revisioni professionali</h2></div>
       <div id="lista-revisioni"></div>
+    </section>
+
+    <section class="sezione">
+      <div class="intestazione"><h2>🧑‍⚖️ Professionisti partner</h2></div>
+      <form class="modulo" id="form-professionista">
+        <label>Nome e cognome <input id="prof-nome" type="text" maxlength="80" placeholder="Es. Rossi Maria" required></label>
+        <label>Ruolo
+          <select id="prof-ruolo"><option value="avvocato">Avvocato</option><option value="commercialista">Commercialista</option></select>
+        </label>
+        <label>Email <input id="prof-email" type="email" placeholder="maria.rossi@studio.it" required></label>
+        <label>Categorie (opz.) <input id="prof-categorie" type="text" placeholder="contratti, bilancio"></label>
+        <button class="btn" type="submit">➕ Aggiungi</button>
+      </form>
+      <div id="lista-professionisti"></div>
+    </section>
+
+    <section class="sezione">
+      <div class="intestazione"><h2>🔌 Piattaforme API (Sign as a Service)</h2></div>
+      <div id="lista-partners"></div>
     </section>
   </main>
 
@@ -144,6 +197,10 @@
 (function () {
   'use strict';
   var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
+  var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
+  var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
+  var modelli = [], documenti = [], professionisti = [], partners = [], richieste = [];
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -163,21 +220,36 @@
     el.textContent = msg || '';
     el.classList.toggle('err', !!isErr);
   }
-  function esci() {
-    cancellaToken();
-    location.href = '/myv6sign';
-  }
-  function richiedi(path) {
-    return fetch(path, { headers: { Authorization: 'Bearer ' + leggiToken() } }).then(function (res) {
+  function richiedi(path, opzioni) {
+    var opts = opzioni || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + leggiToken() }, (opts.headers || {}));
+    return fetch(path, opts).then(function (res) {
       if (res.status === 401) {
         cancellaToken();
         location.replace('/myv6sign');
         throw new Error('sessione scaduta');
       }
-      if (!res.ok) throw new Error('Errore ' + res.status + ' su ' + path);
-      return res.json();
+      return res;
     });
   }
+  function leggiJson(res) { return res.json().catch(function () { return {}; }); }
+  function apriBlob(res) {
+    return res.blob().then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var w = window.open(url, '_blank');
+      if (!w) location.href = url;
+      setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
+    });
+  }
+  function scaricaBlob(blob, nome) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = nome;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  /* ── Render ─────────────────────────────────────────────── */
+
   function kpiChip(etichetta, valore, classe) {
     return '<div class="kpi ' + (classe || '') + '"><strong>' + esc(valore) + '</strong><span>' + esc(etichetta) + '</span></div>';
   }
@@ -186,10 +258,14 @@
     var ora = Date.now();
     if (d.scadenza && d.scadenza < ora) return '<span class="badge err">⏰ Scaduto</span>';
     if (d.scadenza && d.scadenza - ora < 48 * 3600000) return '<span class="badge warn">Scade tra poco</span>';
-    return '<span class="badge oro">' + (d.firme ? d.firme.length : 0) + '/' + (d.totale || '?') + ' firme</span>';
+    return '<span class="badge oro">' + ((d.firme && d.firme.length) || 0) + '/' + (d.totale || '?') + ' firme</span>';
   }
   function badgeStatoModello(m) {
-    var mappa = { approvato: ['ok', '✅ Approvato'], in_revisione: ['warn', '⚖️ In revisione'], revisione_rifiutata: ['err', '❌ Revisione rifiutata'] };
+    var mappa = {
+      approvato: ['ok', '✅ Approvato'],
+      in_revisione: ['warn', '⚖️ In revisione'],
+      revisione_rifiutata: ['err', '❌ Revisione rifiutata']
+    };
     var st = mappa[m.stato] || ['', m.stato || 'Bozza'];
     return '<span class="badge ' + st[0] + '">' + esc(st[1]) + '</span>';
   }
@@ -198,37 +274,165 @@
     var st = mappa[r.stato] || ['', r.stato || 'Attesa'];
     return '<span class="badge ' + st[0] + '">' + esc(st[1]) + '</span>';
   }
-  function scaricaFirmato(doc, nome) {
-    stato('⏳ Preparo "' + (nome || 'documento') + '"…');
-    fetch('/api/app/gestione/documenti/' + encodeURIComponent(doc) + '/final', { headers: { Authorization: 'Bearer ' + leggiToken() } })
-      .then(function (res) {
-        if (res.status === 401) { cancellaToken(); location.replace('/myv6sign'); throw new Error('sessione scaduta'); }
-        if (res.status === 409) throw new Error('Il firmato non è ancora assemblato: serve l\'ultima firma');
-        if (!res.ok) throw new Error('Documento non più disponibile');
-        return res.blob();
-      })
-      .then(function (blob) {
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = (nome || 'documento-firmato') + '-firmato.pdf';
-        document.body.appendChild(a); a.click(); a.remove();
-        stato('');
-      })
-      .catch(function (err) { stato('❌ ' + err.message, true); });
+
+  function renderModelli() {
+    var wrap = $('lista-modelli');
+    if (!modelli.length) {
+      wrap.innerHTML = '<p class="vuoto">Nessun modello in libreria: carica il primo PDF con il bottone "Carica modello".</p>';
+      return;
+    }
+    wrap.innerHTML = '';
+    modelli.forEach(function (m) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(m.name || 'Modello senza nome') + '</strong>' +
+        '<span class="dettaglio">Aggiunto il ' + fmtDate(m.aggiuntoIl) +
+        (m.revisione && m.revisione.nome ? ' · parere: ' + esc(m.revisione.nome) + (m.revisione.note ? ' — ' + esc(m.revisione.note) : '') : '') +
+        '</span></div>' +
+        '<div class="azioni">' + badgeStatoModello(m) +
+        '<button class="btn mini ghost" type="button" data-azione="apri">👁 Apri</button>' +
+        '<button class="btn mini ghost" type="button" data-azione="rev-toggle">⚖️ Parere interno</button>' +
+        '<button class="btn mini ghost" type="button" data-azione="spinta-toggle">📧 Invia a revisione</button>' +
+        '<button class="btn mini pericolo" type="button" data-azione="elimina">🗑 Rimuovi</button></div>';
+      var parere = document.createElement('div');
+      parere.className = 'sottoform nascosto';
+      parere.innerHTML =
+        '<label>Chi ha revisionato <input class="rev-nome" type="text" maxlength="80" placeholder="Nome e cognome"></label>' +
+        '<label>Ruolo <select class="rev-ruolo"><option value="avvocato">Avvocato</option><option value="commercialista">Commercialista</option></select></label>' +
+        '<label style="flex:1 1 100%">Note <textarea class="rev-note" maxlength="300" rows="2" placeholder="Esito della revisione, eventuali modifiche richieste…"></textarea></label>' +
+        '<button class="btn mini" type="button" data-azione="approva">✅ Approva per l\u2019uso</button>' +
+        '<button class="btn mini ghost" type="button" data-azione="modifiche">✏️ Richiedi modifiche</button>';
+      var spinta = document.createElement('div');
+      spinta.className = 'sottoform nascosto';
+      var attivi = professionisti.filter(function (p) { return p.attivo !== false; });
+      spinta.innerHTML = attivi.length
+        ? '<label>Professionista <select class="spinta-prof">' +
+          attivi.map(function (p) {
+            return '<option value="' + esc(p.id) + '">' + esc(p.nome) + ' (' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + ')</option>';
+          }).join('') + '</select></label>' +
+          '<button class="btn mini" type="button" data-azione="spinta">📧 Spedisci con notifica email</button>'
+        : '<p class="vuoto">Nessun professionista nel registro: aggiungilo nella sezione "Professionisti partner" qui sotto, poi invia la revisione.</p>';
+      riga.appendChild(parere);
+      riga.appendChild(spinta);
+      riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
+        btn.addEventListener('click', function () { azioneModello(m, btn.getAttribute('data-azione'), riga, parere, spinta); });
+      });
+      wrap.appendChild(riga);
+    });
   }
 
-  function renderDati(modelli, documenti, revisioni) {
-    modelli = modelli || []; documenti = documenti || []; revisioni = revisioni || [];
+  function renderDocumenti() {
+    var wrap = $('lista-documenti');
+    $('nota-documenti').style.display = documenti.length ? 'none' : 'block';
+    if (!documenti.length) { wrap.innerHTML = ''; return; }
+    wrap.innerHTML = '';
+    var ora = Date.now();
+    var ordinati = documenti.slice().sort(function (a, b) {
+      var ka = a.finale ? 2 : (a.scadenza && a.scadenza < ora ? 1 : 0);
+      var kb = b.finale ? 2 : (b.scadenza && b.scadenza < ora ? 1 : 0);
+      return ka - kb || (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0);
+    });
+    ordinati.forEach(function (d) {
+      var nomi = (d.firme || []).map(function (f) { return esc(f.email); }).join(', ') || 'nessun firmatario ancora';
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(d.name || 'Documento senza nome') + '</strong>' +
+        '<span class="dettaglio">Firmano: ' + nomi + '</span>' +
+        '<span class="dettaglio">Inviato il ' + fmtDate(d.aggiuntoIl) + ' · scade il ' + fmtDate(d.scadenza) + '</span></div>' +
+        '<div class="azioni">' + badgeStatoDocumento(d) +
+        (d.finale ? '<button class="btn mini" type="button">⬇️ Scarica firmato</button>' : '') + '</div>';
+      var btn = riga.querySelector('button');
+      if (btn) btn.addEventListener('click', function () { scaricaFirmato(d.doc, d.name); });
+      wrap.appendChild(riga);
+    });
+  }
 
+  function renderRevisioni() {
+    var wrap = $('lista-revisioni');
+    if (!richieste.length) {
+      wrap.innerHTML = '<p class="vuoto">Nessuna revisione professionale in corso: usa "📧 Invia a revisione" su un modello della libreria.</p>';
+      return;
+    }
+    wrap.innerHTML = '';
+    richieste.forEach(function (r) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(r.modello || 'Modello') + '</strong>' +
+        '<span class="dettaglio">Richiesta il ' + fmtDate(r.creataIl) + (r.professionista ? ' · ' + esc(r.professionista) : '') + '</span></div>' +
+        '<div class="azioni">' + badgeStatoRichiesta(r) + '</div>';
+      wrap.appendChild(riga);
+    });
+  }
+
+  function renderProfessionisti() {
+    var wrap = $('lista-professionisti');
+    if (!professionisti.length) {
+      wrap.innerHTML = '<p class="vuoto">Nessun professionista: aggiungi avvocati e commercialisti partner — ricevono il link del portale di revisione via email.</p>';
+      return;
+    }
+    wrap.innerHTML = '';
+    professionisti.forEach(function (p) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(p.nome) + '</strong>' +
+        '<span class="dettaglio">' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + ' · ' + esc(p.email) +
+        (p.categorie && p.categorie.length ? ' · ' + esc(p.categorie.join(', ')) : '') + '</span></div>' +
+        '<div class="azioni"><button class="btn mini pericolo" type="button">🗑 Rimuovi</button></div>';
+      riga.querySelector('button').addEventListener('click', function () { rimuoviProfessionista(p.id, p.nome); });
+      wrap.appendChild(riga);
+    });
+  }
+
+  function renderPartners() {
+    var wrap = $('lista-partners');
+    if (!partners.length) {
+      wrap.innerHTML = '<p class="vuoto">Nessuna piattaforma esterna collegata: le aziende che attivano l\u2019account API su <a href="/partner.html" target="_blank" rel="noopener">/partner.html</a> compaiono qui con piano e chiave (solo impronta).</p>';
+      return;
+    }
+    wrap.innerHTML = '';
+    partners.forEach(function (p) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      var statoP = p.stato === 'attiva'
+        ? '<span class="badge ok">Attiva</span>' +
+          '<select class="piano-select" aria-label="Piano">' +
+          Object.keys(PIANO_QUOTA).map(function (k) {
+            return '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + esc(PIANO_QUOTA[k]) + '</option>';
+          }).join('') + '</select>' +
+          '<button class="btn mini ghost" type="button" data-azione="checkout">💳 Abbonamento</button>' +
+          '<button class="btn mini pericolo" type="button" data-azione="revoca">Revoca</button>'
+        : '<span class="badge err">Revocata</span>';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(p.azienda) + '</strong>' +
+        '<span class="dettaglio">' + esc(p.email) + ' · chiave ' + esc(p.chiave) + ' · piano ' + esc(PIANO_LABEL[p.piano] || p.piano) + '</span>' +
+        '<span class="dettaglio">Attivata il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' · webhook configurato' : '') + '</span></div>' +
+        '<div class="azioni">' + statoP + '</div>';
+      riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var az = btn.getAttribute('data-azione');
+          if (az === 'revoca') revocaPartner(p.partnerId, p.azienda);
+          else aperturaCheckout(p.partnerId, riga.querySelector('.piano-select').value, p.azienda);
+        });
+      });
+      var sel = riga.querySelector('.piano-select');
+      if (sel) sel.addEventListener('change', function () { cambioPiano(p.partnerId, sel.value); });
+      wrap.appendChild(riga);
+    });
+  }
+
+  function renderTutto() {
     var ora = Date.now();
     var raccolte = 0, attese = 0, inFirma = 0, complete = 0, scaduti = 0;
     var allerte = [];
-    for (var i = 0; i < documenti.length; i++) {
-      var d = documenti[i];
+    documenti.forEach(function (d) {
       var firme = (d.firme && d.firme.length) || 0;
       raccolte += firme;
       attese += d.totale > 0 ? d.totale : firme;
-      if (d.finale) { complete++; continue; }
+      if (d.finale) { complete++; return; }
       if (d.scadenza && d.scadenza < ora) {
         scaduti++;
         allerte.push('⏰ "' + (d.name || 'Documento') + '" scaduto il ' + fmtDate(d.scadenza) + ' senza completare le firme (' + firme + '/' + (d.totale || '?') + ')');
@@ -237,7 +441,7 @@
       } else {
         inFirma++;
       }
-    }
+    });
     var pct = attese > 0 ? Math.round((raccolte / attese) * 100) : 0;
     var approvati = modelli.filter(function (m) { return m.stato === 'approvato'; }).length;
 
@@ -253,84 +457,195 @@
 
     $('allerte').innerHTML = allerte.map(function (a) { return '<p class="allerta">' + esc(a) + '</p>'; }).join('');
 
-    var ld = $('lista-documenti');
-    if (!documenti.length) {
-      ld.innerHTML = '<p class="vuoto">Nessun documento ancora mandato in firma: la dashboard si popola da sola al primo invio (dalla chat del tavolo o dalla Gestione).</p>';
-    } else {
-      ld.innerHTML = '';
-      var ordinati = documenti.slice().sort(function (a, b) {
-        var ka = a.finale ? 2 : (a.scadenza && a.scadenza < ora ? 1 : 0);
-        var kb = b.finale ? 2 : (b.scadenza && b.scadenza < ora ? 1 : 0);
-        return ka - kb || (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0);
-      });
-      ordinati.forEach(function (d) {
-        var firme = (d.firme && d.firme.length) || 0;
-        var nomi = (d.firme || []).map(function (f) { return esc(f.email); }).join(', ') || 'nessun firmatario ancora';
-        var riga = document.createElement('div');
-        riga.className = 'riga';
-        riga.innerHTML =
-          '<div class="principale"><strong>' + esc(d.name || 'Documento senza nome') + '</strong>' +
-          '<span class="dettaglio">Firmano: ' + nomi + '</span>' +
-          '<span class="dettaglio">Inviato il ' + fmtDate(d.aggiuntoIl) + ' · scade il ' + fmtDate(d.scadenza) + '</span></div>' +
-          '<div class="azioni">' + badgeStatoDocumento(d) +
-          (d.finale ? '<button class="btn mini" type="button" data-doc="' + esc(d.doc) + '" data-nome="' + esc(d.name || '') + '">⬇️ Scarica firmato</button>' : '') +
-          '</div>';
-        ld.appendChild(riga);
-      });
-      ld.querySelectorAll('button[data-doc]').forEach(function (btn) {
-        btn.addEventListener('click', function () { scaricaFirmato(btn.getAttribute('data-doc'), btn.getAttribute('data-nome')); });
-      });
-    }
-
-    var lm = $('lista-modelli');
-    if (!modelli.length) {
-      lm.innerHTML = '<p class="vuoto">Nessun modello in libreria: caricane uno dalla Gestione completa.</p>';
-    } else {
-      lm.innerHTML = '';
-      modelli.forEach(function (m) {
-        var riga = document.createElement('div');
-        riga.className = 'riga';
-        riga.innerHTML =
-          '<div class="principale"><strong>' + esc(m.name || 'Modello senza nome') + '</strong>' +
-          '<span class="dettaglio">Aggiunto il ' + fmtDate(m.aggiuntoIl) + '</span></div>' +
-          '<div class="azioni">' + badgeStatoModello(m) + '</div>';
-        lm.appendChild(riga);
-      });
-    }
-
-    var lr = $('lista-revisioni');
-    if (!revisioni.length) {
-      lr.innerHTML = '<p class="vuoto">Nessuna revisione professionale in corso: puoi spingere un modello al parere di avvocato o commercialista dalla Gestione completa.</p>';
-    } else {
-      lr.innerHTML = '';
-      revisioni.forEach(function (r) {
-        var riga = document.createElement('div');
-        riga.className = 'riga';
-        riga.innerHTML =
-          '<div class="principale"><strong>' + esc(r.modello || 'Modello') + '</strong>' +
-          '<span class="dettaglio">Richiesta il ' + fmtDate(r.creataIl) + (r.professionista ? ' · ' + esc(r.professionista) : '') + '</span></div>' +
-          '<div class="azioni">' + badgeStatoRichiesta(r) + '</div>';
-        lr.appendChild(riga);
-      });
-    }
+    renderModelli();
+    renderDocumenti();
+    renderRevisioni();
+    renderProfessionisti();
+    renderPartners();
   }
+
+  /* ── Operazioni ─────────────────────────────────────────── */
 
   function carica() {
     stato('⏳ Carico i tuoi dati V6 Sign…');
     Promise.all([
-      richiedi('/api/app/gestione/modelli').then(function (r) { return r.modelli || []; }).catch(function () { return []; }),
-      richiedi('/api/app/gestione/documenti').then(function (r) { return r.documenti || []; }),
-      richiedi('/api/app/gestione/revisioni').then(function (r) { return r.richieste || []; }).catch(function () { return []; })
+      richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
+      richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
+      richiedi('/api/app/gestione/professionisti').then(leggiJson).then(function (r) { return r.professionisti || []; }),
+      richiedi('/api/app/gestione/partners').then(leggiJson).then(function (r) { return r.partners || []; }).catch(function () { return []; }),
+      richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { return r.richieste || []; }).catch(function () { return []; })
     ]).then(function (esiti) {
-      renderDati(esiti[0], esiti[1], esiti[2]);
+      modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; partners = esiti[3]; richieste = esiti[4];
+      renderTutto();
       stato('');
     }).catch(function (err) {
       if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
     });
   }
 
-  $('btn-esci').addEventListener('click', esci);
+  function uploadModello(file) {
+    if (!file) return;
+    stato('⏳ Carico "' + file.name + '"…');
+    file.arrayBuffer().then(function (buf) {
+      var bin = '';
+      var bytes = new Uint8Array(buf);
+      var CHUNK = 8192;
+      for (var i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+      }
+      return richiedi('/api/app/gestione/modelli', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name, pdfBase64: btoa(bin) })
+      });
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Caricamento rifiutato');
+      stato('✅ Modello "' + data.modello.name + '" in libreria.');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+    });
+  }
+
+  function azioneModello(m, azione, riga, parere, spinta) {
+    if (azione === 'apri') {
+      stato('⏳ Apro il modello…');
+      richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id))
+        .then(function (res) { if (!res.ok) throw new Error('Modello non più disponibile'); return apriBlob(res); })
+        .then(function () { stato(''); })
+        .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    } else if (azione === 'elimina') {
+      if (!window.confirm('Rimuovere "' + (m.name || 'modello') + '" dalla libreria?')) return;
+      richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id), { method: 'DELETE' })
+        .then(function (res) { if (!res.ok) throw new Error('Rimozione non riuscita'); stato('🗑 Modello rimosso.'); carica(); })
+        .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    } else if (azione === 'rev-toggle') {
+      parere.classList.toggle('nascosto');
+      spinta.classList.add('nascosto');
+    } else if (azione === 'spinta-toggle') {
+      spinta.classList.toggle('nascosto');
+      parere.classList.add('nascosto');
+    } else if (azione === 'approva' || azione === 'modifiche') {
+      revisiona(m, azione === 'approva' ? 'approvato' : 'modifiche', parere);
+    } else if (azione === 'spinta') {
+      var sel = spinta.querySelector('.spinta-prof');
+      if (sel) spintaRevisione(m, sel.value);
+    }
+  }
+
+  function revisiona(m, esito, box) {
+    var nome = box.querySelector('.rev-nome').value.trim();
+    var ruolo = box.querySelector('.rev-ruolo').value;
+    var note = box.querySelector('.rev-note').value.trim();
+    if (nome.length < 2) { stato('❌ Indica il nome del professionista che ha revisionato il modello.', true); return; }
+    richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id) + '/revisione', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ esito: esito, ruolo: ruolo, nome: nome, note: note })
+    }).then(function (res) {
+      if (!res.ok) throw new Error('Revisione non registrata.');
+      stato(esito === 'approvato' ? '✅ Parere registrato: modello approvato per l\u2019uso.' : '✏️ Parere registrato: modello in bozza fino a nuove modifiche.');
+      carica();
+    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function spintaRevisione(m, professionistaId) {
+    stato('⏳ Spedisco il modello al professionista…');
+    richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id) + '/revisione-richiesta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ professionistaId: professionistaId })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Spinta non riuscita');
+      stato(data.emailInviata
+        ? '✅ Modello "' + m.name + '" inviato: il professionista riceve il link del portale via email.'
+        : '⚠️ Richiesta creata ma email non inviata (SMTP non configurato): consegna a mano il link del portale.');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function scaricaFirmato(doc, nome) {
+    stato('⏳ Preparo "' + (nome || 'documento') + '"…');
+    richiedi('/api/app/gestione/documenti/' + encodeURIComponent(doc) + '/final')
+      .then(function (res) {
+        if (res.status === 409) throw new Error('Il firmato non è ancora assemblato: serve l\u2019ultima firma');
+        if (!res.ok) throw new Error('Documento non più disponibile');
+        return res.blob();
+      })
+      .then(function (blob) { scaricaBlob(blob, (nome || 'documento') + '-firmato.pdf'); stato(''); })
+      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function salvaProfessionista(evento) {
+    evento.preventDefault();
+    var dati = {
+      nome: $('prof-nome').value.trim(),
+      ruolo: $('prof-ruolo').value,
+      email: $('prof-email').value.trim(),
+      categorie: $('prof-categorie').value.split(',').map(function (c) { return c.trim(); }).filter(Boolean)
+    };
+    if (dati.nome.length < 2 || !dati.email) { stato('❌ Servono nome (min 2 caratteri) ed email valide.', true); return; }
+    richiedi('/api/app/gestione/professionisti', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dati)
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      $('prof-nome').value = ''; $('prof-email').value = ''; $('prof-categorie').value = '';
+      stato('✅ Professionista "' + data.professionista.nome + '" nel registro.');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function rimuoviProfessionista(id, nome) {
+    if (!window.confirm('Rimuovere "' + nome + '" dal registro? Le richieste già inviate restano valide fino a scadenza.')) return;
+    richiedi('/api/app/gestione/professionisti/' + encodeURIComponent(id), { method: 'DELETE' })
+      .then(function (res) { if (!res.ok) throw new Error('Rimozione non riuscita'); stato('🗑 Professionista rimosso.'); carica(); })
+      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function cambioPiano(partnerId, piano) {
+    richiedi('/api/app/gestione/partners/' + encodeURIComponent(partnerId) + '/piano', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piano: piano })
+    }).then(function (res) {
+      if (!res.ok) throw new Error('Cambio piano non riuscito');
+      stato('📈 Piano aggiornato a "' + (PIANO_LABEL[piano] || piano) + '".');
+      carica();
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+      carica();
+    });
+  }
+
+  function aperturaCheckout(partnerId, piano, azienda) {
+    stato('⏳ Apro il checkout Stripe…');
+    richiedi('/api/app/gestione/partners/' + encodeURIComponent(partnerId) + '/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piano: piano })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok || !data.url) throw new Error(data.error || 'Checkout non disponibile (Stripe non attivo: i pagamenti passeranno da Odoo)');
+      stato('💳 Checkout "' + (PIANO_LABEL[piano] || piano) + '" per "' + azienda + '".');
+      var w = window.open(data.url, '_blank');
+      if (!w) location.href = data.url;
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function revocaPartner(partnerId, azienda) {
+    if (!window.confirm('Revocare l\u2019accesso API di "' + azienda + '"? Le chiamate con la sua chiave verranno rifiutate.')) return;
+    richiedi('/api/app/gestione/partners/' + encodeURIComponent(partnerId), { method: 'DELETE' })
+      .then(function (res) { if (!res.ok) throw new Error('Revoca non riuscita'); stato('🔒 Accesso API revocato a "' + azienda + '".'); carica(); })
+      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  /* ── Avvio ──────────────────────────────────────────────── */
+
+  $('btn-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   $('btn-aggiorna').addEventListener('click', carica);
+  $('file-modello').addEventListener('change', function (e) { uploadModello(e.target.files[0]); e.target.value = ''; });
+  $('form-professionista').addEventListener('submit', salvaProfessionista);
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();
