@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6 Sign — Dashboard aziendale</title>
+<meta name="description" content="Dashboard dedicata V6 Sign: KPI dei documenti in firma, archivio, libreria modelli e revisioni professionali.">
+<link rel="icon" href="/icons/icon-192.png">
+<style>
+  :root {
+    --navy-900: #070d1a;
+    --navy-800: #0b1426;
+    --navy-700: #12203a;
+    --linea: rgba(226, 194, 92, .18);
+    --oro: #e2c25c;
+    --oro-scuro: #9a7b1f;
+    --testo: #e8edf7;
+    --testo-soft: #93a3c0;
+    --ok: #43d17c;
+    --err: #ff6b6b;
+    --warn: #f0b35e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+      radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+      var(--navy-900);
+    color: var(--testo);
+    min-height: 100vh;
+  }
+  .testa {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding: 22px 26px; border-bottom: 1px solid var(--linea);
+    background: rgba(11, 20, 38, .75);
+    position: sticky; top: 0; backdrop-filter: blur(8px); z-index: 5;
+  }
+  .marchio { display: flex; align-items: baseline; gap: 10px; }
+  .marchio .v6 { font-size: 26px; font-weight: 800; color: var(--oro); letter-spacing: .5px; }
+  .marchio .nome { font-size: 15px; color: var(--testo-soft); }
+  .azioni { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn {
+    appearance: none; border: 1px solid var(--linea); border-radius: 10px;
+    background: linear-gradient(180deg, rgba(226,194,92,.16), rgba(226,194,92,.06));
+    color: var(--oro); font-weight: 700; font-size: 14px;
+    padding: 10px 16px; cursor: pointer; transition: transform .12s ease, border-color .12s ease;
+  }
+  .btn:hover { transform: translateY(-1px); border-color: rgba(226,194,92,.45); }
+  .btn.ghost { background: transparent; color: var(--testo-soft); font-weight: 600; }
+  .contenuto { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sotto { color: var(--testo-soft); font-size: 14px; margin-bottom: 22px; }
+  .stato { font-size: 13px; color: var(--testo-soft); min-height: 18px; margin: 10px 0 18px; }
+  .stato.err { color: var(--err); }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 26px;
+  }
+  .kpi {
+    position: relative; background: linear-gradient(180deg, var(--navy-700), var(--navy-800));
+    border: 1px solid var(--linea); border-radius: 14px; padding: 16px 14px 14px; overflow: hidden;
+  }
+  .kpi::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--oro), transparent); opacity: .55;
+  }
+  .kpi strong { display: block; font-size: 26px; color: var(--testo); }
+  .kpi span { font-size: 12px; color: var(--testo-soft); text-transform: uppercase; letter-spacing: .4px; }
+  .kpi.ok strong { color: var(--ok); }
+  .kpi.warn strong { color: var(--warn); }
+  .kpi.err strong { color: var(--err); }
+  .allerta {
+    background: rgba(240, 179, 94, .08); border: 1px solid rgba(240, 179, 94, .35);
+    color: var(--warn); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 8px;
+  }
+  .sezione { margin-top: 30px; }
+  .sezione > h2 {
+    font-size: 15px; text-transform: uppercase; letter-spacing: .6px; color: var(--oro);
+    border-bottom: 1px solid var(--linea); padding-bottom: 8px; margin-bottom: 14px;
+  }
+  .riga {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    background: linear-gradient(180deg, var(--navy-700), var(--navy-800));
+    border: 1px solid var(--linea); border-radius: 12px; padding: 13px 16px; margin-bottom: 10px;
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  .riga:hover { transform: translateY(-1px); border-color: rgba(226,194,92,.4); }
+  .riga .principale strong { font-size: 15px; display: block; }
+  .riga .principale .dettaglio { font-size: 12.5px; color: var(--testo-soft); display: block; margin-top: 2px; }
+  .badge {
+    display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px;
+    padding: 4px 11px; border: 1px solid var(--linea); color: var(--testo-soft); white-space: nowrap;
+  }
+  .badge.ok { color: var(--ok); border-color: rgba(67, 209, 124, .4); background: rgba(67, 209, 124, .08); }
+  .badge.err { color: var(--err); border-color: rgba(255, 107, 107, .4); background: rgba(255, 107, 107, .08); }
+  .badge.warn { color: var(--warn); border-color: rgba(240, 179, 94, .4); background: rgba(240, 179, 94, .08); }
+  .badge.oro { color: var(--oro); border-color: rgba(226, 194, 92, .45); background: rgba(226, 194, 92, .08); }
+  .btn.mini { padding: 7px 12px; font-size: 12.5px; border-radius: 8px; }
+  .vuoto { color: var(--testo-soft); font-size: 14px; padding: 12px 2px; }
+  .piede { text-align: center; color: var(--testo-soft); font-size: 12.5px; padding: 26px 16px; border-top: 1px solid var(--linea); }
+  .piede a { color: var(--oro); text-decoration: none; }
+  @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } }
+</style>
+</head>
+<body>
+  <header class="testa">
+    <div class="marchio"><span class="v6">V6 Sign</span><span class="nome">Dashboard aziendale</span></div>
+    <div class="azioni">
+      <button class="btn ghost" id="btn-aggiorna" type="button">🔄 Aggiorna</button>
+      <a class="btn ghost" href="/?apri=gestione" style="text-decoration:none">🗂 Gestione completa</a>
+      <button class="btn" id="btn-esci" type="button">Esci</button>
+    </div>
+  </header>
+
+  <main class="contenuto">
+    <h1>Benvenuta in V6 Sign</h1>
+    <p class="sotto">Lo stato dei tuoi documenti in firma, la libreria dei modelli e le revisioni professionali — solo V6 Sign, nient'altro.</p>
+    <p class="stato" id="stato"></p>
+
+    <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
+    <section id="allerte" aria-label="Avvisi di scadenza"></section>
+
+    <section class="sezione">
+      <h2>✍️ Documenti firmati</h2>
+      <div id="lista-documenti"></div>
+    </section>
+
+    <section class="sezione">
+      <h2>📁 Libreria modelli</h2>
+      <div id="lista-modelli"></div>
+    </section>
+
+    <section class="sezione">
+      <h2>⚖️ Revisioni professionali</h2>
+      <div id="lista-revisioni"></div>
+    </section>
+  </main>
+
+  <footer class="piede">
+    V6 Sign · firme con valore legale · <a href="/myv6sign">My V6 Sign</a> · <a href="/partner.html">Sign as a Service</a>
+  </footer>
+
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+
+  function $(id) { return document.getElementById(id); }
+  function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function cancellaToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignora */ } }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtDate(v) {
+    if (!v) return '—';
+    try { return new Date(v).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' }); }
+    catch (_) { return '—'; }
+  }
+  function stato(msg, isErr) {
+    var el = $('stato');
+    el.textContent = msg || '';
+    el.classList.toggle('err', !!isErr);
+  }
+  function esci() {
+    cancellaToken();
+    location.href = '/myv6sign';
+  }
+  function richiedi(path) {
+    return fetch(path, { headers: { Authorization: 'Bearer ' + leggiToken() } }).then(function (res) {
+      if (res.status === 401) {
+        cancellaToken();
+        location.replace('/myv6sign');
+        throw new Error('sessione scaduta');
+      }
+      if (!res.ok) throw new Error('Errore ' + res.status + ' su ' + path);
+      return res.json();
+    });
+  }
+  function kpiChip(etichetta, valore, classe) {
+    return '<div class="kpi ' + (classe || '') + '"><strong>' + esc(valore) + '</strong><span>' + esc(etichetta) + '</span></div>';
+  }
+  function badgeStatoDocumento(d) {
+    if (d.finale) return '<span class="badge ok">✅ Firma completa</span>';
+    var ora = Date.now();
+    if (d.scadenza && d.scadenza < ora) return '<span class="badge err">⏰ Scaduto</span>';
+    if (d.scadenza && d.scadenza - ora < 48 * 3600000) return '<span class="badge warn">Scade tra poco</span>';
+    return '<span class="badge oro">' + (d.firme ? d.firme.length : 0) + '/' + (d.totale || '?') + ' firme</span>';
+  }
+  function badgeStatoModello(m) {
+    var mappa = { approvato: ['ok', '✅ Approvato'], in_revisione: ['warn', '⚖️ In revisione'], revisione_rifiutata: ['err', '❌ Revisione rifiutata'] };
+    var st = mappa[m.stato] || ['', m.stato || 'Bozza'];
+    return '<span class="badge ' + st[0] + '">' + esc(st[1]) + '</span>';
+  }
+  function badgeStatoRichiesta(r) {
+    var mappa = { approvata: ['ok', '✅ Approvata'], rifiutata: ['err', '❌ Con riserva'], attesa: ['warn', '⏳ In attesa di parere'] };
+    var st = mappa[r.stato] || ['', r.stato || 'Attesa'];
+    return '<span class="badge ' + st[0] + '">' + esc(st[1]) + '</span>';
+  }
+  function scaricaFirmato(doc, nome) {
+    stato('⏳ Preparo "' + (nome || 'documento') + '"…');
+    fetch('/api/app/gestione/documenti/' + encodeURIComponent(doc) + '/final', { headers: { Authorization: 'Bearer ' + leggiToken() } })
+      .then(function (res) {
+        if (res.status === 401) { cancellaToken(); location.replace('/myv6sign'); throw new Error('sessione scaduta'); }
+        if (res.status === 409) throw new Error('Il firmato non è ancora assemblato: serve l\'ultima firma');
+        if (!res.ok) throw new Error('Documento non più disponibile');
+        return res.blob();
+      })
+      .then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = (nome || 'documento-firmato') + '-firmato.pdf';
+        document.body.appendChild(a); a.click(); a.remove();
+        stato('');
+      })
+      .catch(function (err) { stato('❌ ' + err.message, true); });
+  }
+
+  function renderDati(modelli, documenti, revisioni) {
+    modelli = modelli || []; documenti = documenti || []; revisioni = revisioni || [];
+
+    var ora = Date.now();
+    var raccolte = 0, attese = 0, inFirma = 0, complete = 0, scaduti = 0;
+    var allerte = [];
+    for (var i = 0; i < documenti.length; i++) {
+      var d = documenti[i];
+      var firme = (d.firme && d.firme.length) || 0;
+      raccolte += firme;
+      attese += d.totale > 0 ? d.totale : firme;
+      if (d.finale) { complete++; continue; }
+      if (d.scadenza && d.scadenza < ora) {
+        scaduti++;
+        allerte.push('⏰ "' + (d.name || 'Documento') + '" scaduto il ' + fmtDate(d.scadenza) + ' senza completare le firme (' + firme + '/' + (d.totale || '?') + ')');
+      } else if (d.scadenza && d.scadenza - ora < 48 * 3600000) {
+        allerte.push('⚠️ "' + (d.name || 'Documento') + '" scade tra poco (' + fmtDate(d.scadenza) + '): mancano ' + Math.max(0, (d.totale || firme) - firme) + ' firme');
+      } else {
+        inFirma++;
+      }
+    }
+    var pct = attese > 0 ? Math.round((raccolte / attese) * 100) : 0;
+    var approvati = modelli.filter(function (m) { return m.stato === 'approvato'; }).length;
+
+    $('kpi-grid').innerHTML =
+      kpiChip('Documenti totali', documenti.length) +
+      kpiChip('In firma', inFirma, inFirma ? 'warn' : '') +
+      kpiChip('Firma completa', complete, complete ? 'ok' : '') +
+      kpiChip('Scaduti', scaduti, scaduti ? 'err' : '') +
+      kpiChip('Firme raccolte', raccolte + ' / ' + attese) +
+      kpiChip('Completamento', pct + '%') +
+      kpiChip('Modelli in libreria', modelli.length) +
+      kpiChip('Modelli approvati', approvati + ' / ' + modelli.length, approvati ? 'ok' : '');
+
+    $('allerte').innerHTML = allerte.map(function (a) { return '<p class="allerta">' + esc(a) + '</p>'; }).join('');
+
+    var ld = $('lista-documenti');
+    if (!documenti.length) {
+      ld.innerHTML = '<p class="vuoto">Nessun documento ancora mandato in firma: la dashboard si popola da sola al primo invio (dalla chat del tavolo o dalla Gestione).</p>';
+    } else {
+      ld.innerHTML = '';
+      var ordinati = documenti.slice().sort(function (a, b) {
+        var ka = a.finale ? 2 : (a.scadenza && a.scadenza < ora ? 1 : 0);
+        var kb = b.finale ? 2 : (b.scadenza && b.scadenza < ora ? 1 : 0);
+        return ka - kb || (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0);
+      });
+      ordinati.forEach(function (d) {
+        var firme = (d.firme && d.firme.length) || 0;
+        var nomi = (d.firme || []).map(function (f) { return esc(f.email); }).join(', ') || 'nessun firmatario ancora';
+        var riga = document.createElement('div');
+        riga.className = 'riga';
+        riga.innerHTML =
+          '<div class="principale"><strong>' + esc(d.name || 'Documento senza nome') + '</strong>' +
+          '<span class="dettaglio">Firmano: ' + nomi + '</span>' +
+          '<span class="dettaglio">Inviato il ' + fmtDate(d.aggiuntoIl) + ' · scade il ' + fmtDate(d.scadenza) + '</span></div>' +
+          '<div class="azioni">' + badgeStatoDocumento(d) +
+          (d.finale ? '<button class="btn mini" type="button" data-doc="' + esc(d.doc) + '" data-nome="' + esc(d.name || '') + '">⬇️ Scarica firmato</button>' : '') +
+          '</div>';
+        ld.appendChild(riga);
+      });
+      ld.querySelectorAll('button[data-doc]').forEach(function (btn) {
+        btn.addEventListener('click', function () { scaricaFirmato(btn.getAttribute('data-doc'), btn.getAttribute('data-nome')); });
+      });
+    }
+
+    var lm = $('lista-modelli');
+    if (!modelli.length) {
+      lm.innerHTML = '<p class="vuoto">Nessun modello in libreria: caricane uno dalla Gestione completa.</p>';
+    } else {
+      lm.innerHTML = '';
+      modelli.forEach(function (m) {
+        var riga = document.createElement('div');
+        riga.className = 'riga';
+        riga.innerHTML =
+          '<div class="principale"><strong>' + esc(m.name || 'Modello senza nome') + '</strong>' +
+          '<span class="dettaglio">Aggiunto il ' + fmtDate(m.aggiuntoIl) + '</span></div>' +
+          '<div class="azioni">' + badgeStatoModello(m) + '</div>';
+        lm.appendChild(riga);
+      });
+    }
+
+    var lr = $('lista-revisioni');
+    if (!revisioni.length) {
+      lr.innerHTML = '<p class="vuoto">Nessuna revisione professionale in corso: puoi spingere un modello al parere di avvocato o commercialista dalla Gestione completa.</p>';
+    } else {
+      lr.innerHTML = '';
+      revisioni.forEach(function (r) {
+        var riga = document.createElement('div');
+        riga.className = 'riga';
+        riga.innerHTML =
+          '<div class="principale"><strong>' + esc(r.modello || 'Modello') + '</strong>' +
+          '<span class="dettaglio">Richiesta il ' + fmtDate(r.creataIl) + (r.professionista ? ' · ' + esc(r.professionista) : '') + '</span></div>' +
+          '<div class="azioni">' + badgeStatoRichiesta(r) + '</div>';
+        lr.appendChild(riga);
+      });
+    }
+  }
+
+  function carica() {
+    stato('⏳ Carico i tuoi dati V6 Sign…');
+    Promise.all([
+      richiedi('/api/app/gestione/modelli').then(function (r) { return r.modelli || []; }).catch(function () { return []; }),
+      richiedi('/api/app/gestione/documenti').then(function (r) { return r.documenti || []; }),
+      richiedi('/api/app/gestione/revisioni').then(function (r) { return r.richieste || []; }).catch(function () { return []; })
+    ]).then(function (esiti) {
+      renderDati(esiti[0], esiti[1], esiti[2]);
+      stato('');
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+    });
+  }
+
+  $('btn-esci').addEventListener('click', esci);
+  $('btn-aggiorna').addEventListener('click', carica);
+
+  if (!leggiToken()) { location.replace('/myv6sign'); return; }
+  carica();
+})();
+</script>
+</body>
+</html>

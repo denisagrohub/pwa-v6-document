@@ -734,7 +734,7 @@ async function handleGestionePartnerCheckout(req, res, partnerId) {
   }
   const rec = saasRegistrazioni.list().find((p) => p.partnerId === partnerId);
   if (!rec) return sendJson(res, 404, { ok: false, error: 'Partner non trovato' });
-  const origine = baseAppUrl(req) + '/?gestione';
+  const origine = baseAppUrl(req) + '/dashboard';
   const esito = await stripeBilling.creaCheckout({
     piano: payload && payload.piano,
     partnerId,
@@ -2775,6 +2775,7 @@ function serveStatic(req, res) {
   let urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (urlPath === '/') urlPath = '/index.html';
   if (urlPath === '/myv6sign') urlPath = '/myv6sign.html';
+  if (urlPath === '/dashboard') urlPath = '/dashboard.html';
   const filePath = path.normalize(path.join(STATIC_DIR, urlPath));
   if (!filePath.startsWith(STATIC_DIR)) {
     return sendJson(res, 403, { error: 'Percorso non consentito' });
