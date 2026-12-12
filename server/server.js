@@ -322,6 +322,166 @@ async function handleAppInvite(req, res) {
   return sendJson(res, 200, { ok: true, expiresAt: minted.exp });
 }
 
+/* Documenti del tavolo: l'agente compila e invia alla firma un PDF della
+ * libreria direttamente dalla chat. Due modalita':
+ *  - 'tutto_io': l'agente compila tutti i campi, la controparte firma per
+ *    prima (seq 1) e la firma finale torna all'agente (seq 2, gate d'ordine);
+ *  - 'per_parti': ogni parte compila i propri campi e firma la propria
+ *    parte: i campi sono assegnati campo per campo dal client.
+ * Autenticazione col token Matrix (non serve il lucchetto della gestione):
+ * la verifica dell'utente e' quella di tutte le API chat. Il documento e'
+ * lo stesso per i due inviti (stesso sha256): il certificato multi-firmatario
+ * li collega e il gate d'ordine usa lo stesso archivio dei firmati. */
+const documentiLimiter = sendMod.createSendLimiter();
+async function handleChatDocumentiInvia(req, res) {
+  const ip = clientIp(req);
+  if (documentiLimiter.blocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: "Troppe richieste: riprova piu' tardi." });
+  }
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  if (!EMAIL_READY) {
+    return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  documentiLimiter.record(ip);
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const registro = (await chatMod.leggiRegistro(process.env)) || new Map();
+  const miaEmail = (registro.get(chk.utente) && registro.get(chk.utente).email) || '';
+  if (!miaEmail) {
+    return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma finale (Organizzazione > la tua scheda).' });
+  }
+  const modalita = payload && payload.modalita === 'per_parti' ? 'per_parti' : 'tutto_io';
+  const nomi = (v) => (Array.isArray(v) ? v
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map((x) => x.trim().slice(0, 120))
+    .slice(0, 60) : []);
+  /* Parti: elenco ORDINATO dei firmatari (parti[0] firma per primo, l'ultima
+   * chiude). Forma generale 'parti'; per compatibilita' col client a due
+   * parti resta il vecchio campiMiei/campiLoro (agente ultimo firmatario). */
+  let parti = [];
+  if (Array.isArray(payload && payload.parti) && payload.parti.length) {
+    if (payload.parti.length > invite.SEQ_MAX) {
+      return sendJson(res, 400, { ok: false, error: 'Troppe parti: massimo ' + invite.SEQ_MAX + ' firmatari' });
+    }
+    for (const p of payload.parti) {
+      const io = !!(p && (p.io === true || String((p && p.email) || '').trim().toLowerCase() === 'io'));
+      if (io && !miaEmail) {
+        return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma (Organizzazione > la tua scheda).' });
+      }
+      parti.push({
+        email: io ? String(miaEmail).trim().toLowerCase() : String((p && p.email) || '').trim().toLowerCase(),
+        campi: nomi(p && p.campi)
+      });
+    }
+  } else {
+    if (!miaEmail) {
+      return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma finale (Organizzazione > la tua scheda).' });
+    }
+    parti = [
+      { email: String((payload && payload.emailControparte) || '').trim().toLowerCase(), campi: nomi(payload && payload.campiLoro) },
+      { email: String(miaEmail).trim().toLowerCase(), campi: nomi(payload && payload.campiMiei) }
+    ];
+  }
+  if (parti.length < 2) {
+    return sendJson(res, 400, { ok: false, error: 'Servono almeno due parti alla firma' });
+  }
+  for (const p of parti) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
+      return sendJson(res, 400, { ok: false, error: 'Email non valida tra le parti: ' + (p.email || '(vuota)') });
+    }
+    if (!p.campi.length) {
+      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione o firma)' });
+    }
+  }
+  const viste = new Set(parti.map((p) => p.email));
+  if (viste.size !== parti.length) {
+    return sendJson(res, 400, { ok: false, error: 'Email doppie tra le parti: ogni parte deve avere la sua email' });
+  }
+  let bytes;
+  try {
+    bytes = invite.decodePdfBase64(String((payload && payload.pdfBase64) || ''));
+  } catch (_) {
+    bytes = Buffer.alloc(0);
+  }
+  if (!bytes || !bytes.length) {
+    return sendJson(res, 400, { ok: false, error: 'PDF mancante o non valido' });
+  }
+  const nome = invite.safePdfFilename(String((payload && payload.nome) || 'documento.pdf'));
+  const giorni = Math.min(Math.max(Number(payload && payload.giorni) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
+  const nota = String((payload && payload.note) || '').slice(0, invite.NOTE_MAX);
+  const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+  const base = { secret: APP_TOKEN_SECRET, doc: sha, name: nome, days: giorni };
+  const totale = parti.length;
+  /* Un invito per parte, sequenza = posizione nell'elenco: parti[0] apre
+   * (seq 1), l'ultima chiude. Il gate d'ordine su consume/signed sblocca
+   * ogni seq solo dopo che le precedenti hanno archiviato il firmato. */
+  const inviti = parti.map((p, i) => {
+    const seq = i + 1;
+    const minted = invite.mintInviteToken(Object.assign({}, base, {
+      to: p.email,
+      fields: p.campi,
+      seq: seq > 1 ? seq : undefined,
+      signers: totale
+    }));
+    let avviso = '';
+    if (totale > 1) {
+      avviso = seq === 1
+        ? 'Sei il firmatario 1 di ' + totale + ': firmi per prima, le altre parti firmano dopo di te.'
+        : 'Sei il firmatario ' + seq + ' di ' + totale + ': puoi firmare solo DOPO che le parti precedenti hanno firmato.';
+    }
+    return {
+      email: p.email,
+      seq,
+      jti: minted.jti,
+      exp: minted.exp,
+      token: minted.token,
+      note: (avviso ? avviso + ' ' : '') + nota,
+      subject: (seq === 1 ? 'Invito alla firma' : 'La tua firma (firmatario ' + seq + ' di ' + totale + ')') + ' \u2014 ' + nome
+    };
+  });
+  for (const inv of inviti) {
+    inviteStore.save(inv.jti, bytes, inv.exp);
+    try {
+      fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
+    } catch (_) { /* best-effort: resta la RAM */ }
+  }
+  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)));
+  for (const inv of inviti) {
+    try {
+      const info = await sendEmail({
+        from: SMTP_FROM,
+        to: inv.email,
+        subject: inv.subject,
+        text: invite.inviteEmailText({ name: nome, token: inv.token, exp: inv.exp, note: inv.note, company: '' }),
+        html: invite.inviteEmailHtml({ name: nome, token: inv.token, exp: inv.exp, note: inv.note, company: '' })
+      });
+      console.log('Documento del tavolo: invito inviato a ' + inv.email + ': ' + info.messageId + ' (' + nome + ', seq ' + inv.seq + '/' + totale + ')');
+    } catch (err) {
+      console.error('Documento del tavolo: invio email fallito:', err.message);
+      return sendJson(res, 502, { ok: false, error: 'Invio email fallito: ' + err.message });
+    }
+  }
+  /* S3: l'invio alla firma resta tracciato. */
+  chatMod.scriviAudit(process.env, 'documenti', chk.utente, 'Documento inviato alla firma: ' + nome + ' per ' + totale + ' parti (' + parti.map((p) => p.email).join(', ') + ') (' + modalita + ')').catch(() => null);
+  return sendJson(res, 200, {
+    ok: true,
+    nome,
+    totale,
+    scadenza: Math.max.apply(null, inviti.map((inv) => inv.exp)),
+    link: inviti.map((inv) => ({ email: inv.email, seq: inv.seq, link: invite.inviteLink(inv.token) }))
+  });
+}
+
 /* Esito condiviso dei controlli del token invito per verify/document/consume. */
 function checkInviteToken(payload) {
   const check = invite.verifyInviteToken(payload && payload.token, APP_TOKEN_SECRET);
@@ -417,6 +577,14 @@ async function handleInviteConsume(req, res) {
   if (check.status !== 200) {
     if (check.status === 401) recordLoginFailure(ip);
     return sendJson(res, check.status, check.body);
+  }
+  /* Routing ordinato multi-firmatario: un invito con seq > 1 si consuma
+   * solo quando i firmatari precedenti hanno gia' caricato il loro firmato
+   * (stesso documento, stesso sha256). E' il "mi ritorna per la mia firma
+   * finale" del flusso a due aziende. */
+  const ordine = Number(check.payload.seq || 1);
+  if (ordine > 1 && signedStore.count(check.payload.doc) < ordine - 1) {
+    return sendJson(res, 409, { ok: false, error: 'Non \u00e8 il tuo turno: prima devono firmare i firmatari precedenti (firmati ' + signedStore.count(check.payload.doc) + ' su ' + (ordine - 1) + ').' });
   }
   inviteStore.consume(check.payload.jti, check.payload.exp);
   inviteStore.release(check.payload.jti);
@@ -557,6 +725,12 @@ async function handleInviteSigned(req, res) {
     return sendJson(res, check.status, check.body);
   }
   const p = check.payload;
+  /* Stesso gate d'ordine del consume: niente firmato in archivio finche'
+   * i firmatari precedenti non hanno firmato. */
+  const ordine = Number(p.seq || 1);
+  if (ordine > 1 && signedStore.count(p.doc) < ordine - 1) {
+    return sendJson(res, 409, { ok: false, error: 'Non \u00e8 il tuo turno: prima devono firmare i firmatari precedenti (firmati ' + signedStore.count(p.doc) + ' su ' + (ordine - 1) + ').' });
+  }
   const san = invite.sanitizeSignedInput(payload);
   if (!san) return sendJson(res, 400, { ok: false, error: 'Firmato non valido (PDF, impronta o firme)' });
   const rec = praticaStore.resolve(p.doc);
@@ -2296,6 +2470,11 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/guidato') {
     return handleDebriefGuidato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* Documenti del tavolo: compila e invia alla firma dalla chat (due inviti
+   * sullo stesso documento, controparte prima e firma finale all'agente). */
+  if (req.method === 'POST' && pathname === '/api/chat/documenti/invia') {
+    return handleChatDocumentiInvia(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/email') {
     return handleDebriefEmail(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
