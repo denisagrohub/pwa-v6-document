@@ -1,4 +1,4 @@
-const CACHE = 'pdf-compilatore-v21';
+const CACHE = 'pdf-compilatore-v22';
 const PDFLIB_URL = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const SIGNPAD_URL = 'https://unpkg.com/signature_pad@5/dist/signature_pad.umd.min.js';
 const JSBARCODE_URL = 'https://unpkg.com/jsbarcode@3.11.6/dist/JsBarcode.ean-upc.min.js';
@@ -46,21 +46,25 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+/* Network-first: ogni apertura scarica la pagina aggiornata (come V6 Chat),
+ * la cache serve solo da offline. Prima era cache-first e a ogni
+ * aggiornamento il telefono mostrava il bundle vecchio finché non si
+ * cancellavano i dati del sito. */
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.pathname.includes('/api/')) return;
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: url.origin === location.origin }).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).then((response) => {
-        if (response.ok && (url.origin === location.origin || url.origin === 'https://unpkg.com')) {
-          const clone = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(event.request, clone));
-        }
-        return response;
-      }).catch(() => {
+    fetch(event.request).then((response) => {
+      if (response.ok && (url.origin === location.origin || url.origin === 'https://unpkg.com')) {
+        const clone = response.clone();
+        caches.open(CACHE).then((cache) => cache.put(event.request, clone));
+      }
+      return response;
+    }).catch(() =>
+      caches.match(event.request, { ignoreSearch: url.origin === location.origin }).then((cached) => {
+        if (cached) return cached;
         if (event.request.mode === 'navigate') return caches.match('./index.html');
-      });
-    })
+      })
+    )
   );
 });
