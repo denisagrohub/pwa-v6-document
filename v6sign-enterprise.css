@@ -1,0 +1,165 @@
+/* V6 Sign — tema super enterprise.
+ *
+ * Foglio additivo: non sostituisce styles.css, raffina soltanto la superficie
+ * di V6 Sign (Gestione) con la palette navy/oro del marchio. Nessuna regola
+ * qui tocca il resto dell'app: tutto è ancorato sotto #screen-gestione. */
+
+#screen-gestione {
+  --v6s-oro: #e2c25c;
+  --v6s-oro-scuro: #9a7b1f;
+  --v6s-navy: #101a30;
+  --v6s-bordo: rgba(16, 26, 48, .14);
+  --v6s-ombra: 0 10px 30px rgba(16, 26, 48, .10);
+}
+
+/* Carte e pannello di login con bordo oro e ombra morbida */
+#screen-gestione .card {
+  border: 1px solid var(--v6s-bordo);
+  border-radius: 16px;
+  box-shadow: var(--v6s-ombra);
+}
+#screen-gestione #gest-login {
+  background:
+    linear-gradient(180deg, rgba(226, 194, 92, .08), transparent 55%),
+    var(--v6s-navy);
+  color: #e8edf7;
+  border: 1px solid rgba(226, 194, 92, .25);
+}
+#screen-gestione #gest-login .hint { color: #93a3c0; }
+#screen-gestione #gest-login input {
+  background: rgba(0, 0, 0, .25);
+  color: #e8edf7;
+  border-color: rgba(255, 255, 255, .18);
+}
+#screen-gestione #gest-login input:focus { border-color: var(--v6s-oro); }
+
+/* Titoli di sezione con filo dorato */
+#screen-gestione .gest-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  letter-spacing: .2px;
+  margin: 18px 0 10px;
+}
+#screen-gestione .gest-subtitle::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(226, 194, 92, .55), transparent);
+}
+
+/* Schede KPI: rilievo, gradiente sul numero, micro-interazione */
+#screen-gestione .gest-kpi-grid { gap: 12px; }
+#screen-gestione .gest-kpi {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--v6s-bordo);
+  background: linear-gradient(180deg, #ffffff, #f7f4ec);
+  box-shadow: var(--v6s-ombra);
+  padding: 14px 16px;
+  transition: transform .15s ease, box-shadow .15s ease;
+  overflow: hidden;
+}
+#screen-gestione .gest-kpi::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: linear-gradient(180deg, var(--v6s-oro), var(--v6s-oro-scuro));
+}
+#screen-gestione .gest-kpi:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 34px rgba(16, 26, 48, .16);
+}
+#screen-gestione .gest-kpi strong { font-size: 20px; }
+#screen-gestione .gest-kpi-warn { border-color: rgba(217, 119, 6, .35); }
+#screen-gestione .gest-kpi-err { border-color: rgba(220, 38, 38, .35); }
+#screen-gestione .gest-kpi-err::before { background: linear-gradient(180deg, #ff6b6b, #b91c1c); }
+
+/* Barre di avanzamento più leggibili */
+#screen-gestione .gest-kpi-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(16, 26, 48, .08);
+  overflow: hidden;
+}
+#screen-gestione .gest-kpi-fill {
+  background: linear-gradient(90deg, var(--v6s-oro-scuro), var(--v6s-oro));
+  border-radius: 999px;
+  transition: width .4s ease;
+}
+#screen-gestione .gest-kpi-fill-ok {
+  background: linear-gradient(90deg, #15803d, #43d17c);
+}
+
+/* Righe documenti/modelli: card leggere, separazione pulita */
+#screen-gestione .gest-kpi-row,
+#screen-gestione .gest-row {
+  border: 1px solid var(--v6s-bordo);
+  border-radius: 12px;
+  background: #fff;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  box-shadow: 0 2px 8px rgba(16, 26, 48, .05);
+}
+#screen-gestione .gest-row:hover { border-color: rgba(226, 194, 92, .55); }
+
+/* Badge di stato */
+#screen-gestione .gest-badge {
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  border: 1px solid var(--v6s-bordo);
+  background: #f4f6fa;
+}
+#screen-gestione .gest-badge-ok {
+  background: rgba(67, 209, 124, .12);
+  border-color: rgba(21, 128, 61, .35);
+  color: #14532d;
+}
+#screen-gestione .gest-badge-err {
+  background: rgba(255, 107, 107, .10);
+  border-color: rgba(185, 28, 28, .35);
+  color: #7f1d1d;
+}
+
+/* Avvisi dashboard */
+#screen-gestione .gest-alert {
+  border-left: 3px solid var(--v6s-oro);
+  background: rgba(226, 194, 92, .10);
+  border-radius: 0 10px 10px 0;
+  padding: 8px 12px;
+  margin: 6px 0;
+}
+
+/* Pulsanti d'azione secondari: coerenti, con hover */
+#screen-gestione .btn-ghost {
+  border-color: var(--v6s-bordo);
+  border-radius: 10px;
+}
+#screen-gestione .btn-ghost:hover {
+  border-color: var(--v6s-oro);
+  background: rgba(226, 194, 92, .08);
+}
+#screen-gestione .gest-tabs .btn.active {
+  background: linear-gradient(135deg, var(--v6s-oro), var(--v6s-oro-scuro));
+  color: #1a1405;
+  border-color: transparent;
+}
+
+/* Form inline (revisione, spinta, professionisti) */
+#screen-gestione .gest-rev-form input,
+#screen-gestione .gest-rev-form select,
+#screen-gestione .spinta-prof,
+#screen-gestione .rev-note {
+  border-radius: 10px;
+  border: 1px solid var(--v6s-bordo);
+}
+#screen-gestione .gest-rev-form input:focus,
+#screen-gestione .gest-rev-form select:focus,
+#screen-gestione .spinta-prof:focus,
+#screen-gestione .rev-note:focus {
+  border-color: var(--v6s-oro);
+  outline: none;
+}
