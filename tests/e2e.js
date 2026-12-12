@@ -198,7 +198,7 @@ function assert(cond, msg) {
   assert(page.status === 200 && page.buf.toString('utf8').includes('Sign as a Service'), 'pagina /partner.html servita');
 
   const mypage = await req('GET', '/myv6sign');
-  assert(mypage.status === 200 && mypage.buf.toString('utf8').includes('My V6 Sign'), 'accesso aziende /myv6sign servito');
+  assert(mypage.status === 200 && mypage.buf.toString('utf8').includes('My V6 Sign') && mypage.buf.toString('utf8').includes('Attiva il piano gratuito'), 'accesso aziende /myv6sign servito (login + registrazione)');
   const tema = await req('GET', '/v6sign-enterprise.css');
   assert(tema.status === 200 && tema.buf.toString('utf8').includes('#screen-gestione'), 'tema enterprise della Gestione servito');
 

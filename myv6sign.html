@@ -250,6 +250,30 @@
     </section>
   </main>
 
+    <section class="carta nascosto" id="pannello-chiavi" style="margin-top:16px">
+      <h2>Benvenuta, <span id="reg-azienda" style="color:var(--oro)"></span></h2>
+      <p class="sotto">Piano gratuito attivo: 2 envelope a settimana, 1 firmatario per envelope, webhook incluso.</p>
+      <p style="font-size:13.5px;color:var(--testo-soft)">Le tue chiavi API — <strong style="color:var(--oro)">mostrate solo ora</strong>: conservale in un luogo sicuro (il secret non è più recuperabile).</p>
+      <label>Chiave pubblica <code id="reg-apikey" style="display:block;margin-top:4px;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,.3);font-size:12.5px;word-break:break-all"></code></label>
+      <label style="margin-top:12px">Webhook secret <code id="reg-secret" style="display:block;margin-top:4px;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,.3);font-size:12.5px;word-break:break-all"></code></label>
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <button class="btn" id="copia-chiavi" type="button">📋 Copia le chiavi</button>
+      </div>
+      <p style="font-size:12.5px;color:var(--testo-soft);margin-top:14px;line-height:1.6">Prossimo passo: integra le firme con l'API (apri una envelope, ricevi il link di firma, raccogli le firme e il webhook ti avvisa a ogni cambio di stato). Guida completa in <a href="/docs/SIGN-AS-A-SERVICE.md" style="color:var(--oro)">Sign-as-a-Service</a>.</p>
+      <p class="stato" id="stato-chiavi"></p>
+    </section>
+
+    <section class="carta" id="pannello-registrazione" style="margin-top:16px">
+      <h2>La tua azienda non è ancora registrata?</h2>
+      <p class="sotto">Attiva il piano gratuito: firme via API, senza carta di credito.</p>
+      <label for="reg-nome">Nome dell'azienda</label>
+      <input id="reg-nome" type="text" placeholder="Es. Formanext Srl">
+      <label for="reg-email">Email di riferimento</label>
+      <input id="reg-email" type="email" placeholder="tecnica@azienda.it">
+      <button class="btn btn-ghost" id="registra" type="button">Attiva il piano gratuito</button>
+      <p style="font-size:12.5px;color:var(--testo-soft);margin-top:12px;line-height:1.6">La registrazione crea l'account Sign-as-a-Service con chiavi API. La dashboard interna di V6 Sign (Gestione) resta riservata all'operatore dell'azienda erogatrice.</p>
+    </section>
+
   <footer class="piede">
     <a href="/">Apri l'app completa V6 Sign</a> · <a href="/partner.html">Sign-as-a-Service per piattaforme</a><br>
     Firme tracciate, archivio verificabile, revisione con avvocati e commercialisti partner.
@@ -370,6 +394,52 @@
 
   if (tokenPresente()) mostra('connesso'); else mostra('login');
   $('codice').focus();
+
+  /* Registrazione self-service: l'azienda non registrata attiva il piano
+   * gratuito e riceve le chiavi API (mostrate una sola volta). */
+  var statoReg = $('stato-chiavi');
+  function msgReg(testo, tipo) {
+    statoReg.textContent = testo || '';
+    statoReg.className = 'stato' + (tipo ? ' ' + tipo : '');
+  }
+  $('registra').addEventListener('click', async function () {
+    var btn = this;
+    var azienda = ($('reg-nome').value || '').trim();
+    var email = ($('reg-email').value || '').trim();
+    if (!azienda || azienda.length < 2) { msgReg('Inserisci il nome dell\u2019azienda.', 'err'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { msgReg('Inserisci un\u2019email di riferimento valida.', 'err'); return; }
+    btn.disabled = true;
+    msgReg('🔐 Attivo il piano gratuito…');
+    try {
+      var res = await fetch('/api/saas/v1/registrazione', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ azienda: azienda, email: email })
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Registrazione non riuscita');
+      $('reg-azienda').textContent = data.azienda || azienda;
+      $('reg-apikey').textContent = data.apiKey || '';
+      $('reg-secret').textContent = data.webhookSecret || '';
+      $('pannello-registrazione').classList.add('nascosto');
+      $('pannello-chiavi').classList.remove('nascosto');
+      msgReg('');
+      $('pannello-chiavi').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) {
+      msgReg('❌ ' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('copia-chiavi').addEventListener('click', async function () {
+    var testo = 'API key: ' + $('reg-apikey').textContent + '\nWebhook secret: ' + $('reg-secret').textContent;
+    try {
+      await navigator.clipboard.writeText(testo);
+      msgReg('✅ Chiavi copiate negli appunti.', 'ok');
+    } catch (_) {
+      msgReg('Seleziona e copia manualmente le chiavi.', 'err');
+    }
+  });
 })();
 </script>
 </body>
