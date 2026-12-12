@@ -17,6 +17,7 @@
   .etichetta { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:#5b6b7c; margin-bottom:4px; }
   .valore { font-size:16px; font-weight:600; }
   .pdf { width:100%; height:640px; border:1px solid var(--bordo); border-radius:10px; background:#525659; }
+  .apri-pdf { display:block; margin-top:8px; font-size:14px; color:#1d4ed8; }
   label { display:block; font-size:14px; font-weight:600; margin:14px 0 6px; }
   select, textarea { width:100%; padding:10px 12px; border:1px solid var(--bordo); border-radius:8px; font-size:15px; font-family:inherit; }
   textarea { min-height:90px; resize:vertical; }
@@ -57,6 +58,7 @@
     <div class="card">
       <div class="etichetta">Documento da revisionare</div>
       <iframe id="pdf-frame" class="pdf" title="Documento PDF"></iframe>
+      <a id="pdf-apri" class="apri-pdf" href="#" target="_blank" rel="noopener" hidden>📄 Il PDF non si vede nel riquadro? Apri il documento a schermo intero</a>
     </div>
     <div class="card">
       <label for="esito">Esito della revisione</label>
@@ -107,7 +109,18 @@
     document.getElementById('nome-modello').textContent = out.j.modello.name;
     document.getElementById('ruolo-prof').textContent = out.j.professionista.ruolo === 'avvocato' ? '⚖️ Avvocato' : '🧮 Commercialista';
     document.getElementById('scadenza').textContent = D(out.j.scadeIl);
-    document.getElementById('pdf-frame').src = 'data:application/pdf;base64,' + out.j.pdfBase64;
+    /* data: URL nei frame e' bloccato da Chrome e iOS lo mostra come solo
+     * pulsante "Apri" senza anteprima: si usa un blob URL e si lascia un
+     * link di fallback a schermo intero. */
+    var b64 = String(out.j.pdfBase64 || '');
+    var bin = atob(b64.replace(/[\r\n]/g, ''));
+    var u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    var blobUrl = URL.createObjectURL(new Blob([u8], { type: 'application/pdf' }));
+    document.getElementById('pdf-frame').src = blobUrl;
+    var apri = document.getElementById('pdf-apri');
+    apri.href = blobUrl;
+    apri.hidden = false;
   }).catch(function () { mostraErrore('Connessione non riuscita', 'Riprova tra poco.'); });
 
   window.invia = function (esito) {

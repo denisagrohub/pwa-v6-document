@@ -410,15 +410,24 @@ async function handleChatDocumentiInvia(req, res) {
   if (!bytes || !bytes.length) {
     return sendJson(res, 400, { ok: false, error: 'PDF mancante o non valido' });
   }
-  const nome = invite.safePdfFilename(String((payload && payload.nome) || 'documento.pdf'));
-  const giorni = Math.min(Math.max(Number(payload && payload.giorni) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
-  const nota = String((payload && payload.note) || '').slice(0, invite.NOTE_MAX);
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti });
+  if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
+  /* S3: l'invio alla firma resta tracciato. */
+  chatMod.scriviAudit(process.env, 'documenti', chk.utente, 'Documento inviato alla firma: ' + esito.nome + ' per ' + esito.totale + ' parti (' + parti.map((p) => p.email).join(', ') + ') (' + modalita + ')').catch(() => null);
+  return sendJson(res, 200, esito);
+}
+
+/* Cuore condiviso dell'invio a piu' parti (chat del tavolo e dashboard
+ * aziendale): un invito per parte in ordine di firma, email con avviso di
+ * sequenza, archivio firmati collegato per il gate d'ordine. Parti[0] apre,
+ * l'ultima chiude; con una sola parte e' il classico invito singolo. */
+async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, parti }) {
+  const nome = invite.safePdfFilename(String(nomeRichiesto || 'documento.pdf'));
+  const giorni = Math.min(Math.max(Number(giorniRichiesti) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
+  const notaSicura = String(nota || '').slice(0, invite.NOTE_MAX);
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
   const base = { secret: APP_TOKEN_SECRET, doc: sha, name: nome, days: giorni };
   const totale = parti.length;
-  /* Un invito per parte, sequenza = posizione nell'elenco: parti[0] apre
-   * (seq 1), l'ultima chiude. Il gate d'ordine su consume/signed sblocca
-   * ogni seq solo dopo che le precedenti hanno archiviato il firmato. */
   const inviti = parti.map((p, i) => {
     const seq = i + 1;
     const minted = invite.mintInviteToken(Object.assign({}, base, {
@@ -439,7 +448,7 @@ async function handleChatDocumentiInvia(req, res) {
       jti: minted.jti,
       exp: minted.exp,
       token: minted.token,
-      note: (avviso ? avviso + ' ' : '') + nota,
+      note: (avviso ? avviso + ' ' : '') + notaSicura,
       subject: (seq === 1 ? 'Invito alla firma' : 'La tua firma (firmatario ' + seq + ' di ' + totale + ')') + ' \u2014 ' + nome
     };
   });
@@ -459,21 +468,19 @@ async function handleChatDocumentiInvia(req, res) {
         text: invite.inviteEmailText({ name: nome, token: inv.token, exp: inv.exp, note: inv.note, company: '' }),
         html: invite.inviteEmailHtml({ name: nome, token: inv.token, exp: inv.exp, note: inv.note, company: '' })
       });
-      console.log('Documento del tavolo: invito inviato a ' + inv.email + ': ' + info.messageId + ' (' + nome + ', seq ' + inv.seq + '/' + totale + ')');
+      console.log('Documento a parti: invito inviato a ' + inv.email + ': ' + info.messageId + ' (' + nome + ', seq ' + inv.seq + '/' + totale + ')');
     } catch (err) {
-      console.error('Documento del tavolo: invio email fallito:', err.message);
-      return sendJson(res, 502, { ok: false, error: 'Invio email fallito: ' + err.message });
+      console.error('Documento a parti: invio email fallito:', err.message);
+      return { ok: false, stato: 502, error: 'Invio email fallito: ' + err.message };
     }
   }
-  /* S3: l'invio alla firma resta tracciato. */
-  chatMod.scriviAudit(process.env, 'documenti', chk.utente, 'Documento inviato alla firma: ' + nome + ' per ' + totale + ' parti (' + parti.map((p) => p.email).join(', ') + ') (' + modalita + ')').catch(() => null);
-  return sendJson(res, 200, {
+  return {
     ok: true,
     nome,
     totale,
     scadenza: Math.max.apply(null, inviti.map((inv) => inv.exp)),
     link: inviti.map((inv) => ({ email: inv.email, seq: inv.seq, link: invite.inviteLink(inv.token) }))
-  });
+  };
 }
 
 /* Esito condiviso dei controlli del token invito per verify/document/consume. */
@@ -867,6 +874,128 @@ async function handleSaasRegistrazione(req, res) {
     endpoint: '/api/saas/v1/envelopes',
     docs: '/docs/SIGN-AS-A-SERVICE.md'
   });
+}
+
+/* Le API dell'azienda che ha effettuato l'accesso (non il registro di tutte
+ * le piattaforme, quello resta nella console classica): chiavi emesse con
+ * l'email aziendale, piano, quota envelope usata nella finestra corrente. */
+function usoQuotaPartner(partnerId, piano) {
+  const p = saas.PIANI[piano] || saas.PIANI.gratuita;
+  const ora = Date.now();
+  return {
+    settimana: { usate: saasEnvelopes.conteggioPeriodo(partnerId, ora - 7 * 86400000), limite: p.envelopeSettimana },
+    mese: { usate: saasEnvelopes.conteggioPeriodo(partnerId, ora - 30 * 86400000), limite: p.envelopeMese },
+    firmatariMax: p.firmatariMax
+  };
+}
+
+async function handleGestioneLeMieApi(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!APP_LOGIN_EMAIL) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
+  }
+  const emailAzienda = String(APP_LOGIN_EMAIL).trim().toLowerCase();
+  if (req.method === 'GET') {
+    const mie = saasRegistrazioni.list()
+      .filter((r) => String(r.email || '').trim().toLowerCase() === emailAzienda)
+      .map((r) => {
+        const copia = Object.assign({}, r);
+        delete copia.keyHash;
+        copia.uso = usoQuotaPartner(r.partnerId, r.piano);
+        return copia;
+      });
+    return sendJson(res, 200, { ok: true, email: emailAzienda, piani: saas.PIANI, mie });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = saas.validateRegistrazioneInput({
+    azienda: String((payload && payload.azienda) || 'V6 Impresa').trim(),
+    email: emailAzienda
+  });
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const chiavi = saas.generaChiavi();
+  const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
+  if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
+  const aggiunto = saasPartners.add({ id: reg.partner.partnerId, keyHash: reg.partner.keyHash, webhookSecret: reg.partner.webhookSecret });
+  if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
+  salvaPartnerRegistrati();
+  console.log('Gestione: nuova chiave API propria "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    partnerId: reg.partner.partnerId,
+    azienda: reg.partner.azienda,
+    apiKey: chiavi.apiKey,
+    webhookSecret: chiavi.webhookSecret,
+    piano: reg.partner.piano || 'gratuita',
+    endpoint: '/api/saas/v1/envelopes',
+    docs: '/docs/SIGN-AS-A-SERVICE.md'
+  });
+}
+
+/* Invio documento in firma dalla dashboard aziendale: stesso motore a parti
+ * della chat (parti ordinate, campi per parte, gate d'ordine), autenticato
+ * col lucchetto della gestione. La parte "io" e' l'email aziendale. */
+async function handleGestioneDocumentiInvia(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  if (!EMAIL_READY) {
+    return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' });
+  }
+  if (!APP_LOGIN_EMAIL) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL): serve per la tua parte di firma' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const nomi = (v) => (Array.isArray(v) ? v
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map((x) => x.trim().slice(0, 120))
+    .slice(0, 60) : []);
+  const miaEmail = String(APP_LOGIN_EMAIL).trim().toLowerCase();
+  const parti = (Array.isArray(payload && payload.parti) ? payload.parti : []).map((p) => {
+    const io = !!(p && (p.io === true || String((p && p.email) || '').trim().toLowerCase() === 'io'));
+    return {
+      email: io ? miaEmail : String((p && p.email) || '').trim().toLowerCase(),
+      campi: nomi(p && p.campi)
+    };
+  });
+  if (!parti.length || parti.length > invite.SEQ_MAX) {
+    return sendJson(res, 400, { ok: false, error: 'Da 1 a ' + invite.SEQ_MAX + ' parti alla firma' });
+  }
+  for (const p of parti) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
+      return sendJson(res, 400, { ok: false, error: 'Email non valida tra le parti: ' + (p.email || '(vuota)') });
+    }
+    if (!p.campi.length) {
+      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione o firma)' });
+    }
+  }
+  const viste = new Set(parti.map((p) => p.email));
+  if (viste.size !== parti.length) {
+    return sendJson(res, 400, { ok: false, error: 'Email doppie tra le parti: ogni parte deve avere la sua email' });
+  }
+  let bytes;
+  try {
+    bytes = invite.decodePdfBase64(String((payload && payload.pdfBase64) || ''));
+  } catch (_) {
+    bytes = Buffer.alloc(0);
+  }
+  if (!bytes || !bytes.length) {
+    return sendJson(res, 400, { ok: false, error: 'PDF mancante o non valido' });
+  }
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti });
+  if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
+  chatMod.scriviAudit(process.env, 'documenti', 'gestione', 'Documento inviato alla firma dalla dashboard: ' + esito.nome + ' per ' + esito.totale + ' parti (' + parti.map((p) => p.email).join(', ') + ')').catch(() => null);
+  return sendJson(res, 200, esito);
 }
 
 async function handleGestionePartners(req, res) {
@@ -3108,6 +3237,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/revisioni') {
     return handleGestioneRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/documenti/invia') {
+    return handleGestioneDocumentiInvia(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/revisione-esterna/leggi') {
     return handleRevisioneEsternaLeggi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

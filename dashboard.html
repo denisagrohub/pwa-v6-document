@@ -127,7 +127,23 @@
   .vuoto { color: var(--testo-soft); font-size: 14px; padding: 12px 2px; }
   .piede { text-align: center; color: var(--testo-soft); font-size: 12.5px; padding: 26px 16px; border-top: 1px solid var(--linea); }
   .piede a { color: var(--oro); text-decoration: none; }
-  @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } }
+  .uso-barra { height: 6px; border-radius: 4px; background: rgba(226,194,92,.15); overflow: hidden; margin-top: 4px; }
+  .uso-barra > div { height: 100%; background: linear-gradient(90deg, var(--oro), var(--oro-scuro)); }
+  .uso-barra.rosso > div { background: linear-gradient(90deg, var(--err), #a33); }
+  .chiavi-box { background: rgba(67, 209, 124, .06); border: 1px solid rgba(67,209,124,.4); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  .chiavi-box code { display: inline-block; background: var(--navy-900); padding: 4px 8px; border-radius: 6px; font-size: 12.5px; margin: 2px 0; word-break: break-all; }
+  .overlay { position: fixed; inset: 0; background: rgba(4, 8, 18, .78); backdrop-filter: blur(4px); z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 4vh 14px; overflow-y: auto; }
+  .overlay.nascosto { display: none; }
+  .finestra { background: linear-gradient(180deg, var(--navy-700), var(--navy-800)); border: 1px solid rgba(226,194,92,.35); border-radius: 16px; max-width: 760px; width: 100%; padding: 20px 22px 26px; }
+  .testata-wizard { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--linea); padding-bottom: 12px; margin-bottom: 16px; }
+  .parte-box { border: 1px solid var(--linea); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: rgba(7,13,26,.5); }
+  .parte-box .titolo-parte { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .parte-box .titolo-parte strong { color: var(--oro); }
+  .parte-box label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--testo-soft); }
+  .campi-griglia { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
+  .campi-griglia label { font-size: 12px; flex-direction: column; align-items: stretch; }
+  .avviso-e2e { font-size: 12.5px; color: var(--testo-soft); margin-top: 6px; }
+  @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } .finestra { padding: 16px 14px 22px; } }
 </style>
 </head>
 <body>
@@ -184,10 +200,32 @@
     </section>
 
     <section class="sezione">
-      <div class="intestazione"><h2>🔌 Piattaforme API (Sign as a Service)</h2></div>
-      <div id="lista-partners"></div>
+      <div class="intestazione">
+        <h2>🔑 Le mie API</h2>
+        <button class="btn mini" id="btn-crea-api" type="button">➕ Crea chiave API</button>
+      </div>
+      <p class="vuoto" id="nota-mie-api" style="display:none">Le API dell'azienda che ha effettuato l'accesso: qui ci sono le TUE chiavi Sign as a Service con piano e quota, non il registro delle altre piattaforme (quello resta nella vista classica).</p>
+      <div id="lista-mie-api"></div>
+    </section>
+
+    <section class="sezione">
+      <div class="intestazione">
+        <h2>📤 Invia documento in firma</h2>
+        <button class="btn mini" id="btn-invia-doc" type="button">📤 Nuovo invio</button>
+      </div>
+      <p class="vuoto">Da ogni modello della libreria con "📤 Invia in firma", o da qui con un PDF nuovo: scegli le parti in ordine di firma, assegni i campi da compilare a ciascuna parte, e il server invia le email con l'avviso "apri solo quando tocca a te".</p>
     </section>
   </main>
+
+  <div class="overlay nascosto" id="wizard">
+    <div class="finestra">
+      <div class="testata-wizard">
+        <strong>📤 Invia documento in firma</strong>
+        <button class="btn mini ghost" id="wizard-chiudi" type="button">✕ Chiudi</button>
+      </div>
+      <div id="wizard-corpo"></div>
+    </div>
+  </div>
 
   <footer class="piede">
     V6 Sign · firme con valore legale · <a href="/myv6sign">My V6 Sign</a> · <a href="/partner.html">Sign as a Service</a>
@@ -200,7 +238,7 @@
   var RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
-  var modelli = [], documenti = [], professionisti = [], partners = [], richieste = [];
+  var modelli = [], documenti = [], professionisti = [], mieApi = [], richieste = [];
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -291,6 +329,7 @@
         (m.revisione && m.revisione.nome ? ' · parere: ' + esc(m.revisione.nome) + (m.revisione.note ? ' — ' + esc(m.revisione.note) : '') : '') +
         '</span></div>' +
         '<div class="azioni">' + badgeStatoModello(m) +
+        '<button class="btn mini" type="button" data-azione="invia">📤 Invia in firma</button>' +
         '<button class="btn mini ghost" type="button" data-azione="apri">👁 Apri</button>' +
         '<button class="btn mini ghost" type="button" data-azione="rev-toggle">⚖️ Parere interno</button>' +
         '<button class="btn mini ghost" type="button" data-azione="spinta-toggle">📧 Invia a revisione</button>' +
@@ -387,40 +426,272 @@
     });
   }
 
-  function renderPartners() {
-    var wrap = $('lista-partners');
-    if (!partners.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessuna piattaforma esterna collegata: le aziende che attivano l\u2019account API su <a href="/partner.html" target="_blank" rel="noopener">/partner.html</a> compaiono qui con piano e chiave (solo impronta).</p>';
+  function barraUso(usate, limite) {
+    if (!limite) return '<span class="badge oro">Illimitate</span>';
+    var pct = Math.min(100, Math.round((usate / limite) * 100));
+    var esaurite = usate >= limite;
+    return '<div class="dettaglio" style="width:100%">' + usate + ' / ' + limite + ' envelope' +
+      '<div class="uso-barra' + (esaurite ? ' rosso' : '') + '"><div style="width:' + pct + '%"></div></div></div>';
+  }
+
+  function renderMieApi() {
+    var wrap = $('lista-mie-api');
+    $('nota-mie-api').style.display = mieApi.length ? 'none' : 'block';
+    if (!mieApi.length) {
+      wrap.innerHTML = '<p class="vuoto">Nessuna chiave API a nome dell\'azienda che ha effettuato l\'accesso: creala con "➕ Crea chiave API" (le chiavi si vedono una sola volta).</p>';
       return;
     }
     wrap.innerHTML = '';
-    partners.forEach(function (p) {
+    mieApi.forEach(function (p) {
       var riga = document.createElement('div');
       riga.className = 'riga';
-      var statoP = p.stato === 'attiva'
-        ? '<span class="badge ok">Attiva</span>' +
-          '<select class="piano-select" aria-label="Piano">' +
-          Object.keys(PIANO_QUOTA).map(function (k) {
-            return '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + esc(PIANO_QUOTA[k]) + '</option>';
-          }).join('') + '</select>' +
-          '<button class="btn mini ghost" type="button" data-azione="checkout">💳 Abbonamento</button>' +
-          '<button class="btn mini pericolo" type="button" data-azione="revoca">Revoca</button>'
-        : '<span class="badge err">Revocata</span>';
+      var settimana = p.uso && p.uso.settimana ? p.uso.settimana : { usate: 0, limite: 0 };
+      var mese = p.uso && p.uso.mese ? p.uso.mese : { usate: 0, limite: 0 };
+      var rimasteSett = settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null;
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(p.azienda) + '</strong>' +
-        '<span class="dettaglio">' + esc(p.email) + ' · chiave ' + esc(p.chiave) + ' · piano ' + esc(PIANO_LABEL[p.piano] || p.piano) + '</span>' +
-        '<span class="dettaglio">Attivata il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' · webhook configurato' : '') + '</span></div>' +
-        '<div class="azioni">' + statoP + '</div>';
-      riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var az = btn.getAttribute('data-azione');
-          if (az === 'revoca') revocaPartner(p.partnerId, p.azienda);
-          else aperturaCheckout(p.partnerId, riga.querySelector('.piano-select').value, p.azienda);
-        });
+        '<span class="dettaglio">Chiave ' + esc(p.chiave || '') + ' · creata il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' · webhook: ' + esc(p.callbackUrl) : ' · webhook non configurato') + '</span>' +
+        '<span class="dettaglio">Firmatari per envelope: max ' + esc((p.uso && p.uso.firmatariMax) || 1) + ' · ' +
+        (rimasteSett === null ? 'envelope illimitate' : 'mancano ' + rimasteSett + ' envelope questa settimana') + '</span>' +
+        '<div class="dettaglio" style="margin-top:6px">Questa settimana:</div>' + barraUso(settimana.usate, settimana.limite) +
+        '<div class="dettaglio" style="margin-top:6px">Questo mese:</div>' + barraUso(mese.usate, mese.limite) +
+        '</div>' +
+        '<div class="azioni"><span class="badge ' + (p.stato === 'attiva' ? 'ok' : 'err') + '">' + (p.stato === 'attiva' ? 'Attiva' : 'Revocata') + '</span>' +
+        '<select class="piano-select" aria-label="Piano">' +
+        Object.keys(PIANO_QUOTA).map(function (k) {
+          return '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + esc(PIANO_QUOTA[k]) + '</option>';
+        }).join('') + '</select>' +
+        '<button class="btn mini ghost" type="button" data-azione="piano">⬆️ Aggiorna piano</button></div>';
+      riga.querySelector('[data-azione="piano"]').addEventListener('click', function () {
+        cambioPiano(p.partnerId, riga.querySelector('.piano-select').value);
       });
-      var sel = riga.querySelector('.piano-select');
-      if (sel) sel.addEventListener('change', function () { cambioPiano(p.partnerId, sel.value); });
       wrap.appendChild(riga);
+    });
+  }
+
+  function creaChiaveApi() {
+    var azienda = window.prompt('Nome azienda per la nuova chiave API:', (mieApi[0] && mieApi[0].azienda) || 'V6 Impresa');
+    if (!azienda) return;
+    stato('⏳ Creo la chiave API…');
+    richiedi('/api/app/gestione/le-mie-api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ azienda: azienda })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Creazione non riuscita');
+      var box = document.createElement('div');
+      box.className = 'chiavi-box';
+      box.innerHTML =
+        '<strong>✅ Chiave creata per "' + esc(data.azienda) + '"</strong>' +
+        '<p class="avviso-e2e">⚠️ Queste chiavi si vedono UNA SOLA VOLTA: copiale ora.</p>' +
+        '<div>API key: <code>' + esc(data.apiKey) + '</code></div>' +
+        '<div>Webhook secret: <code>' + esc(data.webhookSecret) + '</code></div>' +
+        '<div>Endpoint: <code>' + esc(data.endpoint) + '</code></div>';
+      $('lista-mie-api').prepend(box);
+      stato('');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  /* ── Wizard: invia documento in firma con parti e campi ── */
+
+  var wizardModello = null;
+  var wizardPdfBase64 = '';
+  var wizardCampi = [];
+
+  function caricaScript(url) {
+    return new Promise(function (risolvi, rifiuta) {
+      var s = document.createElement('script');
+      s.src = url;
+      s.onload = risolvi;
+      s.onerror = function () { rifiuta(new Error('Impossibile scaricare pdf-lib')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function base64DaBytes(bytes) {
+    var bin = '';
+    var CHUNK = 8192;
+    for (var i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+    }
+    return btoa(bin);
+  }
+
+  function apriWizard(modello) {
+    wizardModello = modello || null;
+    wizardPdfBase64 = '';
+    wizardCampi = [];
+    $('wizard').classList.remove('nascosto');
+    var corpo = $('wizard-corpo');
+    corpo.innerHTML = '<p class="vuoto">⏳ ' + (modello ? 'Carico "' + esc(modello.name) + '" e leggo i campi del PDF…' : 'Scegli o trascina un PDF…') + '</p>';
+    var prepara = function (bytes, nome) {
+      wizardPdfBase64 = base64DaBytes(bytes);
+      return caricaScript('https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js').then(function () {
+        return window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+      }).then(function (pdf) {
+        try {
+          wizardCampi = pdf.getForm().getFields().map(function (f) { return f.getName(); }).slice(0, 60);
+        } catch (_) { wizardCampi = []; }
+        disegnaWizard(nome);
+      });
+    };
+    if (modello) {
+      richiedi('/api/app/gestione/modelli/' + encodeURIComponent(modello.id))
+        .then(function (res) { if (!res.ok) throw new Error('Modello non più disponibile'); return res.arrayBuffer(); })
+        .then(function (buf) { return prepara(new Uint8Array(buf), modello.name); })
+        .catch(function (err) {
+          if (err.message === 'sessione scaduta') return;
+          corpo.innerHTML = '<p class="vuoto">❌ ' + esc(err.message) + '</p>';
+        });
+    } else {
+      corpo.innerHTML =
+        '<p class="vuoto">Scegli il PDF da mandare in firma:</p>' +
+        '<input type="file" id="wizard-file" accept="application/pdf" style="width:100%;color:var(--testo-soft)">';
+      $('wizard-file').addEventListener('change', function (e) {
+        var f = e.target.files[0];
+        if (!f) return;
+        corpo.innerHTML = '<p class="vuoto">⏳ Leggo i campi di "' + esc(f.name) + '"…</p>';
+        f.arrayBuffer().then(function (buf) { return prepara(new Uint8Array(buf), f.name); })
+          .catch(function (err) { corpo.innerHTML = '<p class="vuoto">❌ ' + esc(err.message) + '</p>'; });
+      });
+    }
+  }
+
+  function disegnaWizard(nome) {
+    var corpo = $('wizard-corpo');
+    corpo.innerHTML =
+      '<div class="modulo" style="border-style:solid">' +
+      '<label style="flex:2 1 240px">Nome documento <input id="wz-nome" type="text" maxlength="120" value="' + esc(nome || '') + '"></label>' +
+      '<label style="flex:0 1 110px">Scadenza (giorni) <input id="wz-giorni" type="number" min="1" max="30" value="15"></label>' +
+      '<label style="flex:2 1 240px">Nota negli inviti (opz.) <input id="wz-nota" type="text" maxlength="300" placeholder="Es. contratto definitivo del lotto 3"></label>' +
+      '</div>' +
+      '<p class="avviso-e2e">Le parti firmano in ordine: la Parte 1 apre, l\'ultima chiude. La tua email aziendale è preimpostata come ultima parte (firma finale).</p>' +
+      '<div id="wz-parti"></div>' +
+      '<button class="btn mini ghost" id="wz-add" type="button">➕ Aggiungi parte</button>' +
+      (wizardCampi.length
+        ? '<p class="avviso-e2e">Campi compilabili trovati nel PDF: ' + wizardCampi.length + ' — assegna ogni campo alla parte che lo compila.</p><div class="campi-griglia" id="wz-campi"></div>'
+        : '<p class="avviso-e2e">Questo PDF non ha campi AcroForm compilabili: assegna solo le firme.</p>') +
+      '<div style="margin-top:16px"><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
+      '<p class="avviso-e2e" id="wz-esito"></p>';
+    partiIniziali();
+    assegnaCampo = wizardCampi.map(function () { return -1; });
+    ridisegnaParti();
+    ridisegnaSelettori();
+    $('wz-add').addEventListener('click', function () { aggiungiParte(); });
+    $('wz-invia').addEventListener('click', inviaWizard);
+  }
+
+  var partiWizard = [];
+  var assegnaCampo = [];
+
+  function numeroParti() { return partiWizard.length; }
+
+  function partiIniziali() {
+    partiWizard = [
+      { email: '', io: false, firma: true },
+      { email: '', io: true, firma: true }
+    ];
+  }
+
+  function aggiungiParte() {
+    if (partiWizard.length >= 20) { stato('❌ Massimo 20 parti alla firma.', true); return; }
+    partiWizard.splice(partiWizard.length - 1, 0, { email: '', io: false, firma: true });
+    ridisegnaParti();
+    ridisegnaSelettori();
+  }
+
+  function ridisegnaParti() {
+    var contenitore = $('wz-parti');
+    if (!contenitore) return;
+    contenitore.innerHTML = '';
+    partiWizard.forEach(function (p, i) {
+      var box = document.createElement('div');
+      box.className = 'parte-box';
+      box.innerHTML =
+        '<div class="titolo-parte"><strong>Parte ' + (i + 1) + (i === 0 ? ' — apre la firma' : (i === partiWizard.length - 1 ? ' — chiude la firma' : '')) + '</strong>' +
+        '<label><input type="checkbox" data-io="' + i + '"' + (p.io ? ' checked' : '') + '> Sono io (email aziendale)</label>' +
+        (partiWizard.length > 1 ? '<button class="btn mini pericolo" type="button" data-rimuovi="' + i + '">Rimuovi</button>' : '') + '</div>' +
+        (p.io
+          ? '<p class="avviso-e2e">La tua email aziendale (configurata sul server) riceverà questo invito.</p>'
+          : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">') +
+        '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>';
+      contenitore.appendChild(box);
+    });
+    contenitore.querySelectorAll('[data-io]').forEach(function (cb) {
+      cb.addEventListener('change', function () {
+        partiWizard[Number(cb.getAttribute('data-io'))].io = cb.checked;
+        ridisegnaParti();
+        ridisegnaSelettori();
+      });
+    });
+    contenitore.querySelectorAll('[data-email]').forEach(function (inp) {
+      inp.addEventListener('input', function () { partiWizard[Number(inp.getAttribute('data-email'))].email = inp.value; });
+    });
+    contenitore.querySelectorAll('[data-firma]').forEach(function (cb) {
+      cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-firma'))].firma = cb.checked; });
+    });
+    contenitore.querySelectorAll('[data-rimuovi]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        partiWizard.splice(Number(btn.getAttribute('data-rimuovi')), 1);
+        ridisegnaParti();
+        ridisegnaSelettori();
+      });
+    });
+  }
+
+  function ridisegnaSelettori() {
+    var griglia = $('wz-campi');
+    if (!griglia) return;
+    griglia.innerHTML = wizardCampi.map(function (c, i) {
+      var opzioni = '<option value="">Nessuno</option>';
+      for (var j = 0; j < partiWizard.length; j++) {
+        opzioni += '<option value="' + j + '"' + (assegnaCampo[i] === j ? ' selected' : '') + '>Parte ' + (j + 1) + '</option>';
+      }
+      return '<label>' + esc(c) + '<select data-campo="' + i + '">' + opzioni + '</select></label>';
+    }).join('');
+    griglia.querySelectorAll('select[data-campo]').forEach(function (sel) {
+      sel.addEventListener('change', function () { assegnaCampo[Number(sel.getAttribute('data-campo'))] = sel.value === '' ? -1 : Number(sel.value); });
+    });
+  }
+
+  function inviaWizard() {
+    var nome = $('wz-nome') ? $('wz-nome').value.trim() : '';
+    var giorni = $('wz-giorni') ? Number($('wz-giorni').value) : 15;
+    var nota = $('wz-nota') ? $('wz-nota').value.trim() : '';
+    var parti = partiWizard.map(function (p, i) {
+      var campi = [];
+      if (p.firma) campi.push('firma');
+      wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c); });
+      return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi };
+    });
+    var problema = '';
+    if (!wizardPdfBase64) problema = 'PDF non caricato';
+    parti.forEach(function (p, i) {
+      if (problema) return;
+      if (p.email !== 'io' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) problema = 'Email non valida per la Parte ' + (i + 1);
+      if (!p.campi.length) problema = 'La Parte ' + (i + 1) + ' non ha né firma né campi da compilare';
+    });
+    var emailViste = parti.map(function (p) { return p.email; }).filter(function (e) { return e !== 'io'; });
+    if (!problema && new Set(emailViste).size !== emailViste.length) problema = 'Email doppie tra le parti';
+    if (problema) { $('wz-esito').textContent = '❌ ' + problema; return; }
+    var btn = $('wz-invia');
+    btn.disabled = true;
+    $('wz-esito').textContent = '⏳ Invio agli invitati…';
+    richiedi('/api/app/gestione/documenti/invia', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, pdfBase64: wizardPdfBase64, parti: parti })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      btn.disabled = false;
+      if (!res.ok) { $('wz-esito').textContent = '❌ ' + (data.error || 'Invio non riuscito'); return; }
+      $('wz-esito').innerHTML = '✅ Inviato a ' + data.totale + ' part' + (data.totale === 1 ? 'e' : 'i') + '. Link per parte (le email sono già partite):<br>' +
+        (data.link || []).map(function (l) {
+          return '<code>Parte ' + l.seq + ' · ' + esc(l.email) + '</code> '; }).join('<br>');
+      carica();
+    }); }).catch(function (err) {
+      btn.disabled = false;
+      $('wz-esito').textContent = '❌ ' + err.message;
     });
   }
 
@@ -461,7 +732,7 @@
     renderDocumenti();
     renderRevisioni();
     renderProfessionisti();
-    renderPartners();
+    renderMieApi();
   }
 
   /* ── Operazioni ─────────────────────────────────────────── */
@@ -472,10 +743,10 @@
       richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
       richiedi('/api/app/gestione/professionisti').then(leggiJson).then(function (r) { return r.professionisti || []; }),
-      richiedi('/api/app/gestione/partners').then(leggiJson).then(function (r) { return r.partners || []; }).catch(function () { return []; }),
+      richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { return r.mie || []; }).catch(function () { return []; }),
       richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { return r.richieste || []; }).catch(function () { return []; })
     ]).then(function (esiti) {
-      modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; partners = esiti[3]; richieste = esiti[4];
+      modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; mieApi = esiti[3]; richieste = esiti[4];
       renderTutto();
       stato('');
     }).catch(function (err) {
@@ -508,6 +779,7 @@
   }
 
   function azioneModello(m, azione, riga, parere, spinta) {
+    if (azione === 'invia') { apriWizard(m); return; }
     if (azione === 'apri') {
       stato('⏳ Apro il modello…');
       richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id))
@@ -619,33 +891,15 @@
     });
   }
 
-  function aperturaCheckout(partnerId, piano, azienda) {
-    stato('⏳ Apro il checkout Stripe…');
-    richiedi('/api/app/gestione/partners/' + encodeURIComponent(partnerId) + '/checkout', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ piano: piano })
-    }).then(function (res) { return leggiJson(res).then(function (data) {
-      if (!res.ok || !data.url) throw new Error(data.error || 'Checkout non disponibile (Stripe non attivo: i pagamenti passeranno da Odoo)');
-      stato('💳 Checkout "' + (PIANO_LABEL[piano] || piano) + '" per "' + azienda + '".');
-      var w = window.open(data.url, '_blank');
-      if (!w) location.href = data.url;
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
-  }
-
-  function revocaPartner(partnerId, azienda) {
-    if (!window.confirm('Revocare l\u2019accesso API di "' + azienda + '"? Le chiamate con la sua chiave verranno rifiutate.')) return;
-    richiedi('/api/app/gestione/partners/' + encodeURIComponent(partnerId), { method: 'DELETE' })
-      .then(function (res) { if (!res.ok) throw new Error('Revoca non riuscita'); stato('🔒 Accesso API revocato a "' + azienda + '".'); carica(); })
-      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
-  }
-
   /* ── Avvio ──────────────────────────────────────────────── */
 
   $('btn-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   $('btn-aggiorna').addEventListener('click', carica);
   $('file-modello').addEventListener('change', function (e) { uploadModello(e.target.files[0]); e.target.value = ''; });
   $('form-professionista').addEventListener('submit', salvaProfessionista);
+  $('btn-crea-api').addEventListener('click', creaChiaveApi);
+  $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
+  $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();

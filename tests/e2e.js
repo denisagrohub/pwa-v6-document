@@ -7,6 +7,7 @@ process.env.PORT = '4100';
 process.env.APP_ACCESS_CODE = 'codice-test';
 process.env.APP_TOKEN_SECRET = 'segreto-e2e';
 process.env.V6_SAS_PARTNERS = 'formanext:v6sk_test123:v6wh_segreto1';
+process.env.APP_LOGIN_EMAIL = 'denis@e2e.it';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -204,6 +205,16 @@ function assert(cond, msg) {
 
   const dash = await req('GET', '/dashboard');
   assert(dash.status === 200 && dash.buf.toString('utf8').includes('Dashboard aziendale') && dash.buf.toString('utf8').includes('v6-sign-access-token'), 'dashboard dedicata /dashboard servita (solo V6 Sign, con token guard)');
+
+  const mie1 = await req('GET', '/api/app/gestione/le-mie-api', null, tok);
+  assert(mie1.status === 200 && Array.isArray(mie1.json().mie) && mie1.json().email === 'denis@e2e.it', 'le-mie-api: le API dell\u2019azienda che ha effettuato l\u2019accesso (non il registro generale)');
+  const creaApi = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'V6 Impresa E2E' }, tok);
+  assert(creaApi.status === 200 && creaApi.json().apiKey.startsWith('v6sk_') && creaApi.json().webhookSecret.startsWith('v6wh_'), 'l\u2019azienda crea la propria chiave API dalla dashboard (chiavi in chiaro una sola volta)');
+  const mie2 = await req('GET', '/api/app/gestione/le-mie-api', null, tok);
+  const miaChiave = (mie2.json().mie || []).find((p) => p.partnerId === creaApi.json().partnerId);
+  assert(!!miaChiave && miaChiave.uso && miaChiave.uso.settimana.limite === 2 && miaChiave.uso.firmatariMax === 1, 'la chiave propria compare con piano gratuito (2 envelope/settimana, 1 firmatario)');
+  const inviaBad = await req('POST', '/api/app/gestione/documenti/invia', { nome: 'x.pdf', pdfBase64: 'junk', parti: [{ email: 'non-valida', campi: ['firma'] }] }, tok);
+  assert(inviaBad.status === 400 || inviaBad.status === 503, 'invia documento dalla dashboard: input non valido o email non configurata rifiutato (' + inviaBad.status + ')');
 
   const bad = await req('POST', '/api/saas/v1/registrazione', { azienda: 'X', email: 'nope' });
   assert(bad.status === 400, 'registrazione non valida -> 400');
