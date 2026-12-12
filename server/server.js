@@ -478,6 +478,8 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
     ok: true,
     nome,
     totale,
+    sha,
+    giorni,
     scadenza: Math.max.apply(null, inviti.map((inv) => inv.exp)),
     link: inviti.map((inv) => ({ email: inv.email, seq: inv.seq, link: invite.inviteLink(inv.token) }))
   };
@@ -805,7 +807,14 @@ async function handleSaasCreate(req, res) {
   if (piano.envelopeSettimana > 0 || piano.envelopeMese > 0) {
     const daTs = Date.now() - (piano.envelopeSettimana > 0 ? 7 : 30) * 86400000;
     const limite = piano.envelopeSettimana > 0 ? piano.envelopeSettimana : piano.envelopeMese;
-    if (saasEnvelopes.conteggioPeriodo(auth.partnerId, daTs) >= limite) {
+    /* Quota per azienda, non per singola chiave: due chiavi gratuite non
+     * raddoppiano la quota, e contano anche le firme inviate dal menu. */
+    const recPartner = saasRegistrazioni.get(auth.partnerId);
+    const emailPartner = recPartner ? String(recPartner.email || '').trim().toLowerCase() : '';
+    const usate = emailPartner
+      ? saas.conteggioFirmeAzienda(saasRegistrazioni.list(), saasEnvelopes, emailPartner, daTs, partnerIdAzienda(emailPartner))
+      : saasEnvelopes.conteggioPeriodo(auth.partnerId, daTs);
+    if (usate >= limite) {
       const periodo = piano.envelopeSettimana > 0 ? 'settimana' : 'mese';
       return sendJson(res, 429, { ok: false, error: 'Piano ' + piano.nome + ': ' + limite + ' envelope a ' + periodo + ' esaurite. Passa a un piano superiore.' });
     }
@@ -857,6 +866,9 @@ async function handleSaasRegistrazione(req, res) {
   }
   const v = saas.validateRegistrazioneInput(payload);
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  if (chiaviGratuitaAttive(v.email) >= saas.CHIAVI_MAX_GRATUITA) {
+    return sendJson(res, 403, { ok: false, error: 'Piano gratuita: massimo ' + saas.CHIAVI_MAX_GRATUITA + ' chiavi API. Passa a un piano superiore per crearne altre.' });
+  }
   const chiavi = saas.generaChiavi();
   const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
   if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
@@ -879,12 +891,30 @@ async function handleSaasRegistrazione(req, res) {
 /* Le API dell'azienda che ha effettuato l'accesso (non il registro di tutte
  * le piattaforme, quello resta nella console classica): chiavi emesse con
  * l'email aziendale, piano, quota envelope usata nella finestra corrente. */
-function usoQuotaPartner(partnerId, piano) {
-  const p = saas.PIANI[piano] || saas.PIANI.gratuita;
+
+/* Identificativo sintetico per le envelope inviate dal menu della dashboard:
+ * non passano da una chiave API ma consumano la stessa quota dell'azienda. */
+function partnerIdAzienda(email) {
+  return 'azienda:' + String(email || '').trim().toLowerCase();
+}
+
+function chiaviGratuitaAttive(email) {
+  const mail = String(email || '').trim().toLowerCase();
+  return saasRegistrazioni.list().filter((r) => String(r.email || '').trim().toLowerCase() === mail
+    && r.piano === 'gratuita' && r.stato === 'attiva').length;
+}
+
+/* Quota dell'azienda: firme delle sue chiavi API + firme inviate dal menu. */
+function usoQuotaAzienda(email) {
+  const registrazioni = saasRegistrazioni.list();
+  const pianoNome = saas.pianoMigliore(registrazioni, email);
+  const p = saas.PIANI[pianoNome] || saas.PIANI.gratuita;
   const ora = Date.now();
+  const menuPartnerId = partnerIdAzienda(email);
   return {
-    settimana: { usate: saasEnvelopes.conteggioPeriodo(partnerId, ora - 7 * 86400000), limite: p.envelopeSettimana },
-    mese: { usate: saasEnvelopes.conteggioPeriodo(partnerId, ora - 30 * 86400000), limite: p.envelopeMese },
+    piano: pianoNome,
+    settimana: { usate: saas.conteggioFirmeAzienda(registrazioni, saasEnvelopes, email, ora - 7 * 86400000, menuPartnerId), limite: p.envelopeSettimana },
+    mese: { usate: saas.conteggioFirmeAzienda(registrazioni, saasEnvelopes, email, ora - 30 * 86400000, menuPartnerId), limite: p.envelopeMese },
     firmatariMax: p.firmatariMax
   };
 }
@@ -896,15 +926,23 @@ async function handleGestioneLeMieApi(req, res) {
   }
   const emailAzienda = String(APP_LOGIN_EMAIL).trim().toLowerCase();
   if (req.method === 'GET') {
+    const quota = usoQuotaAzienda(emailAzienda);
     const mie = saasRegistrazioni.list()
       .filter((r) => String(r.email || '').trim().toLowerCase() === emailAzienda)
       .map((r) => {
         const copia = Object.assign({}, r);
         delete copia.keyHash;
-        copia.uso = usoQuotaPartner(r.partnerId, r.piano);
+        copia.uso = quota;
         return copia;
       });
-    return sendJson(res, 200, { ok: true, email: emailAzienda, piani: saas.PIANI, mie });
+    return sendJson(res, 200, {
+      ok: true,
+      email: emailAzienda,
+      piani: saas.PIANI,
+      chiaviMax: { gratuita: saas.CHIAVI_MAX_GRATUITA },
+      quota,
+      mie
+    });
   }
   let payload;
   try {
@@ -917,6 +955,9 @@ async function handleGestioneLeMieApi(req, res) {
     email: emailAzienda
   });
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  if (chiaviGratuitaAttive(emailAzienda) >= saas.CHIAVI_MAX_GRATUITA) {
+    return sendJson(res, 403, { ok: false, error: 'Piano gratuita: massimo ' + saas.CHIAVI_MAX_GRATUITA + ' chiavi API. Passa a un piano superiore per crearne altre.' });
+  }
   const chiavi = saas.generaChiavi();
   const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
   if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
@@ -992,8 +1033,35 @@ async function handleGestioneDocumentiInvia(req, res) {
   if (!bytes || !bytes.length) {
     return sendJson(res, 400, { ok: false, error: 'PDF mancante o non valido' });
   }
+  /* La quota del piano vale anche per le firme inviate dal menu: si conteggiano
+   * insieme a quelle delle chiavi API dell'azienda (stessa finestra mobile). */
+  const pianoNome = saas.pianoMigliore(saasRegistrazioni.list(), miaEmail);
+  const piano = saas.PIANI[pianoNome] || saas.PIANI.gratuita;
+  if (parti.length > piano.firmatariMax) {
+    return sendJson(res, 403, { ok: false, error: 'Piano ' + piano.nome + ': massimo ' + piano.firmatariMax + ' firmatari per envelope (richiesti ' + parti.length + ')' });
+  }
+  if (piano.envelopeSettimana > 0 || piano.envelopeMese > 0) {
+    const daTs = Date.now() - (piano.envelopeSettimana > 0 ? 7 : 30) * 86400000;
+    const limite = piano.envelopeSettimana > 0 ? piano.envelopeSettimana : piano.envelopeMese;
+    const usate = saas.conteggioFirmeAzienda(saasRegistrazioni.list(), saasEnvelopes, miaEmail, daTs, partnerIdAzienda(miaEmail));
+    if (usate >= limite) {
+      const periodo = piano.envelopeSettimana > 0 ? 'settimana' : 'mese';
+      return sendJson(res, 429, { ok: false, error: 'Piano ' + piano.nome + ': ' + limite + ' envelope a ' + periodo + ' esaurite (conteggiate con le firme delle tue chiavi API). Passa a un piano superiore.' });
+    }
+  }
   const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti });
   if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
+  /* Le firme dal menu entrano nel registro SaaS con partnerId sintetico
+   * dell'azienda: cosi' consumano la stessa quota delle chiavi API. */
+  const registro = saasEnvelopes.create({
+    name: esito.nome,
+    docSha256: esito.sha,
+    callbackUrl: '',
+    idempotencyKey: '',
+    days: esito.giorni,
+    signers: parti.map((p) => p.email)
+  }, { partnerId: partnerIdAzienda(miaEmail) });
+  if (registro.ok) salvaEnvelopes();
   chatMod.scriviAudit(process.env, 'documenti', 'gestione', 'Documento inviato alla firma dalla dashboard: ' + esito.nome + ' per ' + esito.totale + ' parti (' + parti.map((p) => p.email).join(', ') + ')').catch(() => null);
   return sendJson(res, 200, esito);
 }

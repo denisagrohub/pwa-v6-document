@@ -297,6 +297,7 @@
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
   var modelli = [], documenti = [], professionisti = [], mieApi = [], richieste = [];
+  var mieQuota = null;
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -492,27 +493,37 @@
       '<div class="uso-barra' + (esaurite ? ' rosso' : '') + '"><div style="width:' + pct + '%"></div></div></div>';
   }
 
+  /* Quota dell'azienda: firme delle chiavi API + firme inviate dal menu,
+   * conteggiate insieme. */
+  function bloccoQuota(uso) {
+    if (!uso) return '';
+    var settimana = uso.settimana || { usate: 0, limite: 0 };
+    var mese = uso.mese || { usate: 0, limite: 0 };
+    var rimasteSett = settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null;
+    return '<div class="dettaglio">Firmatari per envelope: max ' + esc(uso.firmatariMax || 1) + ' · ' +
+      (rimasteSett === null ? 'envelope illimitate' : 'mancano ' + rimasteSett + ' envelope questa settimana') + '</div>' +
+      '<div class="dettaglio" style="margin-top:6px">Questa settimana (chiavi API + menu):</div>' + barraUso(settimana.usate, settimana.limite) +
+      '<div class="dettaglio" style="margin-top:6px">Questo mese (chiavi API + menu):</div>' + barraUso(mese.usate, mese.limite);
+  }
+
   function renderMieApi() {
     var wrap = $('lista-mie-api');
     $('nota-mie-api').style.display = mieApi.length ? 'none' : 'block';
     if (!mieApi.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessuna chiave API a nome dell\'azienda che ha effettuato l\'accesso: creala con "➕ Crea chiave API" (le chiavi si vedono una sola volta).</p>';
+      wrap.innerHTML = '<p class="vuoto">Nessuna chiave API a nome dell\'azienda che ha effettuato l\'accesso: creala con "➕ Crea chiave API" (le chiavi si vedono una sola volta; nel piano gratuito puoi averne fino a 2).</p>' +
+        (mieQuota ? '<div class="riga"><div class="principale"><strong>Quota del piano</strong>' +
+          '<span class="dettaglio">Le firme inviate dal menu e quelle delle tue chiavi API si contano insieme.</span>' +
+          bloccoQuota(mieQuota) + '</div></div>' : '');
       return;
     }
     wrap.innerHTML = '';
     mieApi.forEach(function (p) {
       var riga = document.createElement('div');
       riga.className = 'riga';
-      var settimana = p.uso && p.uso.settimana ? p.uso.settimana : { usate: 0, limite: 0 };
-      var mese = p.uso && p.uso.mese ? p.uso.mese : { usate: 0, limite: 0 };
-      var rimasteSett = settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null;
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(p.azienda) + '</strong>' +
         '<span class="dettaglio">Chiave ' + esc(p.chiave || '') + ' · creata il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' · webhook: ' + esc(p.callbackUrl) : ' · webhook non configurato') + '</span>' +
-        '<span class="dettaglio">Firmatari per envelope: max ' + esc((p.uso && p.uso.firmatariMax) || 1) + ' · ' +
-        (rimasteSett === null ? 'envelope illimitate' : 'mancano ' + rimasteSett + ' envelope questa settimana') + '</span>' +
-        '<div class="dettaglio" style="margin-top:6px">Questa settimana:</div>' + barraUso(settimana.usate, settimana.limite) +
-        '<div class="dettaglio" style="margin-top:6px">Questo mese:</div>' + barraUso(mese.usate, mese.limite) +
+        bloccoQuota(p.uso) +
         '</div>' +
         '<div class="azioni"><span class="badge ' + (p.stato === 'attiva' ? 'ok' : 'err') + '">' + (p.stato === 'attiva' ? 'Attiva' : 'Revocata') + '</span>' +
         '<select class="piano-select" aria-label="Piano">' +
@@ -801,7 +812,7 @@
       richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
       richiedi('/api/app/gestione/professionisti').then(leggiJson).then(function (r) { return r.professionisti || []; }),
-      richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { return r.mie || []; }).catch(function () { return []; }),
+      richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { mieQuota = r.quota || null; return r.mie || []; }).catch(function () { mieQuota = null; return []; }),
       richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { return r.richieste || []; }).catch(function () { return []; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; mieApi = esiti[3]; richieste = esiti[4];

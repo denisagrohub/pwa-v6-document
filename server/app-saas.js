@@ -100,6 +100,35 @@ const PIANI = {
   enterprise: { nome: 'Enterprise', envelopeSettimana: 0, envelopeMese: 0, firmatariMax: 10 }
 };
 
+/* Massimo di chiavi API attive per azienda sul piano gratuito. */
+const CHIAVI_MAX_GRATUITA = 2;
+const ORDINE_PIANI = ['gratuita', 'starter', 'business', 'enterprise'];
+
+/* Piano migliore attivo tra le registrazioni di un'azienda (ricerca per email). */
+function pianoMigliore(registrazioni, email) {
+  const mail = String(email || '').trim().toLowerCase();
+  let best = 'gratuita';
+  for (const r of Array.isArray(registrazioni) ? registrazioni : []) {
+    if (String(r.email || '').trim().toLowerCase() !== mail) continue;
+    if (r.stato !== 'attiva') continue;
+    if (ORDINE_PIANI.indexOf(r.piano) > ORDINE_PIANI.indexOf(best)) best = r.piano;
+  }
+  return best;
+}
+
+/* Firme dell'azienda: somma delle envelope aperte dalle sue chiavi API + di
+ * quelle inviate dal menu della dashboard, che il server registra con un
+ * partnerId sintetico per azienda e che consumano la stessa quota. */
+function conteggioFirmeAzienda(registrazioni, envelopes, email, daTs, menuPartnerId) {
+  const mail = String(email || '').trim().toLowerCase();
+  let n = envelopes.conteggioPeriodo(menuPartnerId, daTs);
+  for (const r of Array.isArray(registrazioni) ? registrazioni : []) {
+    if (String(r.email || '').trim().toLowerCase() !== mail) continue;
+    n += envelopes.conteggioPeriodo(r.partnerId, daTs);
+  }
+  return n;
+}
+
 const AZIENDA_MAX = 120;
 const RICHIERE_MAX_PER_EMAIL = 3;
 const RICHIERE_MAX_PER_IP = 5;
@@ -724,6 +753,10 @@ module.exports = {
   validateEnvelopeInput,
   PIANI,
   validateRegistrazioneInput,
+  CHIAVI_MAX_GRATUITA,
+  ORDINE_PIANI,
+  pianoMigliore,
+  conteggioFirmeAzienda,
   verifyWebhook,
   verificaFirmaStripe,
   STRIPE_TOLLERANZA_MS,

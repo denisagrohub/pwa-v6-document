@@ -213,6 +213,13 @@ function assert(cond, msg) {
   const mie2 = await req('GET', '/api/app/gestione/le-mie-api', null, tok);
   const miaChiave = (mie2.json().mie || []).find((p) => p.partnerId === creaApi.json().partnerId);
   assert(!!miaChiave && miaChiave.uso && miaChiave.uso.settimana.limite === 2 && miaChiave.uso.firmatariMax === 1, 'la chiave propria compare con piano gratuito (2 envelope/settimana, 1 firmatario)');
+  const creaApi2 = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'V6 Impresa E2E 2' }, tok);
+  assert(creaApi2.status === 200, 'seconda chiave API gratuita -> ok (massimo 2)');
+  const mie2b = await req('GET', '/api/app/gestione/le-mie-api', null, tok);
+  assert(mie2b.json().mie.length === 2 && mie2b.json().quota && mie2b.json().quota.piano === 'gratuita' && mie2b.json().quota.settimana.limite === 2,
+    'la quota aziendale compare e vale per tutte le chiavi (chiavi API + menu insieme)');
+  const creaApi3 = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'V6 Impresa E2E 3' }, tok);
+  assert(creaApi3.status === 403, 'terza chiave gratuita -> 403 tetto di 2 chiavi');
   const inviaBad = await req('POST', '/api/app/gestione/documenti/invia', { nome: 'x.pdf', pdfBase64: 'junk', parti: [{ email: 'non-valida', campi: ['firma'] }] }, tok);
   assert(inviaBad.status === 400 || inviaBad.status === 503, 'invia documento dalla dashboard: input non valido o email non configurata rifiutato (' + inviaBad.status + ')');
 

@@ -1064,10 +1064,22 @@ ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 0, 'saas: a fine
 qClock = T0 + 8 * 86400000 + 3600000;
 ok(qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok, 'saas: dopo la finestra mobile una nuova envelope e accettata');
 ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 1, 'saas: la nuova envelope rientra nella finestra e riconteggia');
+
+/* Quota per azienda: chiavi API + firme inviate dal menu si sommano */
+const menuPid = 'azienda:quota@esempio.it';
+ok(saas.pianoMigliore(qReg.list(), 'QUOTA@esempio.it ') === 'gratuita', 'saas: piano dell’azienda con email normalizzata (prima del cambio piano: gratuita)');
+ok(saas.pianoMigliore(qReg.list(), 'sconosciuta@esempio.it') === 'gratuita', 'saas: azienda senza chiavi attive -> piano gratuito');
+const qMenuInput = saas.validateEnvelopeInput({ name: 'Menu.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'due@esempio.it' }] });
+ok(qEnvelopes.create(qMenuInput, { partnerId: menuPid }).ok, 'saas: envelope inviata dal menu registrata col partnerId sintetico dell’azienda');
+qEnvelopes.create(qMenuInput, { partnerId: 'altra-piattaforma' });
+ok(saas.conteggioFirmeAzienda(qReg.list(), qEnvelopes, 'quota@esempio.it', qClock - 7 * 86400000, menuPid) === 2,
+  'saas: quota azienda = 1 envelope chiave API + 1 dal menu (le altre piattaforme non contano)');
+
 ok(qReg.setPiano(qPid, 'starter').piano === 'starter', 'saas: cambio piano a starter');
 ok(qReg.setPiano(qPid, 'piano-inesistente') === null, 'saas: piano sconosciuto rifiutato');
 qReg.setPiano(qPid, 'business');
 ok(qReg.piano(qPid) === 'business', 'saas: piano letto correttamente');
+ok(saas.pianoMigliore(qReg.list(), 'quota@esempio.it') === 'business', 'saas: piano migliore dell’azienda segue il cambio piano');
 ok(qReg.revoca(qPid).piano === 'business', 'saas: il piano resta nel record revocato (storico)');
 const qRows = qReg.serialize();
 const qReg2 = saas.createRegistrazioniStore(() => qClock);
