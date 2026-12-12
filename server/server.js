@@ -2774,6 +2774,7 @@ function sendJson(res, status, obj) {
 function serveStatic(req, res) {
   let urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (urlPath === '/') urlPath = '/index.html';
+  if (urlPath === '/myv6sign') urlPath = '/myv6sign.html';
   const filePath = path.normalize(path.join(STATIC_DIR, urlPath));
   if (!filePath.startsWith(STATIC_DIR)) {
     return sendJson(res, 403, { error: 'Percorso non consentito' });

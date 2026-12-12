@@ -205,5 +205,11 @@ loadSettings();
 applyTheme();
 bind();
 applyLogo();
-renderHome().then(() => show('home'));
+/* Ingresso diretto da My V6 Sign (myv6sign.html): l'azienda atterra subito
+ * sulla propria dashboard invece che nella home generale dell'app. */
+if (new URLSearchParams(location.search).get('apri') === 'gestione') {
+  renderGestione();
+} else {
+  renderHome().then(() => show('home'));
+}
 renderServices();

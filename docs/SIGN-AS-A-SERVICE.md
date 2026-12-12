@@ -19,6 +19,19 @@ certificato a catena di hash) e avvisa la piattaforma con **webhook firmati HMAC
 
 Se `V6_SAS_PARTNERS` manca, le API SaaS rispondono 503 (spente, il resto del server è invariato).
 
+## Accesso aziende — My V6 Sign (`/myv6sign`)
+
+L'azienda entra nella propria dashboard da una pagina dedicata, con l'aspetto
+enterprise del prodotto e gli stessi metodi di accesso del lucchetto:
+
+- **Codice aziendale** (metodo storico) oppure **codice monouso via email**
+  (`APP_LOGIN_EMAIL`): dopo l'accesso il token è salvato nel dispositivo e il
+  redirect porta direttamente alla dashboard KPI (`/?apri=gestione`).
+- Se la sessione è già attiva sul dispositivo, la pagina offre il pulsante
+  "Apri la dashboard aziendale" e l'uscita dal dispositivo.
+- Dalla pagina si raggiungono anche l'app completa (`/`) e la registrazione
+  Sign-as-a-Service per piattaforme terze (`/partner.html`).
+
 ## Autenticazione
 
 ```

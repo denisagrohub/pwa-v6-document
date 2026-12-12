@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My V6 Sign — Area aziende</title>
+<meta name="description" content="Accesso aziende a V6 Sign: dashboard KPI, libreria modelli, archivio documenti firmati e revisione professionale.">
+<style>
+  :root {
+    --navy-900: #070d1a;
+    --navy-800: #0b1426;
+    --navy-700: #12203a;
+    --linea: rgba(226, 194, 92, .18);
+    --oro: #e2c25c;
+    --oro-scuro: #9a7b1f;
+    --testo: #e8edf7;
+    --testo-soft: #93a3c0;
+    --ok: #43d17c;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+      radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+      var(--navy-900);
+    color: var(--testo);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  .testa {
+    text-align: center;
+    padding: 56px 20px 8px;
+  }
+  .marchio {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .sigillo {
+    width: 54px; height: 54px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, var(--oro), var(--oro-scuro));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 28px;
+    box-shadow: 0 8px 30px rgba(226, 194, 92, .35);
+  }
+  .marchio h1 {
+    font-size: 30px;
+    letter-spacing: .5px;
+  }
+  .marchio h1 span { color: var(--oro); }
+  .slogan {
+    margin-top: 10px;
+    color: var(--testo-soft);
+    font-size: 15px;
+  }
+  .pilastri {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+  .pilastri span {
+    font-size: 12.5px;
+    color: var(--testo-soft);
+    border: 1px solid var(--linea);
+    border-radius: 999px;
+    padding: 5px 12px;
+    background: rgba(255, 255, 255, .03);
+  }
+  main {
+    flex: 1;
+    width: 100%;
+    max-width: 440px;
+    margin: 0 auto;
+    padding: 28px 20px 40px;
+  }
+  .carta {
+    background: linear-gradient(180deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, .015));
+    border: 1px solid var(--linea);
+    border-radius: 18px;
+    padding: 26px 22px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  }
+  .carta h2 {
+    font-size: 17px;
+    margin-bottom: 4px;
+  }
+  .carta .sotto {
+    color: var(--testo-soft);
+    font-size: 13.5px;
+    margin-bottom: 18px;
+  }
+  .metodi {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 18px;
+  }
+  .metodi button {
+    all: unset;
+    cursor: pointer;
+    text-align: center;
+    padding: 9px 6px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    color: var(--testo-soft);
+    border: 1px solid transparent;
+  }
+  .metodi button.attivo {
+    color: var(--testo);
+    background: rgba(226, 194, 92, .12);
+    border-color: var(--linea);
+  }
+  label {
+    display: block;
+    font-size: 12.5px;
+    color: var(--testo-soft);
+    margin: 14px 0 6px;
+  }
+  input {
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, .14);
+    background: rgba(0, 0, 0, .25);
+    color: var(--testo);
+    font-size: 15px;
+    outline: none;
+  }
+  input:focus { border-color: var(--oro); }
+  .btn {
+    width: 100%;
+    margin-top: 18px;
+    padding: 13px 16px;
+    border: none;
+    border-radius: 10px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    background: linear-gradient(135deg, var(--oro), var(--oro-scuro));
+    color: #1a1405;
+  }
+  .btn:disabled { opacity: .55; cursor: wait; }
+  .btn-ghost {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, .2);
+    color: var(--testo);
+    font-weight: 400;
+  }
+  .stato {
+    min-height: 20px;
+    font-size: 13.5px;
+    margin-top: 12px;
+    text-align: center;
+  }
+  .stato.err { color: var(--err); }
+  .stato.ok { color: var(--ok); }
+  .nascosto { display: none !important; }
+  .connesso .avatar {
+    width: 64px; height: 64px;
+    margin: 6px auto 14px;
+    border-radius: 50%;
+    background: rgba(67, 209, 124, .15);
+    border: 1px solid rgba(67, 209, 124, .4);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 30px;
+  }
+  .connesso p { color: var(--testo-soft); font-size: 14px; text-align: center; }
+  .piede {
+    text-align: center;
+    padding: 18px 20px 34px;
+    color: var(--testo-soft);
+    font-size: 12.5px;
+    line-height: 2;
+  }
+  .piede a { color: var(--oro); text-decoration: none; }
+  .piede a:hover { text-decoration: underline; }
+  .ricerca { display: flex; gap: 8px; }
+  .ricerca input { flex: 1; }
+  .ricerca button {
+    all: unset;
+    cursor: pointer;
+    padding: 12px 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, .2);
+    font-size: 13.5px;
+  }
+</style>
+</head>
+<body>
+  <header class="testa">
+    <div class="marchio">
+      <span class="sigillo">✍️</span>
+      <h1>My <span>V6 Sign</span></h1>
+    </div>
+    <p class="slogan">L'area riservata delle aziende: dashboard, modelli e firme.</p>
+    <div class="pilastri">
+      <span>📊 Dashboard KPI</span>
+      <span>📁 Archivio firmati</span>
+      <span>⚖️ Revisione professionale</span>
+      <span>🔐 Tracciabilità completa</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="carta" id="pannello-login">
+      <h2>Accedi alla tua azienda</h2>
+      <p class="sotto">Con le credenziali dell'account aziendale V6.</p>
+      <div class="metodi" role="tablist">
+        <button type="button" id="m-codice" class="attivo">Codice aziendale</button>
+        <button type="button" id="m-email">Codice via email</button>
+      </div>
+
+      <div id="vista-codice">
+        <label for="codice">Codice di accesso</label>
+        <input id="codice" type="password" autocomplete="current-password" placeholder="Il codice del lucchetto aziendale">
+        <button class="btn" id="entra-codice" type="button">Entra nella dashboard</button>
+      </div>
+
+      <div id="vista-email" class="nascosto">
+        <label for="email">Email aziendale autorizzata</label>
+        <div class="ricerca">
+          <input id="email" type="email" autocomplete="email" placeholder="nome@azienda.it">
+          <button id="richiedi-codice" type="button" title="Invia il codice">Invia</button>
+        </div>
+        <label for="codice-email">Codice ricevuto (valido 10 minuti)</label>
+        <input id="codice-email" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6 caratteri">
+        <button class="btn" id="entra-email" type="button">Entra nella dashboard</button>
+      </div>
+
+      <p class="stato" id="stato"></p>
+    </section>
+
+    <section class="carta connesso nascosto" id="pannello-connesso">
+      <div class="avatar">✅</div>
+      <h2 style="text-align:center">Sei già connesso</h2>
+      <p>La sessione aziendale su questo dispositivo è attiva.</p>
+      <button class="btn" id="apri-gestione" type="button">Apri la dashboard aziendale</button>
+      <button class="btn btn-ghost" id="esci" type="button">Esci e cambia account</button>
+    </section>
+  </main>
+
+  <footer class="piede">
+    <a href="/">Apri l'app completa V6 Sign</a> · <a href="/partner.html">Sign-as-a-Service per piattaforme</a><br>
+    Firme tracciate, archivio verificabile, revisione con avvocati e commercialisti partner.
+  </footer>
+
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+  var $ = function (id) { return document.getElementById(id); };
+  var stato = $('stato');
+
+  function messaggio(testo, tipo) {
+    stato.textContent = testo || '';
+    stato.className = 'stato' + (tipo ? ' ' + tipo : '');
+  }
+  function tokenPresente() {
+    try { return !!localStorage.getItem(TOKEN_KEY); } catch (_) { return false; }
+  }
+  function salvaToken(token) {
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (_) { /* modalità privata */ }
+  }
+  function cancellaToken() {
+    try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignora */ }
+  }
+  function vaiAllaDashboard() {
+    location.href = '/?apri=gestione';
+  }
+  function mostra(pannello) {
+    $('pannello-login').classList.toggle('nascosto', pannello !== 'login');
+    $('pannello-connesso').classList.toggle('nascosto', pannello !== 'connesso');
+  }
+
+  function scegliMetodo(metodo) {
+    $('m-codice').classList.toggle('attivo', metodo === 'codice');
+    $('m-email').classList.toggle('attivo', metodo === 'email');
+    $('vista-codice').classList.toggle('nascosto', metodo !== 'codice');
+    $('vista-email').classList.toggle('nascosto', metodo !== 'email');
+    messaggio('');
+  }
+  $('m-codice').addEventListener('click', function () { scegliMetodo('codice'); });
+  $('m-email').addEventListener('click', function () { scegliMetodo('email'); });
+
+  async function login(payLoad) {
+    var res = await fetch('/api/app/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payLoad)
+    });
+    var data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.token) throw new Error(data.error || 'Accesso rifiutato');
+    return data.token;
+  }
+
+  $('entra-codice').addEventListener('click', async function () {
+    var btn = this;
+    var code = ($('codice').value || '').trim();
+    if (!code) { messaggio('Inserisci il codice di accesso aziendale.', 'err'); return; }
+    btn.disabled = true;
+    messaggio('🔐 Verifico il codice…');
+    try {
+      salvaToken(await login({ method: 'code', code: code }));
+      $('codice').value = '';
+      vaiAllaDashboard();
+    } catch (err) {
+      messaggio('❌ ' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('richiedi-codice').addEventListener('click', async function () {
+    var btn = this;
+    var email = ($('email').value || '').trim();
+    if (!email) { messaggio('Inserisci l\u2019email aziendale autorizzata.', 'err'); return; }
+    btn.disabled = true;
+    messaggio('📧 Invio il codice via email…');
+    try {
+      var res = await fetch('/api/app/login/email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email })
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Invio non riuscito');
+      messaggio('✅ Codice inviato: controlla la casella (valido ' + (data.expiresInMinutes || 10) + ' minuti).', 'ok');
+      $('codice-email').focus();
+    } catch (err) {
+      messaggio('❌ ' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('entra-email').addEventListener('click', async function () {
+    var btn = this;
+    var code = ($('codice-email').value || '').trim();
+    if (!code) { messaggio('Inserisci il codice ricevuto via email.', 'err'); return; }
+    btn.disabled = true;
+    messaggio('🔐 Verifico il codice…');
+    try {
+      salvaToken(await login({ method: 'email', code: code }));
+      $('codice-email').value = '';
+      vaiAllaDashboard();
+    } catch (err) {
+      messaggio('❌ ' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('apri-gestione').addEventListener('click', vaiAllaDashboard);
+  $('esci').addEventListener('click', function () {
+    cancellaToken();
+    mostra('login');
+    messaggio('Sessione chiusa su questo dispositivo.', 'ok');
+  });
+
+  if (tokenPresente()) mostra('connesso'); else mostra('login');
+  $('codice').focus();
+})();
+</script>
+</body>
+</html>
