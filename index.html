@@ -865,6 +865,86 @@
       </div>
     </section>
 
+    <!-- GESTIONE V6 SIGN -->
+    <section id="screen-gestione" class="screen hidden">
+      <div id="gest-login" class="card">
+        <h2>&#128274; Accesso azienda</h2>
+        <p class="hint">La gestione di V6 Sign &egrave; riservata all&rsquo;azienda: inserisci il codice di accesso dell&rsquo;app (lo stesso del lucchetto) per aprire la libreria dei modelli e l&rsquo;archivio dei documenti firmati.</p>
+        <label>Codice di accesso
+          <input id="gest-code" type="password" autocomplete="current-password" placeholder="Codice di accesso">
+        </label>
+        <button id="gest-login-btn" class="btn btn-primary btn-wide">Entra in Gestione V6 Sign</button>
+      </div>
+      <div id="gest-content" class="hidden">
+        <div class="row gest-tabs">
+          <button id="gest-tab-dashboard" class="btn btn-secondary" type="button">&#128202; Dashboard</button>
+          <button id="gest-tab-modelli" class="btn btn-secondary" type="button">&#128193; Libreria modelli</button>
+          <button id="gest-tab-documenti" class="btn btn-secondary" type="button">&#9997;&#65039; Documenti firmati</button>
+        </div>
+        <div class="row">
+          <button id="gest-logout" class="btn btn-ghost">&#128274; Esci dalla Gestione</button>
+        </div>
+        <div id="gest-pane-dashboard">
+          <div class="card">
+            <h2>&#128202; Dashboard firma documenti</h2>
+            <p class="hint">Fotografia in tempo reale del ciclo di firma: quanto &egrave; in corso, quanto &egrave; completo e cosa sta per scadere.</p>
+            <div id="gest-kpi-grid" class="gest-kpi-grid"></div>
+            <div id="gest-kpi-alerts"></div>
+            <h3 class="gest-subtitle">Avanzamento documenti</h3>
+            <div id="gest-kpi-rows"></div>
+          </div>
+          <div class="card">
+            <h2>&#129309; Partner API (Sign as a Service)</h2>
+            <p class="hint">Piattaforme esterne che firmano via API: chi si attiva dalla pagina pubblica, la sua chiave (solo impronta) e la revoca dell&rsquo;accesso.</p>
+            <div id="gest-partners-list"></div>
+          </div>
+        </div>
+        <div id="gest-pane-modelli">
+          <div class="card">
+            <h2>&#9878;&#65039; Professionisti partner</h2>
+            <p class="hint">Avvocati e commercialisti a cui spingere i modelli da revisionare: ricevono il link del portale via email e lasciano il parere tracciato (approvato o modifiche richieste).</p>
+            <div id="gest-professionisti-list"></div>
+            <div class="row gest-rev-form">
+              <input id="gest-prof-nome" type="text" maxlength="80" placeholder="Nome e cognome" aria-label="Nome del professionista">
+              <select id="gest-prof-ruolo" aria-label="Ruolo">
+                <option value="avvocato">Avvocato</option>
+                <option value="commercialista">Commercialista</option>
+              </select>
+              <input id="gest-prof-email" type="email" placeholder="Email" aria-label="Email del professionista">
+              <input id="gest-prof-categorie" type="text" maxlength="200" placeholder="Categorie (contratti, bilanci&#8230;)" aria-label="Categorie di competenza">
+              <button id="gest-prof-add" class="btn btn-primary">&#10133; Aggiungi</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>&#128230; Richieste di revisione</h2>
+            <p class="hint">Le ultime revisioni spinte ai professionisti e il loro stato.</p>
+            <div id="gest-richieste-list"></div>
+          </div>
+          <div class="card">
+            <h2>&#128193; Modelli PDF dell&rsquo;azienda</h2>
+            <p class="hint">I PDF compilabili caricati qui sono disponibili per l&rsquo;invio in firma dalla chat dei tavoli (compendio o tavolo aperto). Massimo 50 modelli, fino a 15 MB l&rsquo;uno.</p>
+            <div id="gest-modelli-list"></div>
+            <div class="row">
+              <button id="gest-add-modello" class="btn btn-primary">&#10133; Carica modello PDF</button>
+              <button id="gest-refresh" class="btn btn-ghost">&#8635; Aggiorna</button>
+            </div>
+            <input id="gest-file-input" type="file" accept="application/pdf,.pdf" hidden>
+          </div>
+        </div>
+        <div id="gest-pane-documenti" class="hidden">
+          <div class="card">
+            <h2>&#9997;&#65039; Documenti in firma e firmati</h2>
+            <p class="hint">Ogni documento mandato in firma dalla chat: chi ha firmato, chi manca e il PDF finale scaricabile a firme complete.</p>
+            <div id="gest-documenti-list"></div>
+            <div class="row">
+              <button id="gest-refresh2" class="btn btn-ghost">&#8635; Aggiorna</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="gest-status" class="status hidden"></div>
+    </section>
+
     <!-- IMPOSTAZIONI -->
     <section id="screen-settings" class="screen hidden">
 

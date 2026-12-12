@@ -24,7 +24,7 @@ function ok(cond, msg) {
 /* ---------- 1. sintassi ---------- */
 
 console.log('\n[1] node --check sui file JS');
-const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'profile.js', 'main.js'];
+const APP_FILES = ['core.js', 'db.js', 'services.js', 'compilatore.js', 'analisi.js', 'bp.js', 'contab.js', 'contab-extra.js', 'magazzino.js', 'backup.js', 'profile.js', 'gestione.js', 'main.js'];
 for (const f of APP_FILES) {
   const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
@@ -877,6 +877,363 @@ ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'
 ok(invite.sanitizeSignedInput({ pdfBase64: Buffer.from('%PDF').toString('base64'), signedSha256: 'a'.repeat(64), signs: [{ name: 'x', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: '###' }] }).signs.length === 0, 'signed: firma con PNG non valido scartata');
 
 
+console.log('\n[22b] Gestione V6 Sign: libreria modelli e archivio documenti');
+
+let mClock = T0;
+const mStore = invite.createModelStore(() => mClock);
+const mPdf = Buffer.from('%PDF-modello-1');
+const mSaved = mStore.save('Preventivo.pdf', mPdf);
+ok(mSaved.ok && /^[a-f0-9]{6,32}$/.test(mSaved.modello.id) && mSaved.modello.name === 'Preventivo.pdf', 'modelli: salvato con id generato valido');
+ok(mSaved.modello.sha === require('crypto').createHash('sha256').update(mPdf).digest('hex') && mSaved.modello.size === mPdf.length, 'modelli: sha256 e dimensione registrati');
+ok(mSaved.modello.addedAt === T0, 'modelli: data di aggiunta dal clock iniettato');
+ok(Buffer.compare(mStore.get(mSaved.modello.id).bytes, mPdf) === 0, 'modelli: byte del PDF riletti identici');
+const mFixed = mStore.save('Altro.pdf', Buffer.from('%PDF-2'), 'abc123');
+ok(mFixed.ok && mFixed.modello.id === 'abc123', 'modelli: id esplicito accettato');
+const mBad = mStore.save('Sbagliato.pdf', Buffer.from('%PDF-3'), 'NO-ID!!');
+ok(mBad.ok && /^[a-f0-9]{6,32}$/.test(mBad.modello.id) && mBad.modello.id !== 'NO-ID!!', 'modelli: id non valido sostituito da uno generato');
+ok(mStore.save('L'.repeat(150) + '.pdf', Buffer.from('%PDF-4')).modello.name.length === invite.createModelStore().NAME_MAX, 'modelli: nome oltre il massimo troncato');
+ok(mStore.list().length === 4 && mStore.list().every((m, i, a) => i === 0 || a[i - 1].addedAt >= m.addedAt), 'modelli: lista ordinata dal piu\u2019 recente');
+mClock = T0 + 1000;
+const mLater = mStore.save('Piu-recente.pdf', Buffer.from('%PDF-5'));
+ok(mStore.list()[0].id === mLater.modello.id, 'modelli: il piu\u2019 recente in testa alla lista');
+ok(mStore.remove('abc123') === true && mStore.get('abc123') === null, 'modelli: rimozione effettiva');
+ok(mStore.remove('abc123') === false, 'modelli: rimozione di un id assente rifiutata');
+ok(mStore.sizes().modelli === 4, 'modelli: contatore coerente');
+const mFull = invite.createModelStore(() => mClock);
+for (let i = 0; i < mFull.MAX; i++) mFull.save('M' + i + '.pdf', Buffer.from('%PDF-' + i));
+ok(!mFull.save('Uno-di-troppo.pdf', Buffer.from('%PDF-x')).ok, 'modelli: libreria piena (max ' + mFull.MAX + ') \u2192 salvataggio rifiutato');
+
+/* Revisione professionale: parere avvocato/commercialista prima dell'uso */
+ok(invite.sanitizeRevisione(null) === null && invite.sanitizeRevisione('no') === null, 'revisione: input non-oggetto rifiutato');
+ok(invite.sanitizeRevisione({ ruolo: 'notaio', nome: 'Mario Rossi' }) === null, 'revisione: ruolo non in lista rifiutato');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'M' }) === null, 'revisione: nome troppo corto rifiutato');
+const revOk = invite.sanitizeRevisione({ ruolo: ' Commercialista ', nome: '  Maria Bianchi  ', note: '  Clausole ok  ' });
+ok(revOk && revOk.ruolo === 'commercialista' && revOk.nome === 'Maria Bianchi' && revOk.note === 'Clausole ok', 'revisione: parere pulito da spazi e ruolo normalizzato');
+ok(revOk.esito === 'approvato', 'revisione: esito di default approvato');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'Luigi Verdi', esito: 'modifiche' }).esito === 'modifiche', 'revisione: esito modifiche accettato');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'Luigi Verdi', note: 'N'.repeat(400) }).note.length === 300, 'revisione: note oltre il massimo troncate');
+ok(invite.sanitizeRevisione({ ruolo: 'avvocato', nome: 'L'.repeat(100) }).nome.length === 80, 'revisione: nome oltre il massimo troncato');
+
+mClock = T0 + 2000;
+const revApprova = mStore.setRevisione(mSaved.modello.id, { ruolo: 'avvocato', nome: 'Carla Neri', note: 'Conforme' });
+ok(revApprova && revApprova.stato === 'approvato', 'revisione: esito approvato \u2192 modello in stato approvato');
+ok(revApprova.revisione && revApprova.revisione.ruolo === 'avvocato' && revApprova.revisione.nome === 'Carla Neri' && revApprova.revisione.il === T0 + 2000, 'revisione: parere tracciato con chi, ruolo e data dal clock');
+ok(mStore.list().find((m) => m.id === mSaved.modello.id).stato === 'approvato', 'revisione: stato approvato visibile in lista');
+const revModifiche = mStore.setRevisione(mSaved.modello.id, { ruolo: 'commercialista', nome: 'Marco Gialli', esito: 'modifiche', note: 'Cambiare la clausola 4' });
+ok(revModifiche.stato === 'bozza' && revModifiche.revisione.esito === 'modifiche' && revModifiche.revisione.note === 'Cambiare la clausola 4', 'revisione: esito modifiche \u2192 torna bozza mantenendo il parere');
+ok(mStore.setRevisione('inesistente', { ruolo: 'avvocato', nome: 'Chiunque' }) === null, 'revisione: modello assente \u2192 null');
+ok(mStore.setRevisione(mSaved.modello.id, { ruolo: 'notaio', nome: 'Chiunque' }) === null, 'revisione: ruolo invalido \u2192 null (stato invariato)');
+ok(mStore.get(mSaved.modello.id).stato === 'bozza', 'revisione: parere invalido non tocca lo stato');
+mStore.save('Preventivo.pdf', mPdf, mSaved.modello.id);
+ok(mStore.get(mSaved.modello.id).stato === 'bozza' && mStore.get(mSaved.modello.id).revisione === null, 'revisione: risalvataggio del modello resetta a bozza (nuovo byte, parere non piu\u2019 valido)');
+
+/* Archivio documenti firmati con meta (nome e numero firmatari) */
+let gClock = T0;
+const gStore = invite.createSignedStore(() => gClock);
+const gPdf = Buffer.from('%PDF-gestione');
+gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { name: 'Contratto.pdf', totale: 3 });
+const gRow = gStore.list()[0];
+ok(gRow.doc === 'f'.repeat(64) && gRow.name === 'Contratto.pdf' && gRow.totale === 3, 'gestione: meta nome e totale conservati nella lista');
+ok(gRow.aggiuntoIl === T0 && gRow.finale === false && gRow.firme.length === 0, 'gestione: aggiuntoIl dal clock, nessuna firma e non finale');
+gStore.put('f'.repeat(64), 'a@e.it', { bytes: gPdf, signedSha256: '1'.repeat(64), answers: {}, signs: [] }, T0 + 86400000);
+gStore.put('f'.repeat(64), 'b@e.it', { bytes: gPdf, signedSha256: '2'.repeat(64), answers: {}, signs: [] }, T0 + 86400000);
+ok(gStore.list()[0].firme.map((f) => f.email).join(',') === 'a@e.it,b@e.it', 'gestione: firme per email in lista');
+ok(gStore.list()[0].firme[0].il === T0, 'gestione: data di ogni firma dal clock');
+gStore.setFinal('f'.repeat(64), Buffer.from('%PDF-gestione-finale'), T0 + 86400000);
+ok(gStore.list()[0].finale === true, 'gestione: documento marcato finale dopo l\u2019ultima firma');
+ok(gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { nome: 'non-accettato' }) === undefined && gStore.list()[0].name === 'Contratto.pdf', 'gestione: meta senza name/totale non sovrascrive');
+
+
+console.log('\n[22c] Sign-as-a-Service: chiavi partner, envelope e webhook');
+
+const saas = require('../server/app-saas.js');
+
+const partners = saas.parsePartnersEnv(' formanext:v6sk_abc123:v6wh_seg1 , generali:v6sk_def456 , rotto , male:chiave-senza-prefix ');
+ok(partners.size === 2 && !!partners.get('formanext') && !!partners.get('generali'), 'saas: env partner letto (2 validi, scarti ignorati)');
+ok(partners.get('formanext').webhookSecret === 'v6wh_seg1' && partners.get('generali').webhookSecret === null, 'saas: webhook secret opzionale per partner');
+const saasAuth = saas.createPartnerAuth(partners);
+ok(saasAuth.configured() === true, 'saas: partner configurati');
+ok(saasAuth.authenticate('v6sk_abc123').ok && saasAuth.authenticate('v6sk_abc123').partnerId === 'formanext', 'saas: chiave valida autenticata col partner giusto');
+ok(!saasAuth.authenticate('v6sk_sbagliata').ok && !saasAuth.authenticate('').ok && !saasAuth.authenticate('no-prefix').ok, 'saas: chiave sbagliata/vuota/senza prefisso rifiutata');
+ok(saasAuth.authenticate('v6sk_abc123 ').ok, 'saas: spazi attorno alla chiave tollerati');
+
+const pdfEnv = Buffer.from('%PDF-envelope-test');
+const envOk = { name: 'Contratto Formanext', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'Antonio@Esempio.IT' }, { email: 'maria@esempio.it' }], days: 10, callbackUrl: 'https://formanext.example/hook', idempotencyKey: 'corso-42' };
+const envV = saas.validateEnvelopeInput(envOk);
+ok(envV.ok && envV.docSha256 === saas.sha256hex(pdfEnv) && envV.signers[0] === 'antonio@esempio.it', 'saas: envelope valida, sha256 del PDF, email minuscole');
+ok(envV.days === 10 && envV.callbackUrl === 'https://formanext.example/hook' && envV.idempotencyKey === 'corso-42', 'saas: giorni, callback e idempotenza conservati');
+ok(!saas.validateEnvelopeInput(null).ok && !saas.validateEnvelopeInput('x').ok && !saas.validateEnvelopeInput([]).ok, 'saas: corpo non-oggetto rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { name: '' })).ok, 'saas: nome mancante rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: [] })).ok, 'saas: zero firmatari rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: [{ email: 'a@e.it' }, { email: 'a@e.it' }] })).ok, 'saas: firmatario duplicato rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: [{ email: 'non-email' }] })).ok, 'saas: email non valida rifiutata');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { signers: Array.from({ length: 11 }, (_, i) => ({ email: i + '@e.it' })) })).ok, 'saas: oltre ' + saas.SIGNERS_MAX + ' firmatari rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { pdfBase64: '###' })).ok, 'saas: PDF non decodificabile rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { days: 31 })).ok, 'saas: days > 30 rifiutato');
+ok(!saas.validateEnvelopeInput(Object.assign({}, envOk, { callbackUrl: 'http://insicuro.example/hook' })).ok, 'saas: callback non https rifiutato');
+
+let saasClock = T0;
+const envStore = saas.createEnvelopeStore(() => saasClock);
+const envCreata = envStore.create(envV, { partnerId: 'formanext', tokens: { 'antonio@esempio.it': 'tokA' }, urls: { 'antonio@esempio.it': 'https://sign/#invito=tokA' } });
+ok(envCreata.ok && envCreata.envelope.status === 'in_firma' && envCreata.envelope.signers.length === 2, 'saas: envelope creata in_firma con 2 firmatari');
+const envId = envCreata.envelope.id;
+ok(envStore.get(envId).signers[0].url === 'https://sign/#invito=tokA', 'saas: link firma per firmatario conservato');
+ok(envStore.findByKey('formanext', 'corso-42').id === envId, 'saas: idempotenza ritorna la envelope esistente');
+ok(envStore.findByKey('formanext', 'altro') === null && envStore.findByKey('generali', 'corso-42') === null, 'saas: idempotenza legata a partner e chiave');
+ok(envStore.byDoc(envV.docSha256).id === envId, 'saas: envelope ritrovata dallo sha del documento');
+saasClock = T0 + 3600000;
+const up1 = envStore.recordSignature(envV.docSha256, 'antonio@esempio.it');
+ok(up1.status === 'in_firma' && up1.signers[0].status === 'firmato' && up1.signers[0].signedAt === T0 + 3600000, 'saas: prima firma registrata, envelope ancora in_firma');
+ok(envStore.recordSignature(envV.docSha256, 'antonio@esempio.it').signers[0].signedAt === T0 + 3600000, 'saas: firma ripetuta non sovrascrive la data');
+const up2 = envStore.recordSignature(envV.docSha256, 'maria@esempio.it');
+ok(up2.status === 'completa' && up2.signers.every((s) => s.status === 'firmato'), 'saas: ultime firme -> envelope completa');
+ok(envStore.recordSignature('f'.repeat(64), 'x@e.it') === null, 'saas: firma su sha sconosciuto -> null');
+ok(envStore.list('formanext').length === 1 && envStore.list('generali').length === 0, 'saas: lista per partner');
+saasClock = T0 + 31 * 86400000;
+envStore.sweep();
+ok(envStore.sizes().envelopes === 0, 'saas: sweep scarta le envelope scadute');
+
+const piccolo = saas.createEnvelopeStore(() => saasClock);
+const envPic = saas.validateEnvelopeInput({ name: 'M', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it' }] });
+for (let i = 0; i < piccolo.MAX_PER_PARTNER; i++) piccolo.create(envPic, { partnerId: 'p' });
+ok(!piccolo.create(envPic, { partnerId: 'p' }).ok, 'saas: oltre il limite di envelope per partner rifiutato');
+ok(piccolo.create(envPic, { partnerId: 'altro' }).ok, 'saas: il limite e\u2019 per partner, non globale');
+
+const corpoHook = JSON.stringify({ event: 'envelope.completa', envelopeId: envId });
+const firmaHook = saas.webhookSignature('v6wh_seg1', corpoHook, 1700000000000);
+ok(/^t=1700000000000,v1=[a-f0-9]{64}$/.test(firmaHook), 'saas: header firma nel formato t=...,v1=...');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook, firmaHook, 1700000000000 + 1000).ok, 'saas: webhook verificato entro la tolleranza');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook, firmaHook, 1700000000000 + saas.WEBHOOK_TOLERANCE_MS + 1).reason === 'replay', 'saas: webhook fuori tolleranza rifiutato (replay)');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook.replace('completa', 'aggiornata'), firmaHook, 1700000000000).reason === 'firma', 'saas: corpo manomesso rifiutato');
+ok(saas.verifyWebhook('v6wh_altro', corpoHook, firmaHook, 1700000000000).reason === 'firma', 'saas: segreto diverso rifiutato');
+ok(saas.verifyWebhook('v6wh_seg1', corpoHook, 'header-assurdo').reason === 'header', 'saas: header malformato rifiutato');
+const pay = JSON.parse(saas.webhookPayload(up2, 'envelope.completa'));
+ok(pay.event === 'envelope.completa' && pay.docSha256 === envV.docSha256 && Array.isArray(pay.signers) && pay.signers.length === 2 && typeof pay.timestamp === 'string', 'saas: payload webhook completo (evento, sha, firmatari, timestamp)');
+
+/* Registrazione self-service dei partner */
+ok(saas.slugifyPartnerId('Formanext S.r.l. è’') === 'formanext-s-r-l-e', 'saas: slug dal nome azienda (accenti e punteggiatura via)');
+ok(saas.slugifyPartnerId('***') === 'partner', 'saas: slug di riserva per input senza lettere');
+const regV = saas.validateRegistrazioneInput({ azienda: 'Formanext SRL', email: 'API@Formanext.it', callbackUrl: 'https://lms.formanext.it/hook' });
+ok(regV.ok && regV.email === 'api@formanext.it', 'saas: registrazione valida, email normalizzata');
+ok(!saas.validateRegistrazioneInput({ azienda: 'X', email: 'a@e.it' }).ok, 'saas: azienda troppo corta rifiutata');
+ok(!saas.validateRegistrazioneInput({ azienda: 'Azienda', email: 'no-email' }).ok, 'saas: email registrazione non valida rifiutata');
+ok(!saas.validateRegistrazioneInput({ azienda: 'Azienda', email: 'a@e.it', callbackUrl: 'http://x.example' }).ok, 'saas: webhook non https rifiutato');
+const regStore = saas.createRegistrazioniStore(() => T0);
+const chiavi1 = saas.generaChiavi();
+ok(chiavi1.apiKey.startsWith('v6sk_') && chiavi1.webhookSecret.startsWith('v6wh_') && chiavi1.apiKey.length === 53, 'saas: chiavi generate nel formato v6sk_/v6wh_');
+const reg1 = regStore.richiedi(regV, '10.0.0.1', chiavi1);
+ok(reg1.ok && reg1.partner.partnerId === 'formanext-srl' && reg1.partner.stato === 'attiva', 'saas: partner registrato e attivo');
+ok(reg1.partner.keyHash === saas.sha256hex(chiavi1.apiKey), 'saas: solo l\u2019hash della chiave è conservato');
+ok(regStore.get(reg1.partner.partnerId).azienda === 'Formanext SRL', 'saas: partner ritrovato per id');
+ok(regStore.richiedi(regV, '10.0.0.2', chiavi1).partner.partnerId !== reg1.partner.partnerId, 'saas: id duplicato => suffisso casuale');
+const envPartnerAuth = saas.createPartnerAuth(saas.parsePartnersEnv('formanext:v6sk_env:v6wh_s'));
+ok(!envPartnerAuth.add({ id: 'formanext', keyHash: 'f'.repeat(64) }).ok, 'saas: l\u2019id di un partner dell\u2019env non è sovrascrivibile');
+ok(!envPartnerAuth.add({ id: 'nuovo', keyHash: 'corto' }).ok, 'saas: keyHash non valido rifiutato');
+ok(envPartnerAuth.add({ id: 'nuovo', keyHash: 'a'.repeat(64), webhookSecret: 'v6wh_s2' }).ok && envPartnerAuth.get('nuovo').webhookSecret === 'v6wh_s2', 'saas: partner aggiunto in runtime con webhook secret');
+ok(envPartnerAuth.remove('formanext') === false && envPartnerAuth.remove('nuovo') === true, 'saas: revoca permessa solo ai partner registrati, non all\u2019env');
+for (let i = 0; i < saas.RICHIERE_MAX_PER_EMAIL; i++) regStore.richiedi({ azienda: 'Rep ' + i, email: 'spam@esempio.it' }, '10.9.9.9', chiavi1);
+ok(!regStore.richiedi({ azienda: 'Uno di troppo', email: 'spam@esempio.it' }, '10.9.9.9', chiavi1).ok, 'saas: oltre ' + saas.RICHIERE_MAX_PER_EMAIL + ' richieste per email rifiutate');
+for (let i = 0; i < saas.RICHIERE_MAX_PER_IP; i++) regStore.richiedi({ azienda: 'Ip ' + i, email: 'ip' + i + '@esempio.it' }, '10.5.5.5', chiavi1);
+ok(!regStore.richiedi({ azienda: 'Ultimo Ip', email: 'ultimo@esempio.it' }, '10.5.5.5', chiavi1).ok, 'saas: oltre ' + saas.RICHIERE_MAX_PER_IP + ' richieste per IP rifiutate');
+ok(regStore.revoca(reg1.partner.partnerId).stato === 'revocata', 'saas: revoca del partner registrata');
+ok(regStore.revoca(reg1.partner.partnerId) === null, 'saas: doppia revoca rifiutata');
+const regRows = regStore.serialize();
+const regStore2 = saas.createRegistrazioniStore(() => T0);
+regStore2.hydrate(regRows);
+ok(regStore2.list().length === regRows.length && regStore2.list()[0].keyHash === regRows[0].keyHash, 'saas: serialize/hydrate roundtrip completo');
+regStore2.hydrate([{ partnerId: 'rotto', keyHash: 'no' }]);
+ok(regStore2.sizes().partner === regRows.length, 'saas: hydrate scarta le righe malformate');
+
+/* Piani: quota gratuita 2/settimana e cambio piano */
+ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
+ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
+let qClock = T0;
+const qEnvelopes = saas.createEnvelopeStore(() => qClock);
+const qReg = saas.createRegistrazioniStore(() => qClock);
+const qChiavi = saas.generaChiavi();
+const qInput = { azienda: 'Quota SRL', email: 'quota@esempio.it' };
+const qRegRec = qReg.richiedi(qInput, '10.7.7.7', qChiavi);
+ok(qRegRec.partner.piano === 'gratuita', 'saas: il piano di default della registrazione e gratuità');
+const qPid = qRegRec.partner.partnerId;
+const qEnvInput = saas.validateEnvelopeInput({ name: 'Q.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'uno@esempio.it' }] });
+ok(qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok && qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok, 'saas: piano gratuito -> prime 2 envelope accettate');
+ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 2, 'saas: conteggio periodo = 2 nella finestra di 7 giorni');
+ok(!qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok === false, 'saas: la terza envelope viene comunque creata dallo store (la quota la applica il server)');
+qClock = T0 + 8 * 86400000;
+ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 0, 'saas: a finestra mobile scorsa le envelope vecchie escono dal conteggio (si riparte da zero)');
+qClock = T0 + 8 * 86400000 + 3600000;
+ok(qEnvelopes.create(qEnvInput, { partnerId: qPid }).ok, 'saas: dopo la finestra mobile una nuova envelope e accettata');
+ok(qEnvelopes.conteggioPeriodo(qPid, qClock - 7 * 86400000) === 1, 'saas: la nuova envelope rientra nella finestra e riconteggia');
+ok(qReg.setPiano(qPid, 'starter').piano === 'starter', 'saas: cambio piano a starter');
+ok(qReg.setPiano(qPid, 'piano-inesistente') === null, 'saas: piano sconosciuto rifiutato');
+qReg.setPiano(qPid, 'business');
+ok(qReg.piano(qPid) === 'business', 'saas: piano letto correttamente');
+ok(qReg.revoca(qPid).piano === 'business', 'saas: il piano resta nel record revocato (storico)');
+const qRows = qReg.serialize();
+const qReg2 = saas.createRegistrazioniStore(() => qClock);
+qReg2.hydrate(qRows);
+ok(qReg2.piano(qPid) === 'business', 'saas: il piano sopravvive al roundtrip di persistenza');
+
+
+console.log('\n[22d] Persistenza durabile e retry dei webhook');
+
+const persist = require('../server/store-persist.js');
+const persistDir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6-persist-test-'));
+process.env.V6_DATA_DIR = persistDir;
+ok(persist.dataDir() === persistDir, 'persist: V6_DATA_DIR configurabile');
+ok(persist.salvaJsonAtomico('test-a.json', { a: 1, b: [2, 3] }) && JSON.stringify(persist.leggiJson('test-a.json')) === '{"a":1,"b":[2,3]}', 'persist: JSON roundtrip atomico');
+ok(persist.salvaJsonAtomico('sotto/cartella/non-valida', {}) === true && require('fs').existsSync(require('path').join(persistDir, 'sotto_cartella_non-valida')) && !require('fs').existsSync(require('path').join(persistDir, 'sotto')), 'persist: nome file sanificato in un solo livello, mai path traversal');
+ok(persist.leggiJson('assente.json') === null, 'persist: file assente -> null senza lanciare');
+persist.salvaBufferAtomico('test-bin.pdf', pdfEnv);
+ok(Buffer.compare(persist.leggiBufferSync('test-bin.pdf'), pdfEnv) === 0, 'persist: buffer roundtrip identico');
+const legacyPdfPath = require('path').join(require('os').tmpdir(), 'v6-legacy-test.pdf');
+require('fs').writeFileSync(legacyPdfPath, pdfEnv);
+ok(Buffer.compare(persist.leggiBufferSync('assente.pdf', legacyPdfPath, 15 * 1024 * 1024), pdfEnv) === 0, 'persist: fallback sul vecchio percorso /tmp');
+const legacyPath = require('path').join(require('os').tmpdir(), 'v6-legacy-test.json');
+require('fs').writeFileSync(legacyPath, JSON.stringify({ legacy: true }));
+ok(persist.leggiJsonConFallback('nuovo-non-presente.json', legacyPath).legacy === true, 'persist: migrazione legge i dati scritti prima del passaggio al disco persistente');
+
+/* Envelope: serialize/hydrate con token e link (i link restano validi) */
+const envClock = T0;
+const envStoreA = saas.createEnvelopeStore(() => envClock);
+const envInput = saas.validateEnvelopeInput({ name: 'Persist.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@esempio.it' }, { email: 'b@esempio.it' }], idempotencyKey: 'persist-1' });
+envStoreA.create(envInput, { partnerId: 'partner-x', tokens: { 'a@esempio.it': 'tok-a', 'b@esempio.it': 'tok-b' }, urls: { 'a@esempio.it': 'https://v6.it/#invito=tok-a' } });
+const envRows = envStoreA.serialize();
+ok(envRows.length === 1 && envRows[0].signers[0].token === 'tok-a', 'saas: serialize conserva i token di firma');
+const envStoreB = saas.createEnvelopeStore(() => envClock);
+ok(envStoreB.hydrate(envRows) === 1, 'saas: hydrate ricarica le envelope');
+ok(envStoreB.get(envRows[0].id).signers.length === 2 && envStoreB.findByKey('partner-x', 'persist-1').id === envRows[0].id, 'saas: dopo il riavvio get e idempotenza funzionano');
+envStoreB.recordSignature(envRows[0].docSha256, 'a@esempio.it');
+ok(envStoreB.get(envRows[0].id).signers.find((s) => s.email === 'a@esempio.it').status === 'firmato', 'saas: le firme si registrano su una envelope ricaricata');
+ok(envStoreB.hydrate([{ id: 'ZZ', signers: [] }]) === 0, 'saas: hydrate scarta record non conformi');
+
+/* Archivio firmati: serialize/hydrate con byte, firme e finale */
+let archClock = T0;
+const archA = invite.createSignedStore(() => archClock);
+archA.putBase('a'.repeat(64), pdfEnv, T0 + 86400000, { name: 'Contratto.pdf', totale: 1 });
+archA.put('a'.repeat(64), 'a@esempio.it', { bytes: pdfEnv, signedSha256: 'b'.repeat(64), answers: { q1: 'ok' }, signs: [{ name: 'Firma', pageIndex: 0, rect: [1, 2, 3, 4], pngBase64: 'png' }] }, T0 + 86400000);
+archA.setFinal('a'.repeat(64), pdfEnv, T0 + 86400000);
+const archRows = archA.serialize();
+ok(archRows.length === 1 && archRows[0].base && archRows[0].final.bytes, 'archivio: serialize conserva base e finale in base64');
+const archB = invite.createSignedStore(() => archClock);
+ok(archB.hydrate(archRows) === 1, 'archivio: hydrate ricarica il documento');
+ok(Buffer.compare(archB.base('a'.repeat(64)), pdfEnv) === 0, 'archivio: PDF base identico dopo il riavvio');
+ok(archB.getFinal('a'.repeat(64)).bytes && Buffer.compare(archB.getFinal('a'.repeat(64)).bytes, pdfEnv) === 0, 'archivio: PDF finale identico dopo il riavvio');
+const archFirma = archB.signers('a'.repeat(64))[0];
+ok(archFirma.signedSha256 === 'b'.repeat(64) && archFirma.answers.q1 === 'ok' && archFirma.signs[0].name === 'Firma', 'archivio: firma con impronta, risposte e grafia ricaricate');
+
+const t22dAsync = (async () => {
+  const logCoda = [];
+  let tentativiOk = 0;
+  const coda = saas.createWebhookQueue({
+    invia: async () => { tentativiOk += 1; return { ok: tentativiOk >= 3, reason: tentativiOk >= 3 ? undefined : 'rete' }; },
+    ritardi: [5, 5],
+    log: (livello, msg) => logCoda.push(livello + ': ' + msg)
+  });
+  coda.accoda({ url: 'https://ok.example/hook', body: '{}', secret: 'v6wh_x', evento: 'envelope.aggiornata', envelopeId: 'env1' });
+  await coda._lavora();
+  await coda._lavora();
+  await coda._lavora();
+  ok(tentativiOk === 3 && coda.size() === 0 && logCoda.some((l) => l.includes('inviato (tentativo 3)')), 'webhook: due fallimenti poi successo -> 3 tentativi e svuota coda');
+  coda.ferma();
+
+  const codaMorta = saas.createWebhookQueue({ invia: async () => ({ ok: false, reason: 'timeout' }), ritardi: [5, 5], log: (livello, msg) => logCoda.push(livello + ': ' + msg) });
+  codaMorta.accoda({ url: 'https://ko.example/hook', body: '{}', secret: 'v6wh_x', evento: 'envelope.completa', envelopeId: 'env2' });
+  await codaMorta._lavora();
+  await codaMorta._lavora();
+  await codaMorta._lavora();
+  ok(codaMorta.size() === 0 && logCoda.some((l) => l.includes('abbandonato dopo 3 tentativi')), 'webhook: dopo tutti i retry la notifica e abbandonata con log');
+  codaMorta.ferma();
+
+  let chiamate = 0;
+  const codaScarta = saas.createWebhookQueue({ invia: async () => { chiamate++; return { ok: false, reason: 'protocollo' }; }, ritardi: [5, 5], log: () => {} });
+  codaScarta.accoda({ url: 'http://no.example/hook', body: '{}', secret: 'v6wh_x', evento: 'e', envelopeId: 'env3' });
+  await codaScarta._lavora();
+  ok(chiamate === 1 && codaScarta.size() === 0, 'webhook: motivo non ritentabile scartato al primo colpo');
+
+  const codaUnica = saas.createWebhookQueue({ invia: async () => ({ ok: true }), ritardi: [5], log: () => {} });
+  codaUnica.accoda({ url: 'https://x.example/h', body: '1', secret: 's', evento: 'envelope.aggiornata', envelopeId: 'env4' });
+  codaUnica.accoda({ url: 'https://x.example/h', body: '2', secret: 's', evento: 'envelope.aggiornata', envelopeId: 'env4' });
+  ok(codaUnica.size() === 1, 'webhook: lo stesso evento per la stessa envelope e collassato allultimo stato');
+  codaUnica.ferma();
+})();
+
+console.log('\n[22e] Professionisti, richieste di revisione e billing Stripe');
+
+const profClock = T0;
+const profReg = invite.createProfessionistiStore(() => profClock);
+ok(profReg.salva({ nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it', categorie: ['contratti', ' ', 'privacy'] }).ok, 'professionisti: record valido inserito con categorie ripulite');
+ok(!profReg.salva({ nome: 'X', ruolo: 'avvocato', email: 'x@y.it' }).ok && !profReg.salva({ nome: 'Mario Rossi', ruolo: 'notaio', email: 'm@y.it' }).ok && !profReg.salva({ nome: 'Mario Rossi', ruolo: 'avvocato', email: 'nope' }).ok, 'professionisti: scartati nome corto, ruolo inesistente, email invalida');
+const profRec = profReg.lista()[0];
+ok(profRec.nome === 'Carla Neri' && profRec.categorie.length === 2 && profReg.getAttivo(profRec.id).email === 'carla@studio.it', 'professionisti: il registro espone il professionista attivo');
+const profAgg = profReg.salva({ nome: 'Carla Neri Bianchi', ruolo: 'avvocato', email: 'carla@studio.it' }, profRec.id);
+ok(profAgg.ok && profReg.lista().length === 1 && profAgg.professionista.nome === 'Carla Neri Bianchi', 'professionisti: update in place con id (nessun duplicato)');
+const profReg2 = invite.createProfessionistiStore(() => profClock);
+ok(profReg2.hydrate(profReg.serialize()) === 1 && profReg2.getAttivo(profRec.id).nome === 'Carla Neri Bianchi' && profReg2.hydrate([{ id: 'zz', ruolo: 'avvocato', email: 'x@y.it' }]) === 0, 'professionisti: roundtrip di persistenza con scarto dei record non conformi');
+ok(profReg2.rimuovi(profRec.id) === true && profReg2.getAttivo(profRec.id) === null, 'professionisti: rimozione');
+
+const richClock = { ora: T0 };
+const richReg = invite.createRichiesteRevisioneStore(() => richClock.ora);
+const crea1 = richReg.crea('modello1', { id: 'p1', nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it' });
+ok(crea1.ok && /^[a-f0-9]{48}$/.test(crea1.token) && crea1.richiesta.stato === 'in_attesa' && crea1.richiesta.scadeIl === T0 + 14 * 86400000, 'richieste: token monouso e scadenza a 14 giorni');
+ok(richReg.crea('modello1', { id: 'p1', nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it' }).ok && richReg.lista().find((r) => r.id === crea1.richiesta.id).stato === 'sostituita', 'richieste: un nuovo push sullo stesso modello sostituisce quello in attesa');
+ok(richReg.valida('token-falso').motivo === 'non_valida', 'richieste: token sconosciuto rifiutato');
+richClock.ora = T0 + 20 * 86400000;
+ok(richReg.valida(crea1.token).motivo === 'non_valida', 'richieste: richiesta sostituita non e piu valida');
+richClock.ora = T0;
+const richScad = invite.createRichiesteRevisioneStore(() => richClock.ora);
+const creaScad = richScad.crea('modello0', { id: 'p0', nome: 'Anna Verdi', ruolo: 'avvocato', email: 'anna@studio.it' }, 1);
+richClock.ora = T0 + 2 * 86400000;
+ok(richScad.valida(creaScad.token).motivo === 'scaduta', 'richieste: token scaduto rifiutato');
+richClock.ora = T0;
+const richReg3 = invite.createRichiesteRevisioneStore(() => T0);
+const crea3 = richReg3.crea('modello2', { id: 'p2', nome: 'Marco Gialli', ruolo: 'commercialista', email: 'marco@studio.it' });
+ok(richReg3.valida(crea3.token).ok === true && richReg3.segnaEseguita(crea3.richiesta.id).stato === 'eseguita', 'richieste: token valido e parere segnato come eseguito');
+ok(richReg3.valida(crea3.token).motivo === 'eseguita', 'richieste: dopo il parere il token non vale piu');
+const richReg4 = invite.createRichiesteRevisioneStore(() => T0);
+ok(richReg4.hydrate(richReg3.serialize()) === 1 && richReg4.valida(crea3.token).motivo === 'eseguita', 'richieste: roundtrip di persistenza (token hashato, mai in chiaro)');
+
+const bill = saas.createStripeBilling({ chiave: 'sk_test_x', prezzi: { starter: 'price_starter' }, fetchImpl: async () => ({ ok: true, json: async () => ({ id: 'cs_1', url: 'https://checkout.stripe.com/c/1', customer: 'cus_1' }) }) });
+ok(bill.configurato() === true && JSON.stringify(bill.prezziDisponibili()) === JSON.stringify(['starter']), 'billing: configurato con chiave e almeno un prezzo');
+ok(saas.createStripeBilling({}).configurato() === false, 'billing: senza chiave e prezzi resta spento');
+const t22eAsync = (async () => {
+  let billOut = null;
+  const billConFetch = saas.createStripeBilling({
+    chiave: 'sk_test_x',
+    prezzi: { starter: 'price_starter' },
+    fetchImpl: async (url, opts) => {
+      billOut = { url, opts: opts || {} };
+      return { ok: true, json: async () => ({ id: 'cs_2', url: 'https://checkout.stripe.com/c/2' }) };
+    }
+  });
+  const ck = await billConFetch.creaCheckout({ piano: 'starter', partnerId: 'formanext-e2e-s-r-l', email: 'i@x.it', successoUrl: 'https://v6.it/?gestione', cancelUrl: 'https://v6.it/?gestione' });
+  ok(ck.ok === true && ck.url === 'https://checkout.stripe.com/c/2', 'billing: checkout creato con URL di Stripe');
+  ok(billOut.url === 'https://api.stripe.com/v1/checkout/sessions' && billOut.opts.headers.Authorization === 'Bearer sk_test_x', 'billing: chiamata API firmata con la chiave');
+  ok(new URLSearchParams(billOut.opts.body).get('mode') === 'subscription' && new URLSearchParams(billOut.opts.body).get('client_reference_id') === 'formanext-e2e-s-r-l' && new URLSearchParams(billOut.opts.body).get('metadata[piano]') === 'starter', 'billing: payload checkout con piano e partner nei metadata');
+  ok((await billConFetch.creaCheckout({ piano: 'enterprise', successoUrl: 'https://x', cancelUrl: 'https://x' })).stato === 400, 'billing: piano senza price ID configurato -> 400 con istruzioni');
+  ok((await billConFetch.creaCheckout({ piano: 'starter' })).stato === 400, 'billing: senza URL di ritorno -> 400');
+  ok((await saas.createStripeBilling({ prezzi: { starter: 'price_x' } }).creaCheckout({ piano: 'starter', successoUrl: 'https://x', cancelUrl: 'https://x' })).stato === 503, 'billing: senza chiave -> 503, mai crash');
+  const billRotto = saas.createStripeBilling({ chiave: 'sk_test_x', prezzi: { starter: 'price_x' }, fetchImpl: async () => { throw new Error('giu'); } });
+  ok((await billRotto.creaCheckout({ piano: 'starter', successoUrl: 'https://x', cancelUrl: 'https://x' })).stato === 502, 'billing: Stripe irraggiungibile -> 502 senza lanciare');
+})();
+
+const SW = (t, body, segreto) => 't=' + t + ',v1=' + require('crypto').createHmac('sha256', segreto).update(t + '.' + body).digest('hex');
+const corpoStripe = JSON.stringify({ id: 'evt_1', type: 'checkout.session.completed' });
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, SW(Math.floor(T0 / 1000), corpoStripe, 'whsec_x'), T0).ok === true, 'stripe: firma valida su timestamp in secondi');
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe + 'x', SW(Math.floor(T0 / 1000), corpoStripe, 'whsec_x'), T0).reason === 'firma', 'stripe: corpo manomesso rifiutato');
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, SW(Math.floor(T0 / 1000) - 1000, corpoStripe, 'whsec_x'), T0).reason === 'replay', 'stripe: evento piu vecchio di 5 minuti rifiutato (anti-replay)');
+ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, 't=abc,v1=zz', T0).reason === 'header', 'stripe: header malformato rifiutato');
+
+const t22cAsync = (async () => {
+  const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
+  const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);
+  ok(r1.reason === 'protocollo', 'saas: dispatch su http rifiutato prima della connessione');
+  const r2 = await saas.dispatchWebhook('non-un-url', corpoHook, 'v6wh_seg1', httpMod);
+  ok(r2.reason === 'url', 'saas: dispatch su URL non valido rifiutato');
+  const r3 = await saas.dispatchWebhook('https://127.0.0.1:1/hook', corpoHook, 'v6wh_seg1');
+  ok(r3.ok === false, 'saas: dispatch verso destinazione irraggiungibile fallisce senza lanciare');
+})();
+
 console.log('\n[23] Invio allegati (/api/send): credenziale e anti-abuso');
 
 const sendMod = require('../server/app-send.js');
@@ -1171,7 +1528,9 @@ const kpiSenzaEsiti = chatMod.kpiDaStanze([{ id: '!t1', tipo: 'tavolo', creatore
 ok(kpiSenzaEsiti.totali.vinte === 0, 'kpi-esiti: tavoli senza esito non contano');
 
 console.log('\n[33] V6 Chat: Calendario Google (selezioni eventi + cifratura token)');
-const ora33 = Date.now();
+/* Orario fisso a mezzogiorno di Roma: le etichette Oggi/Domani non devono
+ * dipendere dall'ora in cui gira la suite (il +2h non attraversa mezzanotte). */
+const ora33 = Date.parse('2026-06-15T10:00:00Z');
 const ev = (id, ms, allDay) => ({ id, summary: 'Impegno ' + id, start: allDay ? { date: new Date(ms).toISOString().slice(0, 10) } : { dateTime: new Date(ms).toISOString() } });
 const eventi33 = [
   ev('tra-2h', ora33 + 2 * 3600000),
@@ -1329,7 +1688,7 @@ void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
 })();
 
-Promise.all([t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

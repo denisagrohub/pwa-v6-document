@@ -244,11 +244,17 @@ function createSignedStore(clock) {
     for (const [doc, rec] of byDoc) if (t > rec.exp) byDoc.delete(doc);
   }
   return {
-    putBase(doc, bytes, exp) {
+    putBase(doc, bytes, exp, meta) {
       sweep();
       if (typeof doc !== 'string' || !doc || !Buffer.isBuffer(bytes)) return;
-      const rec = byDoc.get(doc) || { byEmail: new Map(), exp: 0 };
+      const rec = byDoc.get(doc) || { byEmail: new Map(), exp: 0, addedAt: now() };
       rec.base = bytes;
+      if (meta && typeof meta === 'object') {
+        rec.meta = {
+          name: String(meta.name || rec.meta && rec.meta.name || '').slice(0, PDFNAME_MAX),
+          totale: Number.isInteger(meta.totale) && meta.totale > 0 ? meta.totale : rec.meta && rec.meta.totale || 0
+        };
+      }
       if (Number(exp) > rec.exp) rec.exp = Number(exp);
       byDoc.set(doc, rec);
     },
@@ -288,13 +294,336 @@ function createSignedStore(clock) {
       const rec = byDoc.get(doc);
       return rec && rec.final ? rec.final : null;
     },
+    list() {
+      sweep();
+      const out = [];
+      for (const [doc, rec] of byDoc) {
+        out.push({
+          doc,
+          name: (rec.meta && rec.meta.name) || '',
+          totale: (rec.meta && rec.meta.totale) || 0,
+          aggiuntoIl: rec.addedAt || null,
+          scadenza: rec.exp,
+          firme: [...rec.byEmail.entries()].map(([email, e]) => ({ email, il: e.at || null })),
+          finale: !!rec.final
+        });
+      }
+      return out.sort((a, b) => (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0));
+    },
     sizes() {
       sweep();
       let entries = 0;
       let finals = 0;
       for (const rec of byDoc.values()) { entries += rec.byEmail.size; if (rec.final) finals++; }
       return { docs: byDoc.size, entries, finals };
+    },
+    /* Persistenza durabile: la firma e' un atto giuridico, l'archivio non
+     * puo' vivere solo in RAM. I byte viaggiano in base64 nel JSON (il PDF
+     * base e' condiviso per documento, le firme e il finale sono per-doc). */
+    serialize() {
+      sweep();
+      const out = [];
+      for (const [doc, rec] of byDoc) {
+        out.push({
+          doc,
+          exp: rec.exp,
+          addedAt: rec.addedAt || null,
+          meta: rec.meta || null,
+          base: rec.base ? rec.base.toString('base64') : null,
+          final: rec.final ? { bytes: rec.final.bytes.toString('base64'), at: rec.final.at } : null,
+          firme: [...rec.byEmail.entries()].map(([email, e]) => ({
+            email,
+            at: e.at || null,
+            signedSha256: e.signedSha256 || '',
+            answers: e.answers || {},
+            signs: Array.isArray(e.signs) ? e.signs : []
+          }))
+        });
+      }
+      return out;
+    },
+    hydrate(rows) {
+      if (!Array.isArray(rows)) return 0;
+      let n = 0;
+      for (const r of rows) {
+        if (!r || !/^[0-9a-f]{64}$/.test(String(r.doc))) continue;
+        const rec = { byEmail: new Map(), exp: Number(r.exp) || 0, addedAt: Number(r.addedAt) || now() };
+        if (r.meta && typeof r.meta === 'object') rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
+        try {
+          if (r.base) rec.base = Buffer.from(String(r.base), 'base64');
+          if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now() };
+        } catch (_) { continue; }
+        for (const f of Array.isArray(r.firme) ? r.firme : []) {
+          if (!f || !f.email) continue;
+          rec.byEmail.set(String(f.email), {
+            at: Number(f.at) || now(),
+            signedSha256: String(f.signedSha256 || ''),
+            answers: f.answers && typeof f.answers === 'object' ? f.answers : {},
+            signs: Array.isArray(f.signs) ? f.signs : []
+          });
+        }
+        byDoc.set(String(r.doc), rec);
+        n++;
+      }
+      return n;
     }
+  };
+}
+
+/* Libreria dei modelli dell'azienda (PDF AcroForm da compilare e mandare in
+ * firma): RAM pura, la persistenza best-effort su /tmp la fa il server.
+ * Nessuna scadenza: i modelli restano finche' non li toglie l'azienda o non
+ * si svuota la RAM (limite documentato come per gli inviti). */
+const MODELLI_MAX = 50;
+const MODELLO_NAME_MAX = 120;
+
+/* Revisione professionale dei modelli (avvocato/commercialista): il modello
+ * nasce 'bozza' e diventa 'approvato' solo dopo il parere del professionista.
+ * Il parere resta tracciato nel meta (chi, ruolo, note, quando) e scorre
+ * nell'indice persistito. Ogni nuovo salvataggio del modello resetta la
+ * revisione: il byte cambia, il parere precedente non vale piu'. */
+const REVISIONE_RUOLI = ['avvocato', 'commercialista'];
+const REVISIONE_NOME_MAX = 80;
+const REVISIONE_NOTE_MAX = 300;
+
+function sanitizeRevisione(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const ruolo = String(raw.ruolo || '').trim().toLowerCase();
+  if (!REVISIONE_RUOLI.includes(ruolo)) return null;
+  const nome = String(raw.nome || '').trim().slice(0, REVISIONE_NOME_MAX);
+  if (nome.length < 2) return null;
+  return {
+    ruolo,
+    nome,
+    note: String(raw.note || '').trim().slice(0, REVISIONE_NOTE_MAX),
+    esito: raw.esito === 'modifiche' ? 'modifiche' : 'approvato'
+  };
+}
+
+/* ─── Registro professionisti partner (revisione documenti) ───
+ * L'azienda (o V6) tiene l'elenco dei professionisti a cui spingere i modelli
+ * da revisionare: ruolo (avvocato/commercialista), email per la notifica e
+ * categorie di competenza (es. 'contratti', 'bilanci'). La spinta v1 crea una
+ * richiesta con token monouso e a scadenza per il portale professionista. */
+const PROFESSIONISTI_MAX = 50;
+const PROFESSIONISTA_NOME_MAX = 80;
+const PROFESSIONISTA_CATEGORIE_MAX = 5;
+const PROFESSIONISTA_CATEGORIA_MAX = 40;
+const RICHIESTE_REVISIONE_MAX = 500;
+const RICHIESTA_REVISIONE_GIORNI = 14;
+
+function emailValida(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '').trim());
+}
+
+function createProfessionistiStore(clock) {
+  const elenco = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sanitize(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const nome = String(raw.nome || '').trim().slice(0, PROFESSIONISTA_NOME_MAX);
+    const ruolo = String(raw.ruolo || '').trim().toLowerCase();
+    if (nome.length < 2 || !REVISIONE_RUOLI.includes(ruolo)) return null;
+    const email = String(raw.email || '').trim().toLowerCase();
+    if (!emailValida(email)) return null;
+    const categorie = Array.isArray(raw.categorie)
+      ? raw.categorie.map((c) => String(c || '').trim().slice(0, PROFESSIONISTA_CATEGORIA_MAX)).filter(Boolean).slice(0, PROFESSIONISTA_CATEGORIE_MAX)
+      : [];
+    return { nome, ruolo, email, categorie };
+  }
+  function view(rec) {
+    return { id: rec.id, nome: rec.nome, ruolo: rec.ruolo, email: rec.email, categorie: rec.categorie, attivo: rec.attivo, creatoIl: rec.creatoIl };
+  }
+  return {
+    salva(raw, id) {
+      const dati = sanitize(raw);
+      if (!dati) return { ok: false, error: 'Professionista non valido: servono nome (min 2), ruolo (avvocato/commercialista) ed email' };
+      if (!id && elenco.size >= PROFESSIONISTI_MAX) return { ok: false, error: 'Registro pieno: massimo ' + PROFESSIONISTI_MAX + ' professionisti' };
+      let rec = id ? elenco.get(String(id)) : null;
+      if (!rec) {
+        if (elenco.size >= PROFESSIONISTI_MAX) return { ok: false, error: 'Registro pieno: massimo ' + PROFESSIONISTI_MAX + ' professionisti' };
+        rec = { id: crypto.randomBytes(6).toString('hex'), creatoIl: now(), attivo: true };
+        elenco.set(rec.id, rec);
+      }
+      Object.assign(rec, dati);
+      return { ok: true, professionista: view(rec) };
+    },
+    lista() {
+      return [...elenco.values()].sort((a, b) => b.creatoIl - a.creatoIl).map(view);
+    },
+    getAttivo(id) {
+      const rec = elenco.get(String(id || ''));
+      return rec && rec.attivo ? rec : null;
+    },
+    rimuovi(id) {
+      return elenco.delete(String(id || ''));
+    },
+    serialize() {
+      return [...elenco.values()].map((r) => ({ id: r.id, nome: r.nome, ruolo: r.ruolo, email: r.email, categorie: r.categorie, attivo: r.attivo, creatoIl: r.creatoIl }));
+    },
+    hydrate(rows) {
+      let n = 0;
+      for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || !/^[a-f0-9]{6,32}$/.test(String(r.id || '')) || !REVISIONE_RUOLI.includes(r.ruolo) || !emailValida(r.email)) continue;
+        if (elenco.size >= PROFESSIONISTI_MAX) break;
+        elenco.set(String(r.id), {
+          id: String(r.id),
+          nome: String(r.nome || '').trim().slice(0, PROFESSIONISTA_NOME_MAX) || 'Professionista',
+          ruolo: r.ruolo,
+          email: String(r.email).trim().toLowerCase(),
+          categorie: Array.isArray(r.categorie) ? r.categorie.slice(0, PROFESSIONISTA_CATEGORIE_MAX).map((c) => String(c).slice(0, PROFESSIONISTA_CATEGORIA_MAX)) : [],
+          attivo: r.attivo !== false,
+          creatoIl: Number.isFinite(r.creatoIl) ? r.creatoIl : now()
+        });
+        n += 1;
+      }
+      return n;
+    }
+  };
+}
+
+/* Richieste di revisione spinte a un professionista: il token (hashato nel
+ * registro) apre il portale professionista; a scadenza o dopo il parere non
+ * vale piu'. Un nuovo push sullo stesso modello invalida le richieste aperte
+ * precedenti: vale l'ultima versione del byte. */
+function createRichiesteRevisioneStore(clock) {
+  const richieste = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  const hash = (token) => crypto.createHash('sha256').update(String(token || '')).digest('hex');
+  function view(rec) {
+    return { id: rec.id, modelloId: rec.modelloId, professionistaId: rec.professionistaId, professionista: rec.professionista, stato: rec.stato, creataIl: rec.creataIl, scadeIl: rec.scadeIl, eseguitaIl: rec.eseguitaIl || null };
+  }
+  return {
+    crea(modelloId, professionista, giorni) {
+      if (richieste.size >= RICHIESTE_REVISIONE_MAX) {
+        for (const [k, r] of richieste) {
+          if (r.scadeIl < now() || r.stato !== 'in_attesa') richieste.delete(k);
+        }
+        if (richieste.size >= RICHIESTE_REVISIONE_MAX) return { ok: false, error: 'Troppe richieste di revisione aperte' };
+      }
+      for (const [k, r] of richieste) {
+        if (r.modelloId === modelloId && r.stato === 'in_attesa') {
+          r.stato = 'sostituita';
+        }
+      }
+      const gg = Number(giorni) > 0 ? Number(giorni) : RICHIESTA_REVISIONE_GIORNI;
+      const token = crypto.randomBytes(24).toString('hex');
+      const rec = {
+        id: crypto.randomBytes(6).toString('hex'),
+        modelloId: String(modelloId || ''),
+        professionistaId: String(professionista.id || ''),
+        professionista: { nome: professionista.nome, ruolo: professionista.ruolo, email: professionista.email },
+        tokenHash: hash(token),
+        stato: 'in_attesa',
+        creataIl: now(),
+        scadeIl: now() + gg * 86400000,
+        eseguitaIl: null
+      };
+      richieste.set(rec.id, rec);
+      return { ok: true, token, richiesta: view(rec) };
+    },
+    lista() {
+      return [...richieste.values()].sort((a, b) => b.creataIl - a.creataIl).map(view);
+    },
+    valida(token) {
+      const h = hash(token);
+      for (const r of richieste.values()) {
+        if (r.tokenHash === h) {
+          if (r.stato !== 'in_attesa') return { ok: false, motivo: r.stato === 'eseguita' ? 'eseguita' : 'non_valida' };
+          if (r.scadeIl < now()) return { ok: false, motivo: 'scaduta' };
+          return { ok: true, richiesta: r };
+        }
+      }
+      return { ok: false, motivo: 'non_valida' };
+    },
+    segnaEseguita(id) {
+      const r = richieste.get(String(id || ''));
+      if (!r) return null;
+      r.stato = 'eseguita';
+      r.eseguitaIl = now();
+      return view(r);
+    },
+    serialize() {
+      return [...richieste.values()].map((r) => ({ id: r.id, modelloId: r.modelloId, professionistaId: r.professionistaId, professionista: r.professionista, tokenHash: r.tokenHash, stato: r.stato, creataIl: r.creataIl, scadeIl: r.scadeIl, eseguitaIl: r.eseguitaIl }));
+    },
+    hydrate(rows) {
+      let n = 0;
+      for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || !/^[a-f0-9]{6,32}$/.test(String(r.id || '')) || !/^[a-f0-9]{64}$/.test(String(r.tokenHash || ''))) continue;
+        if (richieste.size >= RICHIESTE_REVISIONE_MAX) break;
+        richieste.set(String(r.id), {
+          id: String(r.id),
+          modelloId: String(r.modelloId || ''),
+          professionistaId: String(r.professionistaId || ''),
+          professionista: r.professionista && typeof r.professionista === 'object' ? { nome: String(r.professionista.nome || ''), ruolo: String(r.professionista.ruolo || ''), email: String(r.professionista.email || '') } : null,
+          tokenHash: String(r.tokenHash),
+          stato: ['in_attesa', 'sostituita', 'eseguita'].includes(r.stato) ? r.stato : 'sostituita',
+          creataIl: Number.isFinite(r.creataIl) ? r.creataIl : now(),
+          scadeIl: Number.isFinite(r.scadeIl) ? r.scadeIl : now(),
+          eseguitaIl: Number.isFinite(r.eseguitaIl) ? r.eseguitaIl : null
+        });
+        n += 1;
+      }
+      return n;
+    }
+  };
+}
+
+function createModelStore(clock) {
+  const modelli = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function meta(rec) {
+    return {
+      id: rec.id,
+      name: rec.name,
+      sha: rec.sha,
+      size: rec.size,
+      addedAt: rec.addedAt,
+      stato: rec.stato || 'bozza',
+      revisione: rec.revisione || null
+    };
+  }
+  return {
+    save(name, bytes, id) {
+      if (modelli.size >= MODELLI_MAX) {
+        return { ok: false, error: 'Libreria piena: massimo ' + MODELLI_MAX + ' modelli (togline uno prima)' };
+      }
+      const rec = {
+        id: /^[a-f0-9]{6,32}$/.test(String(id || '')) ? String(id) : crypto.randomBytes(6).toString('hex'),
+        name: String(name || '').trim().slice(0, MODELLO_NAME_MAX),
+        sha: crypto.createHash('sha256').update(bytes).digest('hex'),
+        size: bytes.length,
+        addedAt: now(),
+        stato: 'bozza',
+        revisione: null,
+        bytes
+      };
+      modelli.set(rec.id, rec);
+      return { ok: true, modello: meta(rec) };
+    },
+    setRevisione(id, raw) {
+      const rec = modelli.get(String(id || ''));
+      if (!rec) return null;
+      const rev = sanitizeRevisione(raw);
+      if (!rev) return null;
+      rec.stato = rev.esito === 'approvato' ? 'approvato' : 'bozza';
+      rec.revisione = { ruolo: rev.ruolo, nome: rev.nome, note: rev.note, esito: rev.esito, il: now() };
+      return meta(rec);
+    },
+    list() {
+      return [...modelli.values()].map(meta).sort((a, b) => b.addedAt - a.addedAt);
+    },
+    get(id) {
+      return modelli.get(String(id || '')) || null;
+    },
+    remove(id) {
+      return modelli.delete(String(id || ''));
+    },
+    sizes() {
+      return { modelli: modelli.size };
+    },
+    MAX: MODELLI_MAX,
+    NAME_MAX: MODELLO_NAME_MAX
   };
 }
 
@@ -573,6 +902,12 @@ module.exports = {
   createIdentityStore,
   createInviteStore,
   createSignedStore,
+  createModelStore,
+  createProfessionistiStore,
+  createRichiesteRevisioneStore,
+  REVISIONE_RUOLI,
+  sanitizeRevisione,
+  emailValida,
   decodePdfBase64,
   formatDeadline,
   inviteEmailHtml,

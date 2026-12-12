@@ -1,0 +1,109 @@
+/* Persistenza durabile degli store di V6 Sign.
+ *
+ * Fino ad agora partner, modelli e inviti vivevano su /tmp (perso a ogni
+ * riavvio su Render free) e l'archivio dei documenti firmati e le envelope
+ * SaaS vivevano solo in RAM: un riavvio cancellava l'archivio di un cliente.
+ * Questo modulo centralizza la scrittura su disco con:
+ *  - directory dati configurabile con V6_DATA_DIR (su Render: il mount del
+ *    disco persistente, es. /var/data); default resta /tmp per compatibilita';
+ *  - scritture atomiche (file temporaneo + rename: un crash a meta' scrittura
+ *    non corrompe mai il file precedente);
+ *  - fallback di lettura sul vecchio percorso /tmp: un deploy che attiva il
+ *    disco persistente recupera i dati scritti prima della migrazione.
+ * Le scritture restano best-effort (mai lanciare per un errore disco), ma con
+ * V6_DATA_DIR su disco persistente sopravvivono al riavvio. */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+let dirPronta = '';
+
+function dataDir() {
+  const dir = String(process.env.V6_DATA_DIR || '').trim() || os.tmpdir();
+  if (dirPronta !== dir) {
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* la scrittura fallira' e viene ignorata */ }
+    dirPronta = dir;
+  }
+  return dir;
+}
+
+function percorso(nome) {
+  return path.join(dataDir(), String(nome || '').replace(/[^a-zA-Z0-9._-]/g, '_'));
+}
+
+function leggiJson(nome) {
+  try {
+    return JSON.parse(fs.readFileSync(percorso(nome), 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
+/* Legge dal percorso nuovo; se assente prova il fallback (/tmp della v0):
+ * chi migra a V6_DATA_DIR non perde i dati scritti prima. */
+function leggiJsonConFallback(nome, fallbackPath) {
+  const nuovo = leggiJson(nome);
+  if (nuovo !== null) return nuovo;
+  try {
+    return JSON.parse(fs.readFileSync(fallbackPath, 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
+function salvaJsonAtomico(nome, obj) {
+  try {
+    const dest = percorso(nome);
+    const tmp = dest + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, JSON.stringify(obj));
+    fs.renameSync(tmp, dest);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/* Versione sincrona con fallback (le API del server sono sincrone qui). */
+function leggiBufferSync(nome, fallbackPath, maxBytes) {
+  for (const p of [percorso(nome), fallbackPath]) {
+    if (!p) continue;
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || (maxBytes && st.size > maxBytes)) continue;
+      return fs.readFileSync(p);
+    } catch (_) { /* prova il prossimo */ }
+  }
+  return null;
+}
+
+function salvaBufferAtomico(nome, buf) {
+  try {
+    const dest = percorso(nome);
+    const tmp = dest + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, dest);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function rimuovi(nome) {
+  try {
+    fs.unlinkSync(percorso(nome));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+module.exports = {
+  dataDir,
+  percorso,
+  leggiJson,
+  leggiJsonConFallback,
+  salvaJsonAtomico,
+  leggiBufferSync,
+  salvaBufferAtomico,
+  rimuovi
+};
