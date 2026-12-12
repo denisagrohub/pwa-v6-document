@@ -143,12 +143,68 @@
   .campi-griglia { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
   .campi-griglia label { font-size: 12px; flex-direction: column; align-items: stretch; }
   .avviso-e2e { font-size: 12.5px; color: var(--testo-soft); margin-top: 6px; }
+  /* ── Menu laterale: rail a icone su PC (si espande al passaggio), drawer su telefono ── */
+  .laterale {
+    position: fixed; top: 0; left: 0; bottom: 0; width: 264px;
+    background: linear-gradient(180deg, var(--navy-800), var(--navy-900));
+    border-right: 1px solid var(--linea);
+    transform: translateX(-100%); transition: transform .22s ease, width .22s ease;
+    z-index: 60; display: flex; flex-direction: column; gap: 2px;
+    padding: 18px 12px; overflow-y: auto; overflow-x: hidden;
+  }
+  .laterale.aperta { transform: translateX(0); }
+  .laterale-titolo { display: flex; align-items: baseline; gap: 8px; padding: 0 14px 12px; white-space: nowrap; }
+  .laterale-titolo .v6 { font-size: 22px; font-weight: 800; color: var(--oro); }
+  .laterale-titolo .nome { font-size: 12.5px; color: var(--testo-soft); }
+  .voce-laterale {
+    display: flex; align-items: center; gap: 12px; flex: 0 0 auto;
+    padding: 11px 14px; border-radius: 10px; border: none; background: transparent;
+    color: var(--testo-soft); font-size: 14px; font-weight: 600; font-family: inherit;
+    cursor: pointer; width: 100%; text-align: left; white-space: nowrap; text-decoration: none;
+  }
+  .voce-laterale:hover { background: rgba(226,194,92,.08); color: var(--testo); }
+  .voce-laterale.attiva { background: rgba(226,194,92,.14); color: var(--oro); }
+  .voce-laterale .ico { font-size: 17px; width: 22px; text-align: center; flex: 0 0 auto; }
+  .laterale-separatore { border: none; border-top: 1px solid var(--linea); margin: 10px 14px; width: auto; }
+  .velo { position: fixed; inset: 0; background: rgba(4,8,18,.6); z-index: 55; }
+  .velo.nascosto { display: none; }
+  .burger { display: inline-flex; }
+  @media (min-width: 1024px) {
+    .burger { display: none; }
+    /* Rail permanente a icone: si espande da sola al passaggio del mouse. */
+    .laterale { transform: none; width: 76px; }
+    .laterale:hover { width: 264px; box-shadow: 12px 0 40px rgba(0,0,0,.45); }
+    .voce-testo, .laterale-titolo .nome { opacity: 0; transition: opacity .15s ease; }
+    .laterale:hover .voce-testo, .laterale:hover .laterale-titolo .nome { opacity: 1; }
+    .testa, .contenuto { margin-left: 76px; }
+  }
   @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } .finestra { padding: 16px 14px 22px; } }
 </style>
 </head>
 <body>
+  <nav class="laterale" id="laterale" aria-label="Menu V6 Sign">
+    <div class="laterale-titolo"><span class="v6">V6 Sign</span><span class="nome">Dashboard</span></div>
+    <button class="voce-laterale" data-vai="sec-panoramica" type="button"><span class="ico">🏠</span><span class="voce-testo">Panoramica KPI</span></button>
+    <button class="voce-laterale" data-vai="sec-libreria" type="button"><span class="ico">📥</span><span class="voce-testo">Libreria modelli</span></button>
+    <button class="voce-laterale" data-vai="sec-documenti" type="button"><span class="ico">✍️</span><span class="voce-testo">Documenti firmati</span></button>
+    <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
+    <button class="voce-laterale" data-vai="sec-professionisti" type="button"><span class="ico">🧑‍⚖️</span><span class="voce-testo">Professionisti</span></button>
+    <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
+    <hr class="laterale-separatore">
+    <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
+    <button class="voce-laterale" id="menu-aggiorna" type="button"><span class="ico">🔄</span><span class="voce-testo">Aggiorna dati</span></button>
+    <hr class="laterale-separatore">
+    <a class="voce-laterale" href="/?apri=gestione"><span class="ico">🗂</span><span class="voce-testo">Vista classica</span></a>
+    <a class="voce-laterale" href="/myv6sign"><span class="ico">🏢</span><span class="voce-testo">My V6 Sign</span></a>
+    <button class="voce-laterale" id="menu-esci" type="button"><span class="ico">🚪</span><span class="voce-testo">Esci</span></button>
+  </nav>
+  <div class="velo nascosto" id="velo"></div>
+
   <header class="testa">
-    <div class="marchio"><span class="v6">V6 Sign</span><span class="nome">Dashboard aziendale</span></div>
+    <div style="display:flex;align-items:center;gap:12px">
+      <button class="btn ghost burger" id="btn-menu" type="button" aria-label="Apri il menu">☰</button>
+      <div class="marchio"><span class="v6">V6 Sign</span><span class="nome">Dashboard aziendale</span></div>
+    </div>
     <div class="azioni">
       <button class="btn ghost" id="btn-aggiorna" type="button">🔄 Aggiorna</button>
       <a class="btn ghost" href="/?apri=gestione" style="text-decoration:none">🗂 Vista classica</a>
@@ -161,10 +217,12 @@
     <p class="sotto">Tutte le operazioni V6 Sign in un'unica pagina: documenti in firma, libreria modelli, revisioni professionali e piattaforme API.</p>
     <p class="stato" id="stato"></p>
 
-    <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
-    <section id="allerte" aria-label="Avvisi di scadenza"></section>
+    <section id="sec-panoramica">
+      <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
+      <section id="allerte" aria-label="Avvisi di scadenza"></section>
+    </section>
 
-    <section class="sezione">
+    <section class="sezione" id="sec-libreria">
       <div class="intestazione">
         <h2>📥 Libreria modelli</h2>
         <label class="btn mini" style="display:inline-flex;align-items:center;gap:6px">📎 Carica modello
@@ -174,18 +232,18 @@
       <div id="lista-modelli"></div>
     </section>
 
-    <section class="sezione">
+    <section class="sezione" id="sec-documenti">
       <div class="intestazione"><h2>✍️ Documenti firmati</h2></div>
       <p class="vuoto" id="nota-documenti" style="display:none">I documenti in firma nascono dalla chat del tavolo (basta scegliere "firma" su un PDF) o dalle piattaforme collegate via API.</p>
       <div id="lista-documenti"></div>
     </section>
 
-    <section class="sezione">
+    <section class="sezione" id="sec-revisioni">
       <div class="intestazione"><h2>⚖️ Revisioni professionali</h2></div>
       <div id="lista-revisioni"></div>
     </section>
 
-    <section class="sezione">
+    <section class="sezione" id="sec-professionisti">
       <div class="intestazione"><h2>🧑‍⚖️ Professionisti partner</h2></div>
       <form class="modulo" id="form-professionista">
         <label>Nome e cognome <input id="prof-nome" type="text" maxlength="80" placeholder="Es. Rossi Maria" required></label>
@@ -199,7 +257,7 @@
       <div id="lista-professionisti"></div>
     </section>
 
-    <section class="sezione">
+    <section class="sezione" id="sec-api">
       <div class="intestazione">
         <h2>🔑 Le mie API</h2>
         <button class="btn mini" id="btn-crea-api" type="button">➕ Crea chiave API</button>
@@ -900,6 +958,48 @@
   $('btn-crea-api').addEventListener('click', creaChiaveApi);
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
+
+  /* ── Menu laterale: drawer su telefono, rail espandibile su PC ── */
+
+  function menuAperto() { return $('laterale').classList.contains('aperta'); }
+  function apriMenu() {
+    $('laterale').classList.add('aperta');
+    if (window.innerWidth < 1024) $('velo').classList.remove('nascosto');
+  }
+  function chiudiMenu() {
+    $('laterale').classList.remove('aperta');
+    $('velo').classList.add('nascosto');
+  }
+  $('btn-menu').addEventListener('click', function () { menuAperto() ? chiudiMenu() : apriMenu(); });
+  $('velo').addEventListener('click', chiudiMenu);
+  $('menu-invia').addEventListener('click', function () { chiudiMenu(); apriWizard(null); });
+  $('menu-aggiorna').addEventListener('click', function () { chiudiMenu(); carica(); });
+  $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
+  document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (voce) {
+    voce.addEventListener('click', function () {
+      var target = document.getElementById(voce.getAttribute('data-vai'));
+      chiudiMenu();
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  /* Voce attiva mentre scorri: la sezione piu' visibile illumina il menu. */
+  if ('IntersectionObserver' in window) {
+    var voci = {};
+    document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (v) { voci[v.getAttribute('data-vai')] = v; });
+    var osservatore = new IntersectionObserver(function (inserste) {
+      inserste.forEach(function (ins) {
+        if (ins.isIntersecting) {
+          document.querySelectorAll('.voce-laterale.attiva').forEach(function (v) { v.classList.remove('attiva'); });
+          var voce = voci[ins.target.id];
+          if (voce) voce.classList.add('attiva');
+        }
+      });
+    }, { rootMargin: '-30% 0px -60% 0px' });
+    ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-professionisti', 'sec-api'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) osservatore.observe(el);
+    });
+  }
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();
