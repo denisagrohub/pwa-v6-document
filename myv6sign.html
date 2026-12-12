@@ -300,7 +300,7 @@
     try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignora */ }
   }
   function vaiAllaDashboard() {
-    location.href = '/?apri=gestione';
+    location.href = '/dashboard';
   }
   function mostra(pannello) {
     $('pannello-login').classList.toggle('nascosto', pannello !== 'login');

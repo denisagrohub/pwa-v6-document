@@ -202,6 +202,9 @@ function assert(cond, msg) {
   const tema = await req('GET', '/v6sign-enterprise.css');
   assert(tema.status === 200 && tema.buf.toString('utf8').includes('#screen-gestione'), 'tema enterprise della Gestione servito');
 
+  const dash = await req('GET', '/dashboard');
+  assert(dash.status === 200 && dash.buf.toString('utf8').includes('Dashboard aziendale') && dash.buf.toString('utf8').includes('v6-sign-access-token'), 'dashboard dedicata /dashboard servita (solo V6 Sign, con token guard)');
+
   const bad = await req('POST', '/api/saas/v1/registrazione', { azienda: 'X', email: 'nope' });
   assert(bad.status === 400, 'registrazione non valida -> 400');
   const reg = await req('POST', '/api/saas/v1/registrazione',
