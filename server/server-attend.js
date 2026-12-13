@@ -35,7 +35,10 @@ const PORT = Number(process.env.PORT || 8790);
 const MAX_BODY = 2 * 1024 * 1024;
 const STATIC_DIR = path.join(__dirname, '..');
 
-const CORS_ORIGINS = (process.env.CORS_ORIGINS || '')
+/* Come server.js: le PWA e le dashboard attend servite da www.v6impresa.it
+ * chiamano questa API cross-origin, senza questi header il browser blocca.
+ * Configurabile con CORS_ORIGINS (lista separata da virgole). */
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'https://www.v6impresa.it,https://v6impresa.it')
   .split(',').map((s) => s.trim()).filter(Boolean);
 
 function corsHeaders(req) {
