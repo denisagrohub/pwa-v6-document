@@ -77,6 +77,23 @@
       </div>
 
       <div class="card">
+        <h2>Consegne webhook</h2>
+        <p class="muto">Ultimi tentativi di consegna dei firmati verso il tuo webhook. Se una consegna è fallita, puoi ritentarla quando l'LMS è di nuovo raggiungibile.</p>
+        <button id="consegne-aggiorna" class="secondario">Aggiorna consegne</button>
+        <div id="consegne-esito"></div>
+      </div>
+
+      <div class="card">
+        <h2>Sicurezza e privacy</h2>
+        <p class="muto">Se una chiave è finita in giro, rigenerala: la vecchia smette di funzionare all'istante. Le foto dei checkpoint si eliminano da sole dopo 90 giorni dalla chiusura della sessione, oppure subito con il bottone qui sotto.</p>
+        <div class="riga-azioni">
+          <button id="chiave-rota" class="secondario">Rigenera chiave API</button>
+          <button id="foto-elimina" class="secondario">Elimina tutte le foto ora</button>
+        </div>
+        <div id="sicurezza-esito"></div>
+      </div>
+
+      <div class="card">
         <h2>Sessioni</h2>
         <div class="riga-azioni" style="margin-bottom: 10px;">
           <label style="margin:0;">Importa invito ICS (Meet/Zoom):</label>
@@ -203,6 +220,54 @@
     $('webhook-salva').onclick = function () {
       chiama('POST', '/dashboard/webhook', { webhookUrl: $('webhook-url').value.trim() }).then(function (r) {
         esito($('webhook-esito'), r.json.ok ? 'Webhook salvato.' : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
+      });
+    };
+
+    function dataBreve(ts) {
+      return new Date(ts).toLocaleString('it-IT');
+    }
+
+    function caricaConsegne() {
+      chiama('GET', '/dashboard/consegne').then(function (r) {
+        if (!r.json.ok) { esito($('consegne-esito'), r.json.error || 'Errore', 'errore'); return; }
+        var lista = r.json.consegne;
+        if (!lista.length) { esito($('consegne-esito'), 'Nessuna consegna ancora: arriva col primo evento.', 'ok'); return; }
+        var righe = lista.map(function (c) {
+          var stato = c.ok ? '<strong style="color:#166534;">consegnato</strong>' : '<strong style="color:#991b1b;">fallito' + (c.motivo ? ' (' + c.motivo + ')' : (c.status ? ' (HTTP ' + c.status + ')' : '')) + '</strong>';
+          var azione = c.ok ? '' : ' <button class="piccolo secondario" data-ritenta="' + c.sessioneId + '|' + c.evento + '">Ritenta</button>';
+          return '<tr><td>' + dataBreve(c.esitoIl) + '</td><td>' + c.evento + '</td><td class="muto">' + c.sessioneId + '</td><td>' + stato + '</td><td>' + azione + '</td></tr>';
+        }).join('');
+        esito($('consegne-esito'), '<table><thead><tr><th>Quando</th><th>Evento</th><th>Sessione</th><th>Esito</th><th></th></tr></thead><tbody>' + righe + '</tbody></table>', 'ok');
+      });
+    }
+
+    $('consegne-aggiorna').onclick = caricaConsegne;
+
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.dataset && t.dataset.ritenta) {
+        var parti = t.dataset.ritenta.split('|');
+        t.disabled = true;
+        chiama('POST', '/dashboard/consegne/ritenta', { sessioneId: parti[0], evento: parti[1] }).then(function (r) {
+          esito($('consegne-esito'), r.json.ok && r.json.esito && r.json.esito.ok ? 'Consegna ripetuta con successo.' : 'Ritento fallito: controlla l\u2019URL del webhook.', (r.json.ok && r.json.esito && r.json.esito.ok) ? 'ok' : 'errore');
+          caricaConsegne();
+        });
+      }
+    });
+
+    $('chiave-rota').onclick = function () {
+      if (!confirm('Rigenerare la chiave API? La chiave attuale smetterà di funzionare all\u2019istante: aggiorna LMS e integrazioni.')) return;
+      chiama('POST', '/dashboard/chiave/rota', {}).then(function (r) {
+        if (!r.json.ok) { esito($('sicurezza-esito'), r.json.error || 'Errore', 'errore'); return; }
+        sessionStorage.setItem('v6at-dash', r.json.apiKey);
+        esito($('sicurezza-esito'), 'Nuova chiave (mostrata solo ora, conservala): <code>' + r.json.apiKey + '</code>', 'ok');
+      });
+    };
+
+    $('foto-elimina').onclick = function () {
+      if (!confirm('Eliminare subito tutte le foto dei checkpoint delle tue sessioni? Gli esiti firmati restano (solo hash).')) return;
+      chiama('POST', '/dashboard/foto/elimina', {}).then(function (r) {
+        esito($('sicurezza-esito'), r.json.ok ? 'Foto eliminate: ' + r.json.eliminate + '.' : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
       });
     };
 

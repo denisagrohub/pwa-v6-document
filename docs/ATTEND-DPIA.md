@@ -10,7 +10,7 @@ casuali con evidenza fotografica opzionale.
 | Nome ed email corsista | identificare il partecipante | vita della sessione + archivio esiti |
 | Token corsista (solo hash) | autenticare le risposte | vita della sessione |
 | Evidenze (esito + orario) | calcolare il punteggio di continuità | vita della sessione + esiti firmati |
-| Foto / frame dalla camera (opzionali) | prova di presenza a un checkpoint | **file cifrati su disco**, eliminabili; nel record restano solo gli SHA-256 |
+| Foto / frame dalla camera (opzionali) | prova di presenza a un checkpoint | **file cifrati su disco** con **retention automatica di 90 giorni** dalla chiusura della sessione (configurabile con `V6_ATTEND_FOTO_RETENTION_GIORNI`); l'azienda può anticipare l'eliminazione dalla sua dashboard; nel record restano solo gli SHA-256 |
 | Chiave pubblica passkey + credId (WebAuthn) | legare il token al dispositivo del corsista | vita della sessione |
 | Segreto di sessione | firmare gli esiti HMAC | vita della sessione |
 

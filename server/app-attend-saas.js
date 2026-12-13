@@ -225,6 +225,14 @@ function createPartnerStore(clock) {
       rec.piano = piano;
       return row(rec);
     },
+    /* Rotazione della chiave API: il nuovo hash sostituisce il vecchio, la
+     * chiave precedente smette di funzionare all'istante. */
+    setKeyHash(partnerId, keyHash) {
+      const rec = partner.get(String(partnerId || ''));
+      if (!rec || !keyHash) return null;
+      rec.keyHash = String(keyHash);
+      return row(rec);
+    },
     revoca(partnerId) {
       const rec = partner.get(String(partnerId || ''));
       if (!rec || rec.stato !== 'attiva') return null;

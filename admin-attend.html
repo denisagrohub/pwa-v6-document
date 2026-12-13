@@ -71,6 +71,13 @@
         <h2>Sessioni recenti</h2>
         <div id="tabella-sessioni"></div>
       </div>
+
+      <div class="card">
+        <h2>Audit log</h2>
+        <p class="muto">Registro amministrativo a catena di hash: ogni azione sensibile è incatenata alla precedente, modificarla romperebbe la catena.</p>
+        <button id="audit-aggiorna" class="secondario">Aggiorna audit</button>
+        <div id="audit-esito"></div>
+      </div>
     </section>
   </main>
 
@@ -179,6 +186,21 @@
       mostra($('esci'), false);
       mostra($('login'), true);
     };
+
+    $('audit-aggiorna').onclick = function () { caricaAudit(); };
+
+    function caricaAudit() {
+      chiama('GET', '/admin/audit').then(function (r) {
+        if (!r.json.ok) { esito($('audit-esito'), r.json.error || 'Errore', 'errore'); return; }
+        var v = r.json.verifica;
+        var righe = r.json.voci.map(function (x) {
+          return '<tr><td>' + new Date(x.ts).toLocaleString('it-IT') + '</td><td>' + x.attore + '</td><td><strong>' + x.azione + '</strong></td><td class="muto">' + (x.dettaglio ? JSON.stringify(x.dettaglio) : '\u2014') + '</td></tr>';
+        }).join('');
+        esito($('audit-esito'),
+          '<p>' + (v.ok ? '<strong style="color:#166534;">Catena integra (' + r.json.totale + ' voci)</strong>' : '<strong style="color:#991b1b;">CATENA ROTTA alla voce ' + v.rottaA + '</strong>') + '</p>'
+          + '<table><thead><tr><th>Quando</th><th>Attore</th><th>Azione</th><th>Dettaglio</th></tr></thead><tbody>' + righe + '</tbody></table>', v.ok ? 'ok' : 'errore');
+      });
+    }
 
     $('piani-salva').onclick = function () {
       var corpo = {};

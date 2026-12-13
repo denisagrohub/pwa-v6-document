@@ -17,6 +17,8 @@ process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require
 process.env.V6_ATTEND_PARTNERS = 'legacy:v6at_' + 'l'.repeat(48) + ':v6wh_' + 'l'.repeat(32);
 process.env.V6_ATTEND_ADMIN_KEY = 'admin-chiave-test';
 process.env.APP_TOKEN_SECRET = 'segreto-e2e-saas';
+/* Ritorno del pagamento sulla dashboard canonica su V6 Impresa. */
+process.env.V6_ATTEND_TORNA_URL = 'https://www.v6impresa.it';
 /* Billing: Stripe finto locale (V6_ATTEND_STRIPE_MOCK_URL reindirizza le
  * chiamate checkout) + webhook segreto per la firma. */
 const MOCK_PORT = 4196;
@@ -98,6 +100,8 @@ function icsSemplice() {
   const B = '/api/v1/attend';
 
   console.log('\n[0] pagine di servizio');
+  const health = await richiesta('GET', '/healthz');
+  ok(health.status === 200 && health.json.ok && health.json.discoScrivibile === true && health.json.fotoRetentionGiorni === 90 && Number.isFinite(health.json.uptimeSec), 'healthz profondo: disco scrivibile, retention foto, uptime');
   const root = await richiesta('GET', '/');
   ok(root.status === 200 && root.testo.includes('Benvenuto in V6 Attend'), 'la root / serve la pagina di ingresso del servizio');
   ok(root.testo.includes('href="https://www.v6impresa.it/attend-registrazione"') && root.testo.includes('href="https://www.v6impresa.it/attend-gestione"') && root.testo.includes('href="https://www.v6impresa.it/attend-admin"') && root.testo.includes('href="https://www.v6impresa.it/attend"'), 'la pagina di ingresso linka le quattro aree canoniche su V6 Impresa (registrazione, azienda, gestore, PWA)');
@@ -174,6 +178,31 @@ function icsSemplice() {
   ok(viaIcsBis.status === 201 && viaIcsBis.json.create.length === 1, 'ICS dopo il salvataggio: sessione creata');
   const consegnato = await attendiConsegna((b) => b.includes('"event":"sessione.creata"') && b.includes('"import":"ics"'));
   ok(!!consegnato, 'ICS dalla dashboard: la sessione eredita il webhook salvato dall\u2019azienda (sessione.creata consegnata)');
+
+  console.log('\n[6b] registro delle consegne webhook e ritenta');
+  const consegne1 = await richiesta('GET', B + '/dashboard/consegne', undefined, KEY3);
+  ok(consegne1.status === 200 && consegne1.json.consegne.some((c) => c.evento === 'sessione.creata' && c.ok === true), 'registro consegne: sessione.creata consegnata visibile in dashboard');
+  const pianoTerzi = await richiesta('POST', B + '/admin/partner/' + reg4.json.partnerId + '/piano', { piano: 'starter' }, 'admin-chiave-test');
+  ok(pianoTerzi.status === 200 && pianoTerzi.json.piano === 'starter', 'gestore porta Terzi su starter (per creare sessioni via API)');
+  const whBad = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'http://127.0.0.1:4998/hook' }, KEY3);
+  ok(whBad.status === 200, 'webhook su porta chiusa salvato (per simulare una consegna fallita)');
+  const sFallita = await richiesta('POST', B + '/sessioni', { corso: 'Consegna fallita', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Ugo', email: 'ugo@x.it' }] }, KEY3);
+  ok(sFallita.status === 201, 'sessione creata via API (il webhook verso la porta chiusa parte in background)');
+  let fallitaRegistrata = null;
+  const attesaFall = Date.now() + 5000;
+  while (Date.now() < attesaFall && !fallitaRegistrata) {
+    const c = await richiesta('GET', B + '/dashboard/consegne', undefined, KEY3);
+    fallitaRegistrata = c.json.consegne.find((x) => x.sessioneId === sFallita.json.sessione.id && x.evento === 'sessione.creata' && x.ok === false);
+    if (!fallitaRegistrata) await new Promise((r) => setTimeout(r, 100));
+  }
+  ok(!!fallitaRegistrata, 'consegna fallita registrata e visibile all\u2019azienda (niente piu\u2019 drop silenzioso)');
+  const whBuono = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'http://127.0.0.1:' + HOOK_PORT + '/hook' }, KEY3);
+  ok(whBuono.status === 200, 'webhook corretto salvato');
+  const hookPrima = hookBodies.length;
+  const ritenta = await richiesta('POST', B + '/dashboard/consegne/ritenta', { sessioneId: sFallita.json.sessione.id, evento: 'sessione.creata' }, KEY3);
+  ok(ritenta.status === 200 && ritenta.json.ok && ritenta.json.esito.ok === true, 'ritenta dalla dashboard: consegna ripetuta con successo');
+  const hookDopo = hookBodies.length;
+  ok(hookDopo > hookPrima && hookBodies[hookDopo - 1].includes('"event":"sessione.creata"') && hookBodies[hookDopo - 1].includes('Consegna fallita'), 'il ritenta ha davvero riconsegnato il payload all\u2019hook');
   const pianoUp = await richiesta('POST', B + '/dashboard/piano', { piano: 'business' }, KEY);
   ok(pianoUp.status === 402 && pianoUp.json.codice === 'upgrade_da_gestore', 'upgrade self-service \u2192 402 (serve il gestore/pagamento)');
 
@@ -216,10 +245,12 @@ function icsSemplice() {
   ok(legacy.status === 200 && legacy.json.piano === 'enterprise' && legacy.json.registrata === false, 'partner env (legacy) intatto: enterprise, nessuna limitazione');
 
   console.log('\n[10] checkout Stripe self-service (upgrade) e webhook firmato');
+  let ultimoCorpoStripe = '';
   const mockStripe = http.createServer((req, res) => {
     let corpo = '';
     req.on('data', (c) => { corpo += c; });
     req.on('end', () => {
+      ultimoCorpoStripe = corpo;
       if (corpo.includes('price_fail')) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'price_fail non attivo' } }));
@@ -289,6 +320,22 @@ function icsSemplice() {
   ok(whDel.status === 200, 'webhook abbonamento annullato \u2192 200');
   const dashDel = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
   ok(dashDel.json.piano === 'pilota', 'abbonamento annullato: piano \u2192 pilota');
+
+  console.log('\n[11] ritorno Stripe, audit e rotazione chiave');
+  ok(ultimoCorpoStripe.includes('www.v6impresa.it%2Fattend-gestione'), 'checkout: ritorno del pagamento sulla dashboard canonica su V6 Impresa');
+  const auditVista = await richiesta('GET', B + '/admin/audit', undefined, 'admin-chiave-test');
+  ok(auditVista.status === 200 && auditVista.json.verifica.ok === true && auditVista.json.voci.length > 0, 'audit log del gestore: catena di hash integra');
+  ok(['registrazione', 'piano_partner', 'webhook_salvato', 'listino_aggiornato'].every((a) => auditVista.json.voci.some((v) => v.azione === a)), 'audit: registrazione, piani, webhook e listino incatenati');
+  const fotoDel = await richiesta('POST', B + '/dashboard/foto/elimina', {}, KEY3);
+  ok(fotoDel.status === 200 && fotoDel.json.ok && fotoDel.json.eliminate === 0 && fotoDel.json.retentionGiorni === 90, 'cancellazione foto dalla dashboard (retention 90gg documentata)');
+  const rota = await richiesta('POST', B + '/dashboard/chiave/rota', {}, KEY3);
+  ok(rota.status === 200 && rota.json.ok && rota.json.apiKey && rota.json.apiKey.startsWith('v6at_') && rota.json.apiKey !== KEY3, 'rotazione chiave: nuova chiave consegnata una sola volta');
+  const vecchia = await richiesta('GET', B + '/dashboard', undefined, KEY3);
+  ok(vecchia.status === 401, 'chiave precedente invalidata all\u2019istante');
+  const nuova = await richiesta('GET', B + '/dashboard', undefined, rota.json.apiKey);
+  ok(nuova.status === 200 && nuova.json.azienda === 'Formazione Terzi', 'nuova chiave operativa (stessa azienda, stesso piano)');
+  const rotaLegacy = await richiesta('POST', B + '/dashboard/chiave/rota', {}, KEY_LEGACY);
+  ok(rotaLegacy.status === 403, 'chiave di una piattaforma env: rotazione negata (sta al gestore)');
 
   mockStripe.close();
   hookSrv.close();
