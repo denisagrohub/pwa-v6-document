@@ -1074,6 +1074,26 @@ ok(saas.verifyWebhook('v6wh_seg1', corpoHook, firmaHook, 1700000000000 + saas.WE
 ok(saas.verifyWebhook('v6wh_seg1', corpoHook.replace('completa', 'aggiornata'), firmaHook, 1700000000000).reason === 'firma', 'saas: corpo manomesso rifiutato');
 ok(saas.verifyWebhook('v6wh_altro', corpoHook, firmaHook, 1700000000000).reason === 'firma', 'saas: segreto diverso rifiutato');
 ok(saas.verifyWebhook('v6wh_seg1', corpoHook, 'header-assurdo').reason === 'header', 'saas: header malformato rifiutato');
+/* Parti di firma via API: campi per firmatario e mappatura salvata per modello. */
+const envParti = saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it', campi: ['Ragione sociale', 'Firma'] }, { email: 'b@e.it', campi: ['Importo', 'firma'] }] });
+ok(envParti.ok && envParti.parti && envParti.parti[0].campi[0] === 'Ragione sociale' && envParti.parti[1].campi[0] === 'Importo', 'saas: parti con campi accettate (firma generica case-insensitive)');
+ok(!saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it', campi: ['X'] }, { email: 'b@e.it' }] }).ok, 'saas: parti parziali rifiutate (o tutte con campi o nessuna)');
+ok(!saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it', campi: ['  '] }, { email: 'b@e.it', campi: ['X'] }] }).ok, 'saas: parte senza campi validi rifiutata');
+const envSenzaParti = saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it' }] });
+ok(envSenzaParti.ok && envSenzaParti.parti === null, 'saas: envelope semplice senza parti -> parti null (formato invariato)');
+
+const mappaStore = saas.createMappaPartiStore(() => T0);
+const shaPdfEnv = saas.sha256hex(pdfEnv);
+const mappaSalvata = mappaStore.salva('p1', shaPdfEnv, [{ campi: ['A', 'Firma'] }, { campi: ['B'] }]);
+ok(mappaSalvata && mappaSalvata.docSha256 === shaPdfEnv && mappaSalvata.parti.length === 2, 'saas: mappatura salvata legata all impronta del PDF');
+ok(mappaStore.get('p1', shaPdfEnv) && mappaStore.get('p1', shaPdfEnv).parti[0].campi[0] === 'A', 'saas: mappatura rilegibile per lo stesso partner');
+ok(!mappaStore.get('p2', shaPdfEnv), 'saas: la mappatura e isolata per partner');
+ok(!mappaStore.salva('p1', shaPdfEnv, [{ campi: [] }]), 'saas: mappatura con parte senza campi rifiutata');
+ok(!mappaStore.salva('p1', shaPdfEnv, []), 'saas: mappatura vuota rifiutata');
+const mappaRicaricata = saas.createMappaPartiStore(() => T0);
+mappaRicaricata.hydrate(mappaStore.serialize());
+ok(mappaRicaricata.get('p1', shaPdfEnv) && mappaRicaricata.get('p1', shaPdfEnv).parti[1].campi[0] === 'B', 'saas: mappatura sopravvive a ricarica (persistenza)');
+
 const pay = JSON.parse(saas.webhookPayload(up2, 'envelope.completa'));
 ok(pay.event === 'envelope.completa' && pay.docSha256 === envV.docSha256 && Array.isArray(pay.signers) && pay.signers.length === 2 && typeof pay.timestamp === 'string', 'saas: payload webhook completo (evento, sha, firmatari, timestamp)');
 

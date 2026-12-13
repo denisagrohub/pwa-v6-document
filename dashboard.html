@@ -1257,6 +1257,7 @@
     }
     var p = impostazioni.piano || {};
     var n = impostazioni.notifiche || { pdfCompletato: true, copie: [] };
+    var cs = impostazioni.consegna || { pdfNelWebhook: false };
     var periodo = p.settimana && p.settimana.limite > 0
       ? esc(p.settimana.usate) + ' / ' + esc(p.settimana.limite) + ' envelope questa settimana'
       : (p.mese && p.mese.limite > 0 ? esc(p.mese.usate) + ' / ' + esc(p.mese.limite) + ' envelope questo mese' : 'Illimitate');
@@ -1275,6 +1276,10 @@
       '<label style="display:block;margin-top:6px">Altri indirizzi in copia (max 5, separati da virgola)<br>' +
       '<input id="imp-copie" type="text" value="' + esc((n.copie || []).join(', ')) + '" style="width:100%;max-width:420px"></label>' +
       '<button class="btn mini" id="imp-salva" type="button" style="margin-top:10px">💾 Salva impostazioni</button></div></div>' +
+'<div class="riga"><div class="principale"><strong>📤 Consegna documento completato (API)</strong>' +
+      '<label style="display:block;margin-top:8px"><input type="checkbox" id="imp-consegna-pdf"' + (cs.pdfNelWebhook ? ' checked' : '') + '> Allega il PDF firmato (base64) al webhook <code>envelope.completa</code></label>' +
+      '<span class="dettaglio">Se disattivato, le piattaforme collegate scaricano il PDF firmato con <code>GET /api/saas/v1/envelopes/:id/document</code>. L\u2019endpoint è sempre attivo: questa opzione aggiunge solo la copia in linea nel webhook.</span>' +
+      '</div></div>' +
       '<div class="riga"><div class="principale"><strong>🔐 Accesso con authenticator (2FA)</strong>' +
       '<div id="totp-widget" style="margin-top:8px"><span class="dettaglio">Verifico…</span></div></div></div>' +
       '<div class="riga"><div class="principale"><strong>🔑 Sessione</strong>' +
@@ -1284,13 +1289,18 @@
     caricaTotp('totp-widget');
   }
 
+  function impConsegnaPdf() {
+    var cb = document.getElementById('imp-consegna-pdf');
+    return cb ? cb.checked : false;
+  }
+
   function salvaImpostazioni() {
     var copie = ($('imp-copie').value || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
     stato('⏳ Salvo le impostazioni…');
     richiedi('/api/app/gestione/impostazioni', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie } })
+      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie }, consegna: { pdfNelWebhook: impConsegnaPdf() } })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
       stato('✅ Impostazioni salvate.');

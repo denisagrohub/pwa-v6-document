@@ -164,7 +164,12 @@ function validateRegistrazioneInput(raw) {
     return { ok: false, error: 'Email di riferimento non valida' };
   }
   const callbackUrl = String(raw.callbackUrl || '').trim();
-  if (callbackUrl && (!/^https:\/\//i.test(callbackUrl) || callbackUrl.length > CALLBACK_MAX)) {
+  /* http su loopback solo in test (V6_SAS_WEBHOOK_LOOPBACK=1): in produzione
+   * la registrazione, come le envelope, vuole https. */
+  const schemaOk = process.env.V6_SAS_WEBHOOK_LOOPBACK === '1'
+    ? /^https?:\/\//i.test(callbackUrl)
+    : /^https:\/\//i.test(callbackUrl);
+  if (callbackUrl && (!schemaOk || callbackUrl.length > CALLBACK_MAX)) {
     return { ok: false, error: 'callbackUrl deve essere un URL https (max ' + CALLBACK_MAX + ' caratteri)' };
   }
   return { ok: true, azienda, email, callbackUrl };
@@ -277,6 +282,64 @@ function createRegistrazioniStore(clock) {
   };
 }
 
+/* ---------- Mappa delle parti per modello (Sign-as-a-Service) ----------
+ * La piattaforma che usa sempre lo stesso PDF definisce le parti UNA sola
+ * volta (campi per posizione, senza email): la mappa resta legata
+ * all'impronta del PDF e alla create basta passare i firmatari in ordine. */
+function createMappaPartiStore(clock) {
+  const mappe = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  const chiave = (partnerId, docSha256) => String(partnerId || '') + '|' + String(docSha256 || '').toLowerCase();
+  function normalizza(partiIn) {
+    if (!Array.isArray(partiIn) || !partiIn.length || partiIn.length > SIGNERS_MAX) return null;
+    const out = [];
+    for (const p of partiIn) {
+      const campi = (Array.isArray(p && p.campi) ? p.campi : [])
+        .filter((x) => typeof x === 'string' && x.trim())
+        .map((x) => x.trim().slice(0, 120))
+        .slice(0, 60);
+      if (!campi.length) return null;
+      out.push({ campi });
+    }
+    return out;
+  }
+  return {
+    salva(partnerId, docSha256, partiIn) {
+      const parti = normalizza(partiIn);
+      if (!parti) return null;
+      const rec = { partnerId: String(partnerId || ''), docSha256: String(docSha256 || '').toLowerCase(), parti, createdAt: now() };
+      mappe.set(chiave(partnerId, docSha256), rec);
+      return rec;
+    },
+    get(partnerId, docSha256) {
+      return mappe.get(chiave(partnerId, docSha256)) || null;
+    },
+    serialize() {
+      return [...mappe.values()];
+    },
+    hydrate(rows) {
+      if (!Array.isArray(rows)) return 0;
+      let n = 0;
+      for (const r of rows) {
+        if (!r || !/^[a-f0-9]{8,64}$/i.test(String(r.docSha256 || '')) || !r.partnerId) continue;
+        const parti = normalizza(r.parti);
+        if (!parti) continue;
+        mappe.set(chiave(r.partnerId, r.docSha256), {
+          partnerId: String(r.partnerId),
+          docSha256: String(r.docSha256).toLowerCase(),
+          parti,
+          createdAt: Number(r.createdAt) || now()
+        });
+        n++;
+      }
+      return n;
+    },
+    sizes() {
+      return { mappe: mappe.size };
+    }
+  };
+}
+
 /* ---------- Validazione envelope ---------- */
 
 function validateEnvelopeInput(raw) {
@@ -292,6 +355,11 @@ function validateEnvelopeInput(raw) {
     return { ok: false, error: 'Da 1 a ' + SIGNERS_MAX + ' firmatari richiesti' };
   }
   const emails = [];
+  const parti = [];
+  const nomiCampi = (v) => (Array.isArray(v) ? v
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map((x) => x.trim().slice(0, 120))
+    .slice(0, 60) : []);
   for (const s of signersIn) {
     const email = String((s && s.email) || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -301,6 +369,11 @@ function validateEnvelopeInput(raw) {
       return { ok: false, error: 'Firmatario duplicato: ' + email };
     }
     emails.push(email);
+    parti.push({ email, campi: nomiCampi(s && s.campi) });
+  }
+  const conCampi = parti.filter((p) => p.campi.length);
+  if (conCampi.length && conCampi.length !== parti.length) {
+    return { ok: false, error: 'Con le parti di firma (campi) ogni firmatario deve avere i suoi campi' };
   }
   let bytes = null;
   try {
@@ -318,7 +391,12 @@ function validateEnvelopeInput(raw) {
   }
   let callbackUrl = String(raw.callbackUrl || '').trim();
   if (callbackUrl) {
-    if (!/^https:\/\//i.test(callbackUrl) || callbackUrl.length > CALLBACK_MAX) {
+    /* http su loopback solo in test (V6_SAS_WEBHOOK_LOOPBACK=1): in
+     * produzione il callback deve essere https. */
+    const schemaOk = process.env.V6_SAS_WEBHOOK_LOOPBACK === '1'
+      ? /^https?:\/\//i.test(callbackUrl)
+      : /^https:\/\//i.test(callbackUrl);
+    if (!schemaOk || callbackUrl.length > CALLBACK_MAX) {
       return { ok: false, error: 'callbackUrl deve essere un URL https (max ' + CALLBACK_MAX + ' caratteri)' };
     }
   } else {
@@ -333,7 +411,9 @@ function validateEnvelopeInput(raw) {
     docSha256: sha256hex(bytes),
     days,
     callbackUrl,
-    idempotencyKey
+    idempotencyKey,
+    sendInvites: raw.sendInvites === true,
+    parti: conCampi.length ? parti : null
   };
 }
 
@@ -353,12 +433,16 @@ function createEnvelopeStore(clock) {
       createdAt: rec.createdAt,
       expiresAt: rec.expiresAt,
       callbackUrl: rec.callbackUrl,
-      signers: rec.signers.map((s) => ({
-        email: s.email,
-        status: s.status,
-        signedAt: s.signedAt || null,
-        url: s.url || ''
-      }))
+      signers: rec.signers.map((s) => {
+        const out = {
+          email: s.email,
+          status: s.status,
+          signedAt: s.signedAt || null,
+          url: s.url || ''
+        };
+        if (s.campi && s.campi.length) out.campi = s.campi;
+        return out;
+      })
     };
   }
 
@@ -383,6 +467,7 @@ function createEnvelopeStore(clock) {
           email,
           token: (opts && opts.tokens && opts.tokens[email]) || '',
           url: (opts && opts.urls && opts.urls[email]) || '',
+          campi: (opts && opts.campiByEmail && opts.campiByEmail[email]) || [],
           status: 'inviato',
           signedAt: null
         }))
@@ -463,6 +548,7 @@ function createEnvelopeStore(clock) {
           email: s.email,
           token: s.token,
           url: s.url,
+          campi: s.campi || [],
           status: s.status,
           signedAt: s.signedAt || null
         }))
@@ -487,6 +573,7 @@ function createEnvelopeStore(clock) {
             email: String(s.email || '').toLowerCase(),
             token: String(s.token || ''),
             url: String(s.url || ''),
+            campi: Array.isArray(s.campi) ? s.campi.map((c) => String(c || '').slice(0, 120)) : [],
             status: s.status === 'firmato' ? 'firmato' : 'inviato',
             signedAt: Number(s.signedAt) || null
           }))
@@ -531,7 +618,11 @@ function webhookPayload(envelope, event, extra) {
     docSha256: envelope.docSha256,
     name: envelope.name,
     status: envelope.status,
-    signers: envelope.signers.map((s) => ({ email: s.email, status: s.status, signedAt: s.signedAt })),
+    signers: envelope.signers.map((s) => {
+      const out = { email: s.email, status: s.status, signedAt: s.signedAt };
+      if (s.campi && s.campi.length) out.campi = s.campi;
+      return out;
+    }),
     timestamp: new Date().toISOString()
   }, extra && typeof extra === 'object' ? extra : {}));
 }
@@ -579,15 +670,24 @@ async function dispatchWebhook(url, body, secret, httpsMod, dnsMod) {
     } catch (_) {
       return resolve({ ok: false, reason: 'url' });
     }
-    if (target.protocol !== 'https:') return resolve({ ok: false, reason: 'protocollo' });
+    /* In test (V6_SAS_WEBHOOK_LOOPBACK=1) il partner puo' ricevere su
+     * http://127.0.0.1: in produzione solo https verso host pubblici. */
+    const loopbackOk = process.env.V6_SAS_WEBHOOK_LOOPBACK === '1';
+    const httpOk = loopbackOk && target.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(target.hostname);
+    if (target.protocol !== 'https:' && !httpOk) return resolve({ ok: false, reason: 'protocollo' });
     const indirizzi = await ipPubblici(target.hostname, dnsMod);
-    if (!indirizzi.length || indirizzi.some(ipPrivato)) return resolve({ ok: false, reason: 'host' });
-    const mod = httpsMod || require('https');
+    if (!indirizzi.length || indirizzi.some((ip) => {
+      if (loopbackOk && (ip === '127.0.0.1' || ip === '::1')) return false;
+      return ipPrivato(ip);
+    })) {
+      return resolve({ ok: false, reason: 'host' });
+    }
+    const mod = httpOk ? require('http') : (httpsMod || require('https'));
     const payload = Buffer.from(String(body || ''), 'utf8');
     const req = mod.request({
       host: indirizzi[0],
       servername: target.hostname,
-      port: target.port || 443,
+      port: target.port || (httpOk ? 80 : 443),
       path: target.pathname + target.search,
       method: 'POST',
       headers: {
@@ -779,6 +879,7 @@ module.exports = {
   WEBHOOK_SECRET_PREFIX,
   WEBHOOK_TOLERANCE_MS,
   createEnvelopeStore,
+  createMappaPartiStore,
   createPartnerAuth,
   createWebhookQueue,
   dispatchWebhook,

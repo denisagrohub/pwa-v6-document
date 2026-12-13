@@ -293,6 +293,149 @@ function assert(cond, msg) {
       'apertura invito di ' + s.email + ' restituisce il PDF (bytes salvati per ogni firmatario)');
   }
 
+  /* [C2] API Formanext: parti di firma via API (campi per firmatario),
+   * sendInvites senza SMTP, endpoint del PDF firmato e consegna dal webhook. */
+  const envSi = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Con Parti.pdf', pdfBase64: envPdf, days: 5,
+    signers: [
+      { email: 'antonio@esempio.it', campi: ['Ragione sociale', 'Firma'] },
+      { email: 'maria@esempio.it', campi: ['Importo canone', 'Firma'] }
+    ],
+    idempotencyKey: 'e2e-parti-1'
+  }, 'v6sk_test123');
+  assert(envSi.status === 200 && envSi.json().signers[0].campi[0] === 'Ragione sociale' && envSi.json().signers[1].campi[0] === 'Importo canone',
+    'create con parti: i campi tornano per ogni firmatario (parte 1 apre, parte 2 chiude)');
+  const envSiId = envSi.json().envelope.id;
+  const stSi = await req('GET', '/api/saas/v1/envelopes/' + envSiId, null, 'v6sk_test123');
+  assert(stSi.status === 200 && stSi.json().envelope.signers[0].campi.length === 2 && stSi.json().envelope.signers[1].campi.length === 2,
+    'status dell envelope a parti: i campi restano visibili per ogni firma');
+  const invitoParte2 = decodeURIComponent((/#invito=([^&]+)/.exec(envSi.json().signers[1].url) || [])[1] || '');
+  const presto = await req('POST', '/api/app/invite/signed', { token: invitoParte2, pdfBase64: envPdf, signedSha256: 'a'.repeat(64) });
+  assert(presto.status === 409, 'gate d ordine: la parte 2 non puo firmare prima della parte 1');
+
+  const envMista = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Mista.pdf', pdfBase64: envPdf,
+    signers: [{ email: 'antonio@esempio.it', campi: ['Firma'] }, { email: 'maria@esempio.it' }],
+    idempotencyKey: 'e2e-parti-2'
+  }, 'v6sk_test123');
+  assert(envMista.status === 400, 'parti parziali (campi su alcune parti solo) -> 400');
+
+  const siSenzaSmtp = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Inviti.pdf', pdfBase64: envPdf, sendInvites: true,
+    signers: [{ email: 'antonio@esempio.it' }], idempotencyKey: 'e2e-si-1'
+  }, 'v6sk_test123');
+  assert(siSenzaSmtp.status === 503, 'sendInvites senza SMTP sul server -> 503');
+
+  const docNoKey = await req('GET', '/api/saas/v1/envelopes/' + envId + '/document');
+  assert(docNoKey.status === 401, 'document senza chiave -> 401');
+  const doc404 = await req('GET', '/api/saas/v1/envelopes/deadbeefdeadbeef/document', null, 'v6sk_test123');
+  assert(doc404.status === 404, 'document di envelope sconosciuta -> 404');
+  const doc409 = await req('GET', '/api/saas/v1/envelopes/' + envId + '/document', null, 'v6sk_test123');
+  assert(doc409.status === 409, 'document prima del completamento -> 409');
+
+  /* Ciclo firma reale su envelope a firmatario unico: invito -> firmato -> finale. */
+  const { PDFDocument: PDFl0, StandardFonts: SF0 } = require('../server/node_modules/pdf-lib');
+  const docSolo = await PDFl0.create();
+  const pgSolo = docSolo.addPage([595.28, 841.89]);
+  pgSolo.drawText('Solo', { x: 48, y: 780, size: 14, font: await docSolo.embedFont(SF0.Helvetica) });
+  const pdfFirma = Buffer.from(await docSolo.save()).toString('base64');
+  const envSolo = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Solo.pdf', pdfBase64: pdfFirma, days: 5,
+    signers: [{ email: 'unico@esempio.it' }], idempotencyKey: 'e2e-solo-1'
+  }, 'v6sk_test123');
+  assert(envSolo.status === 200 && !envSolo.json().signers[0].campi, 'envelope semplice senza parti: nessun campo nella risposta (formato invariato)');
+  const urlSolo = (/#invito=([^&]+)/.exec(envSolo.json().signers[0].url) || [])[1];
+  const shaFirmato = require('crypto').createHash('sha256').update(Buffer.from('%PDF-1.4 e2e-firmato-a')).digest('hex');
+  const signed = await req('POST', '/api/app/invite/signed', { token: urlSolo, pdfBase64: pdfFirma, signedSha256: shaFirmato, answers: {}, signs: [] });
+  assert(signed.status === 200 && signed.json().finalReady === true, 'firma del firmatario unico -> documento finale assemblato');
+  const stE2 = await req('GET', '/api/saas/v1/envelopes/' + envSolo.json().envelope.id, null, 'v6sk_test123');
+  assert(stE2.status === 200 && stE2.json().envelope.status === 'completa', 'status dopo la firma -> completa');
+  /* Identificazione delle parti: ispezione dei campi del PDF e validazione
+   * alla create. PDF reale con campi AcroForm generati qui con pdf-lib. */
+  const { PDFDocument: PDFl, StandardFonts: SF } = require('../server/node_modules/pdf-lib');
+  const docCampi = await PDFl.create();
+  const pgCampi = docCampi.addPage([595.28, 841.89]);
+  const fCampi = await docCampi.embedFont(SF.Helvetica);
+  pgCampi.drawText('Contratto', { x: 48, y: 780, size: 14, font: fCampi });
+  const formCampi = docCampi.getForm();
+  formCampi.createTextField('Ragione sociale').addToPage(pgCampi, { x: 48, y: 700, width: 300, height: 24 });
+  formCampi.createTextField('Importo canone').addToPage(pgCampi, { x: 48, y: 660, width: 300, height: 24 });
+  formCampi.createTextField('Firma').addToPage(pgCampi, { x: 48, y: 620, width: 200, height: 24 });
+  const pdfCampi = Buffer.from(await docCampi.save()).toString('base64');
+
+  const ispezione = await req('POST', '/api/saas/v1/pdf/campi', { pdfBase64: pdfCampi }, 'v6sk_test123');
+  assert(ispezione.status === 200 && ispezione.json().ok
+    && ispezione.json().campi.some((c) => c.nome === 'Ragione sociale' && c.tipo === 'testo')
+    && ispezione.json().campi.some((c) => c.nome === 'Importo canone' && c.tipo === 'testo'),
+    'ispezione campi: la piattaforma vede i nomi esatti dei campi del PDF');
+  const ispezioneNoKey = await req('POST', '/api/saas/v1/pdf/campi', { pdfBase64: pdfCampi });
+  assert(ispezioneNoKey.status === 401, 'ispezione campi senza chiave -> 401');
+  const ispezioneSpazzatura = await req('POST', '/api/saas/v1/pdf/campi', { pdfBase64: Buffer.from('%PDF-junk').toString('base64') }, 'v6sk_test123');
+  assert(ispezioneSpazzatura.status === 400, 'ispezione campi con PDF illeggibile -> 400');
+
+  const partiBrutte = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Parti Sbagliate.pdf', pdfBase64: pdfCampi,
+    signers: [{ email: 'antonio@esempio.it', campi: ['Campo Inesistente'] }, { email: 'maria@esempio.it', campi: ['Firma'] }],
+    idempotencyKey: 'e2e-parti-3'
+  }, 'v6sk_test123');
+  assert(partiBrutte.status === 400 && /Campo non presente nel PDF/.test(partiBrutte.json().error || ''),
+    'create con campo inesistente nel PDF -> 400 con il nome del campo');
+
+  const partiBuone = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Parti Vere.pdf', pdfBase64: pdfCampi, days: 5,
+    signers: [
+      { email: 'antonio@esempio.it', campi: ['Ragione sociale', 'Firma'] },
+      { email: 'maria@esempio.it', campi: ['Importo canone', 'Firma'] }
+    ],
+    idempotencyKey: 'e2e-parti-4'
+  }, 'v6sk_test123');
+  assert(partiBuone.status === 200 && partiBuone.json().signers[0].campi[0] === 'Ragione sociale',
+    'create con parti su campi reali del PDF -> 200');
+
+  /* Mappatura salvata: le parti si definiscono UNA volta e restano legate al
+   * PDF; dopo, alla create bastano i firmatari in ordine. */
+  const mappa = await req('POST', '/api/saas/v1/pdf/parti', {
+    pdfBase64: pdfCampi,
+    parti: [
+      { campi: ['Ragione sociale', 'Firma'] },
+      { campi: ['Importo canone', 'Firma'] }
+    ]
+  }, 'v6sk_test123');
+  assert(mappa.status === 200 && mappa.json().ok && mappa.json().numeroParti === 2 && /^[a-f0-9]{64}$/.test(mappa.json().docSha256),
+    'mappatura parti salvata e legata all impronta del PDF');
+  const mappaBrutta = await req('POST', '/api/saas/v1/pdf/parti', {
+    pdfBase64: pdfCampi,
+    parti: [{ campi: ['Campo Inesistente'] }, { campi: ['Firma'] }]
+  }, 'v6sk_test123');
+  assert(mappaBrutta.status === 400, 'mappatura con campo inesistente -> 400');
+  const mappaGet = await req('GET', '/api/saas/v1/pdf/parti?docSha256=' + mappa.json().docSha256, null, 'v6sk_test123');
+  assert(mappaGet.status === 200 && mappaGet.json().numeroParti === 2, 'rilettura della mappatura salvata');
+  const mappa404 = await req('GET', '/api/saas/v1/pdf/parti?docSha256=' + 'b'.repeat(64), null, 'v6sk_test123');
+  assert(mappa404.status === 404, 'mappatura di un PDF mai mappato -> 404');
+
+  const envDaMappa = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Da Mappa.pdf', pdfBase64: pdfCampi, days: 5,
+    signers: [{ email: 'luca@esempio.it' }, { email: 'anna@esempio.it' }],
+    idempotencyKey: 'e2e-mappa-1'
+  }, 'v6sk_test123');
+  assert(envDaMappa.status === 200
+    && envDaMappa.json().signers[0].campi[0] === 'Ragione sociale'
+    && envDaMappa.json().signers[1].campi[0] === 'Importo canone',
+    'create con il modello mappato: solo firmatari, i campi si applicano da soli in ordine');
+  const envDaMappa1 = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'Da Mappa 1.pdf', pdfBase64: pdfCampi,
+    signers: [{ email: 'soloio@esempio.it' }],
+    idempotencyKey: 'e2e-mappa-2'
+  }, 'v6sk_test123');
+  assert(envDaMappa1.status === 400 && /2 parti salvate/.test(envDaMappa1.json().error || ''),
+    'modello mappato a 2 parti con 1 firmatario -> 400 con il numero giusto');
+
+  const docOk = await req('GET', '/api/saas/v1/envelopes/' + envSolo.json().envelope.id + '/document', null, 'v6sk_test123');
+  assert(docOk.status === 200 && docOk.buf.slice(0, 5).toString() === '%PDF-'
+    && /application\/pdf/.test(docOk.hdr['content-type'] || '')
+    && /attachment/.test(docOk.hdr['content-disposition'] || ''),
+    'document dopo il completamento -> PDF firmato con Content-Disposition');
+
   /* [D] Registrazione self-service, piano gratuito, cambio piano, revoca */
   const page = await req('GET', '/partner.html');
   assert(page.status === 200 && page.buf.toString('utf8').includes('Sign as a Service'), 'pagina /partner.html servita');
@@ -466,9 +609,13 @@ function assert(cond, msg) {
   assert(impGet.status === 200 && impGet.json().nome === 'Antonio E2E S.r.l.' && impGet.json().email === 'antonio@azienda-e2e.it'
     && impGet.json().notifiche.pdfCompletato === true,
     'impostazioni del tenant: nome dalla registrazione, email e notifica pdf attiva di default');
-  const impPost = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: ['amministrazione@antonio-e2e.it'] } }, tokAz);
-  assert(impPost.status === 200 && impPost.json().nome === 'Antonio srl' && impPost.json().notifiche.copie[0] === 'amministrazione@antonio-e2e.it',
-    'il tenant salva nome e copia email nelle sue impostazioni');
+  const impPost = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: ['amministrazione@antonio-e2e.it'] }, consegna: { pdfNelWebhook: true } }, tokAz);
+  assert(impPost.status === 200 && impPost.json().nome === 'Antonio srl' && impPost.json().notifiche.copie[0] === 'amministrazione@antonio-e2e.it'
+    && impPost.json().consegna && impPost.json().consegna.pdfNelWebhook === true,
+    'il tenant salva nome, copia email e consegna PDF nel webhook nelle sue impostazioni');
+  const impGet2 = await req('GET', '/api/app/gestione/impostazioni', null, tokAz);
+  assert(impGet2.status === 200 && impGet2.json().consegna && impGet2.json().consegna.pdfNelWebhook === true,
+    'le impostazioni di consegna rilette dal server: pdfNelWebhook attivo');
   const impPostBad = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: ['antonio@azienda-e2e.it'] } }, tokAz);
   assert(impPostBad.status === 400, 'copia email uguale alla propria -> 400');
   const checkoutAz = await req('POST', '/api/app/gestione/impostazioni/checkout', { piano: 'starter' }, tokAz);
@@ -519,6 +666,9 @@ function assert(cond, msg) {
   const devHtml = await req('GET', '/dashboard');
   assert(devHtml.buf.toString('utf8').includes('sec-sviluppatore') && devHtml.buf.toString('utf8').includes('dev-log'),
     'dashboard: pagina Sviluppatore con terminale presente');
+  const impHtml = devHtml.buf.toString('utf8');
+  assert(impHtml.includes('imp-consegna-pdf') && impHtml.includes('pdfNelWebhook') && impHtml.includes('envelope.completa'),
+    'dashboard: impostazioni azienda con opzione consegna PDF nel webhook');
 
   /* [F] Piu' aziende insieme: ognuna con i suoi dati, nessuna vede quelli
    * delle altre; l'operatore supervisiona tutto. */

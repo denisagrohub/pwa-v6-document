@@ -990,7 +990,8 @@ async function handleGestioneImpostazioni(req, res) {
       registratoIl: reg ? reg.createdAt : null,
       piano: usoQuotaAzienda(mailAzienda),
       piani: saas.PIANI,
-      notifiche: imp.notifiche
+      notifiche: imp.notifiche,
+      consegna: imp.consegna
     });
   }
   let payload;
@@ -1019,10 +1020,12 @@ async function handleGestioneImpostazioni(req, res) {
       return sendJson(res, 400, { ok: false, error: 'La tua email riceve gia\u2019 il documento: aggiungi solo indirizzi diversi' });
     }
   }
-  impostazioniAziende[mailAzienda] = { nome, notifiche: { pdfCompletato, copie }, aggiornatoIl: Date.now() };
+  const cons = (payload && payload.consegna) || {};
+  const pdfNelWebhook = typeof cons.pdfNelWebhook === 'boolean' ? cons.pdfNelWebhook : imp.consegna.pdfNelWebhook;
+  impostazioniAziende[mailAzienda] = { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() };
   salvaImpostazioni();
   console.log('Impostazioni azienda aggiornate per ' + mailAzienda);
-  return sendJson(res, 200, { ok: true, nome, notifiche: { pdfCompletato, copie } });
+  return sendJson(res, 200, { ok: true, nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook } });
 }
 
 /* Upgrade di piano dalla dashboard azienda: l'azienda sceglie il piano, il
@@ -1454,6 +1457,102 @@ async function handleGestioneDocumentoFinale(req, res, sha) {
  * e restituisce i link di firma; la piattaforma li consegna ai suoi utenti.
  * Gli esiti arrivano via webhook firmato HMAC o si rileggono con GET. */
 
+/* Nomi dei campi del PDF (pdf-lib): compilabili (testo/casella/scelta) e
+ * campi firma. Le piattaforme via API li elencano con POST
+ * /api/saas/v1/pdf/campi prima della create, cosi' le parti assegnate a ogni
+ * firmatario usano nomi esatti e la create li valida. Ritorna null se il PDF
+ * non e' leggibile (validazione fail-open, il PDF resta firmabile). */
+async function campiPdf(bytes) {
+  let pdfLib;
+  try { pdfLib = require('pdf-lib'); } catch (_) { return { campi: [], firme: [], errore: 'lib' }; }
+  try {
+    const doc = await pdfLib.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    const campi = [];
+    const firme = [];
+    for (const f of doc.getForm().getFields()) {
+      const nome = f.getName();
+      if (!nome) continue;
+      const ctor = f.constructor.name;
+      if (ctor === 'PDFTextField') campi.push({ nome, tipo: 'testo' });
+      else if (ctor === 'PDFCheckBox') campi.push({ nome, tipo: 'casella' });
+      else if (ctor === 'PDFDropdown' || ctor === 'PDFRadioGroup' || ctor === 'PDFOptionList') campi.push({ nome, tipo: 'scelta' });
+      else firme.push(nome);
+    }
+    return { campi, firme };
+  } catch (_) {
+    return null;
+  }
+}
+
+/* Ispezione dei campi del PDF per le piattaforme: nomi esatti dei campi
+ * compilabili e dei campi firma, da usare come parti dei firmatari. */
+async function handleSaasPdfCampi(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let bytes = null;
+  try {
+    const buf = Buffer.from(String((payload && payload.pdfBase64) || ''), 'base64');
+    if (buf.length > 0 && buf.length <= 15 * 1024 * 1024 && buf.slice(0, 5).toString('latin1') === '%PDF-') bytes = buf;
+  } catch (_) { /* non decodificabile */ }
+  if (!bytes) return sendJson(res, 400, { ok: false, error: 'PDF mancante, non decodificabile o oltre il limite di 15 MB' });
+  const analisi = await campiPdf(bytes);
+  if (!analisi) return sendJson(res, 400, { ok: false, error: 'PDF non leggibile: non e\u2019 un PDF valido o non ha una struttura leggibile' });
+  if (analisi.errore === 'lib') return sendJson(res, 503, { ok: false, error: 'Lettura PDF non disponibile sul server (pdf-lib assente)' });
+  return sendJson(res, 200, { ok: true, campi: analisi.campi, firme: analisi.firme });
+}
+
+/* Mappatura salvata delle parti (una sola volta per modello): la mappa resta
+ * legata all'impronta del PDF dell'azienda; alla create bastano i firmatari
+ * in ordine e i campi si applicano da soli. */
+async function handleSaasPdfParti(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  if (req.method === 'GET') {
+    const docSha = String(new URL(req.url, 'http://x').searchParams.get('docSha256') || '').toLowerCase();
+    const mappa = /^[a-f0-9]{8,64}$/.test(docSha) ? saasMappaParti.get(auth.partnerId, docSha) : null;
+    if (!mappa) return sendJson(res, 404, { ok: false, error: 'Nessuna mappatura salvata per questo PDF' });
+    return sendJson(res, 200, { ok: true, docSha256: mappa.docSha256, numeroParti: mappa.parti.length, parti: mappa.parti });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let bytes = null;
+  try {
+    const buf = Buffer.from(String((payload && payload.pdfBase64) || ''), 'base64');
+    if (buf.length > 0 && buf.length <= 15 * 1024 * 1024 && buf.slice(0, 5).toString('latin1') === '%PDF-') bytes = buf;
+  } catch (_) { /* non decodificabile */ }
+  if (!bytes) return sendJson(res, 400, { ok: false, error: 'PDF mancante, non decodificabile o oltre il limite di 15 MB' });
+  const analisi = await campiPdf(bytes);
+  if (!analisi || analisi.errore) return sendJson(res, 400, { ok: false, error: 'PDF non leggibile: la mappatura va fatta su un PDF con struttura leggibile' });
+  const partiIn = payload && payload.parti;
+  if (!Array.isArray(partiIn) || !partiIn.length || partiIn.length > saas.SIGNERS_MAX) {
+    return sendJson(res, 400, { ok: false, error: 'Da 1 a ' + saas.SIGNERS_MAX + ' parti richieste (una per posizione di firma)' });
+  }
+  const validi = new Set(analisi.campi.map((c) => c.nome).concat(analisi.firme));
+  for (const p of partiIn) {
+    const campi = Array.isArray(p && p.campi) ? p.campi : [];
+    if (!campi.length) return sendJson(res, 400, { ok: false, error: 'Ogni parte deve avere almeno un campo (compilazione o firma)' });
+    for (const c of campi) {
+      if (String(c).toLowerCase() === 'firma' || validi.has(String(c).trim())) continue;
+      return sendJson(res, 400, { ok: false, error: 'Campo non presente nel PDF: "' + String(c).slice(0, 60) + '". Elenca i campi esatti con POST /api/saas/v1/pdf/campi' });
+    }
+  }
+  const mappa = saasMappaParti.salva(auth.partnerId, saas.sha256hex(bytes), partiIn);
+  if (!mappa) return sendJson(res, 400, { ok: false, error: 'Mappatura non valida' });
+  salvaMappaParti();
+  console.log('SaaS: mappatura parti salvata per ' + auth.partnerId + ' (' + mappa.docSha256.slice(0, 8) + ', ' + mappa.parti.length + ' parti)');
+  return sendJson(res, 200, { ok: true, docSha256: mappa.docSha256, numeroParti: mappa.parti.length, parti: mappa.parti });
+}
+
 async function handleSaasCreate(req, res) {
   const auth = saasAuthOk(req, res);
   if (!auth) return;
@@ -1468,8 +1567,44 @@ async function handleSaasCreate(req, res) {
   }
   const v = saas.validateEnvelopeInput(payload);
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  /* Ereditarieta' del callbackUrl: la piattaforma lo registra una volta sola
+   * alla registrazione e ogni envelope riceve i webhook senza ripeterlo;
+   * un callbackUrl esplicito nella create resta un override. */
+  if (!v.callbackUrl) {
+    const reg = saasRegistrazioni.get(auth.partnerId);
+    if (reg && reg.callbackUrl) v.callbackUrl = reg.callbackUrl;
+  }
+  /* L'idempotenza viene prima di ogni altra regola: un retry con la stessa
+   * chiave deve restituire l'envelope originale, non un errore di validazione
+   * calcolato sul body ripetuto. */
   const giaEsiste = saasEnvelopes.findByKey(auth.partnerId, v.idempotencyKey);
   if (giaEsiste) return sendJson(res, 200, { ok: true, idempotente: true, envelope: giaEsiste });
+  /* Mappatura salvata: lo stesso modello con le parti gia' legate al PDF non
+   * richiede i campi alla create — bastano i firmatari in ordine di firma. */
+  if (!v.parti) {
+    const mappa = saasMappaParti.get(auth.partnerId, v.docSha256);
+    if (mappa) {
+      if (v.signers.length !== mappa.parti.length) {
+        return sendJson(res, 400, { ok: false, error: 'Il modello ha ' + mappa.parti.length + ' parti salvate: indica ' + mappa.parti.length + ' firmatari in ordine di firma' });
+      }
+      v.parti = mappa.parti.map((p, i) => ({ email: v.signers[i], campi: p.campi }));
+    }
+  }
+  /* Parti con nomi esatti: ogni campo assegnato deve esistere nel PDF, altrimenti
+   * la parte resterebbe silenziosamente senza lavoro. Il nome della libreria e'
+   * la verita'; 'firma' resta il valore generico per la sola firma. */
+  if (v.parti) {
+    const analisi = await campiPdf(v.bytes);
+    if (analisi && !analisi.errore) {
+      const validi = new Set(analisi.campi.map((c) => c.nome).concat(analisi.firme));
+      for (const p of v.parti) {
+        for (const c of p.campi) {
+          if (c.toLowerCase() === 'firma' || validi.has(c)) continue;
+          return sendJson(res, 400, { ok: false, error: 'Campo non presente nel PDF: "' + c + '". Elenca i campi esatti con POST /api/saas/v1/pdf/campi' });
+        }
+      }
+    }
+  }
   /* Quota del piano (finestra mobile): gratuita = 2 envelope/settimana. */
   const pianoNome = saasRegistrazioni.piano(auth.partnerId) || 'enterprise';
   const piano = saas.PIANI[pianoNome] || saas.PIANI.enterprise;
@@ -1493,33 +1628,77 @@ async function handleSaasCreate(req, res) {
   }
   const tokens = {};
   const urls = {};
-  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale: v.signers.length });
+  const parti = v.parti || null;
+  const totale = v.signers.length;
+  const campiByEmail = {};
+  if (parti) for (const p of parti) campiByEmail[p.email] = p.campi;
+  const avvisoSeq = (i) => (parti && totale > 1
+    ? (i === 0
+      ? 'Sei il firmatario 1 di ' + totale + ': firmi per prima, le altre parti firmano dopo di te.'
+      : 'Sei il firmatario ' + (i + 1) + ' di ' + totale + ': puoi firmare solo DOPO che le parti precedenti hanno firmato.')
+    : '');
+  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale });
   salvaDocFirmato(v.docSha256);
   /* I bytes dell'invito devono stare in RAM e su disco sotto il jti vero di
    * OGNI firmatario: il vecchio fallback scriveva solo il primo token, sotto
    * il segmento base64 del payload (nome file oltre i 255 caratteri, quindi
    * mai scritto) e ogni apertura firmatario finiva in 404. */
-  for (const email of v.signers) {
+  for (let i = 0; i < totale; i++) {
+    const email = v.signers[i];
     const minted = invite.mintInviteToken({
       secret: APP_TOKEN_SECRET,
       doc: v.docSha256,
       name: v.name,
       to: email,
-      fields: ['firma'],
+      fields: parti ? parti[i].campi : ['firma'],
       days: v.days,
-      signers: v.signers.length
+      seq: parti && i > 0 ? i + 1 : undefined,
+      signers: totale
     });
     inviteStore.save(minted.jti, v.bytes, minted.exp);
     persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), v.bytes);
     tokens[email] = minted.token;
     urls[email] = invite.inviteLink(minted.token);
   }
-  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls });
+  /* sendInvites: la piattaforma sceglie se sono V6 a recapitare gli inviti
+   * ai firmatari via email o se li consegna lei stessa coi link della
+   * risposta. Il codice email e' il canale autentico: il link resta valido
+   * comunque venga recapitato. */
+  if (v.sendInvites) {
+    if (!EMAIL_READY) {
+      return sendJson(res, 503, { ok: false, error: 'sendInvites richiede l\'invio email configurato sul server (SMTP): consegna tu i link oppure configura l\'email' });
+    }
+    const expInviti = Date.now() + v.days * 86400000;
+    for (let i = 0; i < totale; i++) {
+      const email = v.signers[i];
+      const nota = avvisoSeq(i);
+      try {
+        await sendEmail({
+          from: SMTP_FROM,
+          to: email,
+          subject: 'Invito alla firma \u2014 ' + v.name,
+          text: invite.inviteEmailText({ name: v.name, token: tokens[email], exp: expInviti, note: nota, company: '' }),
+          html: invite.inviteEmailHtml({ name: v.name, token: tokens[email], exp: expInviti, note: nota, company: '' })
+        });
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, error: 'Invio email di invito fallito a ' + email + ': ' + err.message });
+      }
+    }
+    console.log('SaaS: inviti email inviati a ' + v.signers.length + ' firmatari per ' + v.name);
+  }
+  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls, campiByEmail });
   if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
   salvaEnvelopes();
   saasWebhookDispatch(created.envelope, 'envelope.creata');
   console.log('SaaS: envelope ' + created.envelope.id + ' creata da ' + auth.partnerId + ' (' + v.signers.length + ' firmatari, ' + v.name + ')');
-  return sendJson(res, 200, { ok: true, envelope: created.envelope, signers: v.signers.map((email) => ({ email, url: urls[email] })) });
+  return sendJson(res, 200, {
+    ok: true,
+    envelope: created.envelope,
+    signers: v.signers.map((email, i) => Object.assign(
+      { email, url: urls[email] },
+      parti ? { campi: parti[i].campi } : {}
+    ))
+  });
 }
 
 async function handleSaasStatus(req, res, id) {
@@ -1528,6 +1707,30 @@ async function handleSaasStatus(req, res, id) {
   const env = saasEnvelopes.get(id);
   if (!env || env.partnerId !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Envelope non trovata' });
   return sendJson(res, 200, { ok: true, envelope: env });
+}
+
+/* Il PDF finale firmato (col certificato) per la piattaforma: scaricabile
+ * via API quando l'envelope e' completa, quante volte serve. */
+async function handleSaasDocumento(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const env = saasEnvelopes.get(id);
+  if (!env || env.partnerId !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Envelope non trovata' });
+  if (env.status !== 'completa') {
+    return sendJson(res, 409, { ok: false, error: 'Documento non ancora completo: scaricabile quando tutti i firmatari hanno firmato' });
+  }
+  const fin = signedStore.getFinal(env.docSha256);
+  if (!fin || !fin.bytes) {
+    return sendJson(res, 409, { ok: false, error: 'Il documento finale non e\u2019 ancora assemblato: riprova tra poco' });
+  }
+  const nome = invite.safePdfFilename(String(env.name || 'documento').replace(/\.pdf$/i, '') + '-firmato.pdf');
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': fin.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(fin.bytes);
 }
 
 /* Registrazione self-service: la chiave API e il webhook secret tornano in
@@ -2590,6 +2793,7 @@ function caricaArchivioFirmati() {
  * "partnerId:apiKey:webhookSecret[,altro...]"), envelope in RAM. */
 const saasPartners = saas.createPartnerAuth(saas.parsePartnersEnv(process.env.V6_SAS_PARTNERS || ''));
 const saasEnvelopes = saas.createEnvelopeStore();
+const saasMappaParti = saas.createMappaPartiStore();
 const saasRegistrazioni = saas.createRegistrazioniStore();
 
 /* Envelope SaaS: persistenza durabile (tokens e link inclusi: i link di
@@ -2600,6 +2804,13 @@ function salvaEnvelopes() {
 function caricaEnvelopes() {
   const rows = persist.leggiJsonCifrato('v6-saas-envelope.json', null);
   if (Array.isArray(rows) && rows.length) saasEnvelopes.hydrate(rows);
+}
+function salvaMappaParti() {
+  persist.salvaJsonCifrato('v6-saas-mappa-parti.json', saasMappaParti.serialize());
+}
+function caricaMappaParti() {
+  const rows = persist.leggiJsonCifrato('v6-saas-mappa-parti.json', null);
+  if (Array.isArray(rows) && rows.length) saasMappaParti.hydrate(rows);
 }
 
 /* Partner registrati dalla pagina pubblica: persistenza durabile via
@@ -2620,6 +2831,7 @@ function salvaPartnerRegistrati() {
 }
 caricaPartnerRegistrati();
 caricaEnvelopes();
+caricaMappaParti();
 try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
 
 /* Professionisti partner e richieste di revisione: persistenza durabile
@@ -2660,7 +2872,8 @@ function impostazioniDi(email) {
   const copie = (rec.notifiche && Array.isArray(rec.notifiche.copie)) ? rec.notifiche.copie : [];
   return {
     nome: typeof rec.nome === 'string' ? rec.nome : '',
-    notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie }
+    notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie },
+    consegna: { pdfNelWebhook: !!(rec.consegna && rec.consegna.pdfNelWebhook) }
   };
 }
 
@@ -2701,12 +2914,24 @@ const saasWebhookQueue = saas.createWebhookQueue({
     webhookStats.ultimo = { evento: info.evento, envelopeId: info.envelopeId, ok: info.ok, motivo: info.motivo, status: info.status, tentativi: info.tentativi, esitoIl: info.esitoIl };
   }
 });
-function saasWebhookDispatch(envelope, event) {
+function saasWebhookDispatch(envelope, event, extra) {
   const partner = saasPartners.get(envelope.partnerId);
   if (!envelope.callbackUrl || !partner || !partner.webhookSecret) return;
+  /* Consegna del documento completato scelta dall'azienda nelle sue
+   * impostazioni: solo notifica (scarico via API, default) oppure il PDF
+   * firmato completo dentro il webhook envelope.completa. */
+  let extraFinale = extra || null;
+  if (event === 'envelope.completa' && !extraFinale) {
+    const reg = saasRegistrazioni.get(envelope.partnerId);
+    const mailPartner = reg ? String(reg.email || '').trim().toLowerCase() : '';
+    if (mailPartner && impostazioniDi(mailPartner).consegna.pdfNelWebhook) {
+      const fin = signedStore.getFinal(envelope.docSha256);
+      if (fin && fin.bytes) extraFinale = { pdfBase64: fin.bytes.toString('base64') };
+    }
+  }
   saasWebhookQueue.accoda({
     url: envelope.callbackUrl,
-    body: saas.webhookPayload(envelope, event),
+    body: saas.webhookPayload(envelope, event, extraFinale),
     secret: partner.webhookSecret,
     evento: event,
     envelopeId: envelope.id
@@ -4221,6 +4446,16 @@ const server = http.createServer((req, res) => {
   const saasEnv = /^\/api\/saas\/v1\/envelopes\/([a-f0-9]{6,40})$/.exec(pathname);
   if (saasEnv && req.method === 'GET') {
     return handleSaasStatus(req, res, saasEnv[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasEnvDoc = /^\/api\/saas\/v1\/envelopes\/([a-f0-9]{6,40})\/document$/.exec(pathname);
+  if (saasEnvDoc && req.method === 'GET') {
+    return handleSaasDocumento(req, res, saasEnvDoc[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/pdf/campi') {
+    return handleSaasPdfCampi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/saas/v1/pdf/parti' && (req.method === 'POST' || req.method === 'GET')) {
+    return handleSaasPdfParti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/revoca-sessioni') {
     return handleRevocaSessioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6 Sign — API Sign-as-a-Service</title>
+<meta name="description" content="Documentazione API V6 Sign: firme elettroniche da integrare nella tua piattaforma in tre chiamate.">
+<style>
+  :root {
+    --navy-900: #070d1a;
+    --navy-800: #0b1426;
+    --navy-700: #12203a;
+    --linea: rgba(226, 194, 92, .18);
+    --oro: #e2c25c;
+    --oro-scuro: #9a7b1f;
+    --testo: #e8edf7;
+    --testo-soft: #93a3c0;
+    --ok: #43d17c;
+    --err: #ff6b6b;
+    --codice-bg: #060b16;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+      radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+      var(--navy-900);
+    color: var(--testo);
+    line-height: 1.6;
+    min-height: 100vh;
+  }
+  .contenitore { max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
+  .testa { text-align: center; padding: 24px 0 32px; }
+  .marchio { display: inline-flex; align-items: center; gap: 12px; }
+  .sigillo {
+    width: 48px; height: 48px; border-radius: 12px;
+    background: linear-gradient(135deg, var(--oro), var(--oro-scuro));
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 24px; box-shadow: 0 8px 30px rgba(226, 194, 92, .35);
+  }
+  .marchio h1 { font-size: 28px; letter-spacing: .5px; }
+  .marchio h1 span { color: var(--oro); }
+  .slogan { margin-top: 8px; color: var(--testo-soft); }
+  h2 {
+    margin: 40px 0 14px; font-size: 21px; color: var(--oro);
+    border-bottom: 1px solid var(--linea); padding-bottom: 8px;
+  }
+  h3 { margin: 24px 0 8px; font-size: 16px; }
+  p { margin: 10px 0; }
+  .soft { color: var(--testo-soft); }
+  code, pre {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  code {
+    background: rgba(226, 194, 92, .12);
+    border: 1px solid var(--linea);
+    border-radius: 6px; padding: 1px 6px; color: var(--oro);
+  }
+  pre {
+    background: var(--codice-bg);
+    border: 1px solid var(--linea);
+    border-radius: 10px; padding: 16px; overflow-x: auto;
+    color: #cfe0ff; margin: 12px 0; line-height: 1.5;
+  }
+  .metodo {
+    display: inline-block; font-weight: 700; font-size: 12px;
+    border-radius: 6px; padding: 2px 8px; margin-right: 8px;
+    background: rgba(67, 209, 124, .15); color: var(--ok);
+    border: 1px solid rgba(67, 209, 124, .35);
+    vertical-align: middle;
+  }
+  .endpoint {
+    background: var(--navy-800); border: 1px solid var(--linea);
+    border-radius: 12px; padding: 18px 20px; margin: 14px 0;
+  }
+  .endpoint .titolo { font-size: 15px; margin-bottom: 6px; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--linea); vertical-align: top; }
+  th { color: var(--oro); font-weight: 600; }
+  td code { white-space: nowrap; }
+  .nota {
+    border-left: 3px solid var(--oro);
+    background: rgba(226, 194, 92, .07);
+    border-radius: 0 10px 10px 0;
+    padding: 12px 16px; margin: 14px 0; font-size: 14px;
+  }
+  .nota.avviso { border-left-color: var(--err); background: rgba(255, 107, 107, .07); }
+  .pill {
+    display: inline-block; font-size: 12px; border-radius: 999px;
+    padding: 2px 10px; border: 1px solid var(--linea);
+    background: var(--navy-700); color: var(--testo-soft); margin: 2px 4px 2px 0;
+  }
+  .cima { text-align: center; margin-top: 40px; }
+  .cima a { color: var(--oro); text-decoration: none; }
+  @media (max-width: 640px) { .contenitore { padding: 24px 14px 60px; } pre { font-size: 12px; } }
+</style>
+</head>
+<body>
+<div class="contenitore">
+
+  <div class="testa">
+    <div class="marchio"><span class="sigillo">&#128274;</span><h1>V6 <span>Sign</span> &mdash; API</h1></div>
+    <p class="slogan">Sign-as-a-Service: firme elettroniche con certificato e catena di audit, integrate nella tua piattaforma con tre chiamate.</p>
+  </div>
+
+  <h2 id="basia">Basi</h2>
+  <p><strong>Base URL:</strong> l&rsquo;indirizzo del tuo servizio V6 Sign (es. <code>https://v6-document-api.onrender.com</code>). Tutti gli endpoint SaaS stanno sotto <code>/api/saas/v1</code>.</p>
+  <p><strong>Autenticazione:</strong> ogni richiesta porta l&rsquo;header</p>
+  <pre>Authorization: Bearer v6sk_&lt;la-tua-chiave-api&gt;</pre>
+  <p>La chiave API si ottiene con la <a href="#registrazione" style="color:var(--oro)">registrazione self-service</a> ed &egrave; visibile <strong>solo una volta</strong>: conservala in un posto sicuro. Sul server resta solo il suo hash SHA-256.</p>
+  <p><strong>Formato:</strong> richieste e risposte sono JSON. Le risposte di errore hanno sempre la forma <code>{"ok":false,"error":"descrizione in italiano"}</code>.</p>
+
+  <div class="nota">La quota &egrave; <strong>per azienda</strong>, non per chiave: pi&ugrave; chiavi API non moltiplicano la quota, e contano insieme le envelope inviate dal menu della dashboard aziendale.</div>
+
+  <h2 id="registrazione">Registrazione self-service</h2>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/saas/v1/registrazione</code></p>
+    <p class="soft">Registra l&rsquo;azienda sul piano gratuito e crea la prima chiave API. Non richiede autenticazione.</p>
+    <pre>{
+  "azienda": "Antonio srl",
+  "email": "antonio@antoniosrl.it",
+  "callbackUrl": "https://platform.example.com/webhook/v6sign"
+}</pre>
+    <table>
+      <tr><th>Campo</th><th>Obbligatorio</th><th>Note</th></tr>
+      <tr><td><code>azienda</code></td><td>s&igrave;</td><td>2&ndash;120 caratteri, nome mostrato nei documenti</td></tr>
+      <tr><td><code>email</code></td><td>s&igrave;</td><td>email di riferimento; da qui entra nella dashboard aziendale (<code>/myv6sign</code>)</td></tr>
+      <tr><td><code>callbackUrl</code></td><td>no</td><td>URL https che riceve i webhook; pu&ograve; essere impostato anche nelle singole envelope</td></tr>
+    </table>
+    <p><strong>Risposta 200</strong> &mdash; le chiavi in chiaro arrivano <strong>solo qui</strong>:</p>
+    <pre>{
+  "ok": true,
+  "partnerId": "5f3a&hellip;",
+  "azienda": "Antonio srl",
+  "apiKey": "v6sk_&hellip;",
+  "webhookSecret": "v6wh_&hellip;",
+  "piano": "gratuita",
+  "endpoint": "/api/saas/v1/envelopes",
+  "docs": "/docs/SIGN-AS-A-SERVICE.md"
+}</pre>
+    <p class="soft">Piano gratuito: 2 envelope/settimana, 1 firmatario per envelope, massimo 2 chiavi API attive. Rate limit di registrazione: 3 richieste per email, 5 per IP.</p>
+  </div>
+
+  <h2 id="envelope">Envelope</h2>
+
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/saas/v1/envelopes</code></p>
+    <p>Crea una envelope di firma: carica il PDF, indica i firmatari e (se vuoi) fai recapitare gli inviti da V6.</p>
+    <pre>{
+  "name": "Contratto di locazione 2025",
+  "pdfBase64": "&lt;bytes del PDF in base64&gt;",
+  "signers": [
+    { "email": "mario.rossi@example.com", "campi": ["Data di inizio", "Importo canone", "Firma"] },
+    { "email": "info@antoniosrl.it", "campi": ["Ragione sociale", "Codice fiscale", "Firma"] }
+  ],
+  "days": 15,
+  "callbackUrl": "https://platform.example.com/webhook/v6sign",
+  "idempotencyKey": "pratica-4821",
+  "sendInvites": true
+}</pre>
+    <table>
+      <tr><th>Campo</th><th>Obbligatorio</th><th>Note</th></tr>
+      <tr><td><code>name</code></td><td>s&igrave;</td><td>max 120 caratteri</td></tr>
+      <tr><td><code>pdfBase64</code></td><td>s&igrave;</td><td>PDF valido (deve iniziare con <code>%PDF-</code>), max 15 MB</td></tr>
+      <tr><td><code>signers[]</code></td><td>s&igrave;</td><td>1&ndash;10 oggetti <code>{ email, campi? }</code>, email valide e non duplicate; il piano limita il numero per envelope. Ogni elemento &egrave; una <strong>parte</strong>: con <code>campi</code> (elenco dei campi del PDF da compilare o firmare, max 60) l&rsquo;ordine dell&rsquo;array diventa l&rsquo;ordine di firma &mdash; la parte 1 apre, l&rsquo;ultima chiude, e ogni firmatario vede SOLO i suoi campi (gate d&rsquo;ordine). Senza <code>campi</code> tutti firmano in parallelo la firma semplice</td></tr>
+      <tr><td><code>days</code></td><td>no (30)</td><td>validit&agrave; degli inviti, da 1 a 30 giorni</td></tr>
+      <tr><td><code>callbackUrl</code></td><td>no</td><td>deve essere <code>https</code>; sovrascrive quello di registrazione per questa envelope</td></tr>
+      <tr><td><code>idempotencyKey</code></td><td>no</td><td>max 128 caratteri: a parit&agrave; di chiave la stessa richiesta non crea due envelope (risposta con <code>idempotente: true</code>)</td></tr>
+      <tr><td><code>sendInvites</code></td><td>no (false)</td><td><code>true</code>: V6 invia l&rsquo;email di invito a ogni firmatario (richiede SMTP attivo sul server, altrimenti 503). <code>false</code>: la tua piattaforma consegna i link ricevuti in <code>signers[].url</code></td></tr>
+    </table>
+    <p><strong>Risposta 200:</strong></p>
+    <pre>{
+  "ok": true,
+  "envelope": {
+    "id": "9c1f2e4a5b6c7d8e",
+    "name": "Contratto di locazione 2025",
+    "docSha256": "e3b0c442&hellip;",
+    "status": "in_firma",
+    "createdAt": 1730000000000,
+    "expiresAt": 1731296000000,
+    "signers": [
+      { "email": "mario.rossi@example.com", "status": "inviato", "signedAt": null, "url": "", "campi": ["Data di inizio", "Importo canone", "Firma"] }
+    ]
+  },
+  "signers": [
+    { "email": "mario.rossi@example.com", "url": "https://&hellip;/#invito=eyJhbGciOi&hellip;", "campi": ["Data di inizio", "Importo canone", "Firma"] }
+  ]
+}</pre>
+    <p class="soft">I link in <code>signers[].url</code> sono i link d&rsquo;invito firmati (formato <code>&hellip;/#invito=&lt;token&gt;</code>): stesso canale delle email V6, consegnabili nella tua UX.</p>
+  </div>
+
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">GET</span><code>/api/saas/v1/envelopes/:id</code></p>
+    <p>Stato aggiornato della envelope. <code>status</code>: <code>in_firma</code> &rarr; <code>completa</code>; ogni firmatario passa da <code>inviato</code> a <code>firmato</code> (con <code>signedAt</code>); quando sono state assegnate parti, ogni firmatario riporta anche i suoi <code>campi</code>.</p>
+    <p class="soft">404 se l&rsquo;envelope non esiste o appartiene a un&rsquo;altra azienda (le envelope sono isolate per azienda).</p>
+  </div>
+
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">GET</span><code>/api/saas/v1/envelopes/:id/document</code></p>
+    <p>Scarica il <strong>PDF finale firmato</strong> (con certificato e catena di firme). Disponibile solo quando <code>status = completa</code>; scaricabile quante volte serve.</p>
+    <p><strong>Risposta 200:</strong> corpo binario <code>application/pdf</code> con <code>Content-Disposition: attachment; filename="&lt;nome&gt;-firmato.pdf"</code>.</p>
+    <div class="nota">Per ricevere il PDF anche <strong>dentro il webhook</strong> <code>envelope.completa</code> (campo <code>pdfBase64</code>), l&rsquo;azienda attiva l&rsquo;opzione &laquo;Consegna documento completato (API)&raquo; nelle impostazioni della propria dashboard.</div>
+  </div>
+
+  <h2 id="parti">Identificare le parti di ogni firmatario</h2>
+  <p>Le parti si identificano con i <strong>nomi esatti dei campi del PDF</strong> (AcroForm): campi compilabili (testo, caselle, elenchi) e campi firma. Per non assegnare parti a campi inesistenti, il ciclo corretto &egrave;:</p>
+  <p><strong>1. Scoperta</strong> &mdash; elenca i campi esatti del PDF:</p>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/saas/v1/pdf/campi</code></p>
+    <pre>{ "pdfBase64": "&lt;bytes del PDF in base64&gt;" }</pre>
+    <p><strong>Risposta 200:</strong></p>
+    <pre>{
+  "ok": true,
+  "campi": [
+    { "nome": "Ragione sociale", "tipo": "testo" },
+    { "nome": "Importo canone", "tipo": "testo" },
+    { "nome": "Casella conformita", "tipo": "casella" }
+  ],
+  "firme": ["FirmaCliente"]
+}</pre>
+    <p class="soft"><code>campi</code>: campi compilabili con il tipo; <code>firme</code>: nomi dei campi firma (il firmatario disegna la firma dentro). PDF illeggibile &rarr; 400.</p>
+  </div>
+  <p><strong>2. Assegnazione</strong> &mdash; alla <code>POST /envelopes</code> ogni firmatario porta i <code>campi</code> scelti tra quelli restituiti (il valore <code>"firma"</code> &egrave; sempre ammesso come firma generica). L&rsquo;ordine dell&rsquo;array &egrave; l&rsquo;ordine di firma: parte 1 apre, ultima chiude, ognuno vede solo i suoi campi.</p>
+  <p><strong>3. Validazione garantita</strong> &mdash; se un campo assegnato non esiste nel PDF, la create risponde <strong>400</strong> con il nome del campo sbagliato: mai parti silenziosamente vuote.</p>
+  <h3>Mappatura salvata: parti definite una sola volta</h3>
+  <p>Se l&rsquo;azienda usa sempre lo stesso modello, la mappatura si fa <strong>una sola volta</strong> e resta legata all&rsquo;impronta del PDF (<code>docSha256</code>): dopo, alla create bastano i firmatari in ordine.</p>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/saas/v1/pdf/parti</code></p>
+    <pre>{
+  "pdfBase64": "&lt;bytes del modello in base64&gt;",
+  "parti": [
+    { "campi": ["Ragione sociale", "Firma"] },
+    { "campi": ["Importo canone", "Firma"] }
+  ]
+}</pre>
+    <p><strong>Risposta 200:</strong> <code>{ "ok": true, "docSha256": "&hellip;", "numeroParti": 2, "parti": [ &hellip; ] }</code>. I campi vengono validati contro il PDF: campo inesistente &rarr; 400. La mappatura &egrave; <strong>per azienda</strong> e sopravvive ai riavvii.</p>
+  </div>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">GET</span><code>/api/saas/v1/pdf/parti?docSha256=&hellip;</code></p>
+    <p>Rilegge la mappatura salvata per quel PDF (404 se mai mappata).</p>
+  </div>
+  <p>Da quel momento, con lo stesso modello la create si semplifica:</p>
+  <pre>{
+  "name": "Contratto di locazione 2025",
+  "pdfBase64": "&lt;stesso modello&gt;",
+  "signers": [
+    { "email": "cliente@example.com" },
+    { "email": "info@antoniosrl.it" }
+  ]
+}</pre>
+  <p class="soft">Il firmatario 1 eredita la parte 1, il 2 la parte 2, e cos&igrave; via. Se il numero di firmatari non corrisponde alle parti salvate &rarr; 400 con il numero esatto. Passando <code>campi</code> espliciti quella create usa i campi indicati (override occasionale).</p>
+
+  <p><strong>4. Mappatura ovunque</strong> &mdash; la risposta create, <code>GET /envelopes/:id</code> e i webhook riportano per ogni firmatario i suoi <code>campi</code>: la tua piattaforma mappa sempre firmatario &harr; parte con l&rsquo;email (chiave stabile della envelope) senza decodificare nulla.</p>
+
+  <h2 id="webhook">Webhook</h2>
+  <p>Se la envelope (o la registrazione) ha un <code>callbackUrl</code> https, V6 invia una POST JSON a ogni evento:</p>
+  <p>
+    <span class="pill">envelope.creata</span>
+    <span class="pill">envelope.aggiornata</span>
+    <span class="pill">envelope.completa</span>
+  </p>
+  <p><strong>Payload:</strong></p>
+  <pre>{
+  "event": "envelope.completa",
+  "envelopeId": "9c1f2e4a5b6c7d8e",
+  "docSha256": "e3b0c442&hellip;",
+  "name": "Contratto di locazione 2025",
+  "status": "completa",
+  "signers": [
+    { "email": "mario.rossi@example.com", "status": "firmato", "signedAt": 1730001234567 }
+  ],
+  "timestamp": "2025-10-27T10:07:14.567Z"
+}</pre>
+  <p class="soft">Con l&rsquo;opzione di consegna attiva, <code>envelope.completa</code> include anche <code>"pdfBase64": "&hellip;"</code> (PDF firmato completo, in base64).</p>
+
+  <h3>Verifica della firma</h3>
+  <p>Ogni webhook porta l&rsquo;header:</p>
+  <pre>X-V6-Signature: t=&lt;millisecondi&gt;,v1=&lt;hmac_hex&gt;</pre>
+  <p><code>v1</code> &egrave; HMAC-SHA256 calcolato sul corpo grezzo con <code>webhookSecret</code>, sul messaggio <code>"&lt;t&gt;.&lt;corpo&gt;"</code>. Tolleranza anti-replay: <strong>5 minuti</strong>. Verifica sempre prima di fidarti del payload:</p>
+  <pre>const crypto = require('crypto');
+
+function verificaWebhook(secret, corpoGrezzo, header, tolleranzaMs = 5 * 60 * 1000) {
+  const m = /^t=(\d+),v1=([a-f0-9]{64})$/.exec(String(header || ''));
+  if (!m) return false;
+  if (Math.abs(Date.now() - Number(m[1])) > tolleranzaMs) return false;
+  const atteso = crypto.createHmac('sha256', secret)
+    .update(m[1] + '.' + corpoGrezzo)
+    .digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(atteso), Buffer.from(m[2]));
+}
+
+// in un handler Express:
+app.post('/webhook/v6sign', (req, res) => {
+  const corpo = req.body.toString('utf8'); // corpo GREZZO, non il JSON riparsato
+  if (!verificaWebhook(process.env.V6_WEBHOOK_SECRET, corpo, req.header('X-V6-Signature'))) {
+    return res.status(401).end();
+  }
+  const evento = JSON.parse(corpo);
+  if (evento.event === 'envelope.completa') { /* scarica il PDF o leggi pdfBase64 */ }
+  res.status(200).end();
+});</pre>
+  <div class="nota avviso">Rispondi <strong>2xx al primo colpo</strong> e fai il lavoro asincrono. V6 ritenta i webhook falliti dopo 1, 5 e 30 minuti; gli errori di URL/protocollo non vengono ritentati.</div>
+
+  <h2 id="piani">Piani e quota</h2>
+  <table>
+    <tr><th>Piano</th><th>Envelope</th><th>Firmatari per envelope</th><th>Chiavi API</th></tr>
+    <tr><td>Gratuita</td><td>2 / settimana</td><td>1</td><td>2</td></tr>
+    <tr><td>Starter</td><td>20 / mese</td><td>1</td><td>&mdash;</td></tr>
+    <tr><td>Business</td><td>100 / mese</td><td>10</td><td>&mdash;</td></tr>
+    <tr><td>Enterprise</td><td>illimitate</td><td>10</td><td>&mdash;</td></tr>
+  </table>
+  <p class="soft">La quota usa finestre mobili (ultimi 7 o 30 giorni) e soma envelope da chiavi API e dal menu della dashboard.</p>
+
+  <h2 id="errori">Codici di errore</h2>
+  <table>
+    <tr><th>Codice</th><th>Quando</th></tr>
+    <tr><td>400</td><td>JSON malformato o validazione: PDF mancante/non valido, email errate, <code>days</code> fuori 1&ndash;30, <code>callbackUrl</code> non https</td></tr>
+    <tr><td>401</td><td>Chiave API mancante o errata (header <code>Authorization: Bearer v6sk_&hellip;</code>)</td></tr>
+    <tr><td>403</td><td>Piano esaurito su firmatari (es. pi&ugrave; di 1 firmatario sul piano gratuito) o pi&ugrave; di 2 chiavi sul gratuito</td></tr>
+    <tr><td>404</td><td>Envelope inesistente o di un&rsquo;altra azienda</td></tr>
+    <tr><td>409</td><td>Documento non ancora completo al download, o limite envelope attive per partner</td></tr>
+    <tr><td>429</td><td>Quota envelope del piano esaurita, o rate limit di registrazione</td></tr>
+    <tr><td>502</td><td><code>sendInvites: true</code> ma un&rsquo;email di invito non &egrave; partita (l&rsquo;errore indica il destinatario)</td></tr>
+    <tr><td>503</td><td><code>sendInvites: true</code> senza SMTP configurato sul server, o motore di firma non configurato</td></tr>
+  </table>
+
+  <h2 id="checklist">Checklist integrazione</h2>
+  <p>Il ciclo completo per una piattaforma come Formanext:</p>
+  <p>1. <code>POST /registrazione</code> &rarr; salva <code>apiKey</code> e <code>webhookSecret</code> (una sola volta, visibili solo ora).<br>
+     1b. <code>POST /pdf/campi</code> &rarr; nomi esatti dei campi per assegnare le parti ai firmatari.<br>
+     1c. <code>POST /pdf/parti</code> &rarr; (una sola volta per modello) mappatura salvata e legata al PDF: poi bastano i firmatari in ordine.<br>
+     2. <code>POST /envelopes</code> con <code>sendInvites</code> a scelta &rarr; ricevi <code>envelope.id</code> e i link firmatari.<br>
+     3. Ricevi i webhook firmati (<code>envelope.creata</code> &rarr; <code>aggiornata</code> &rarr; <code>completa</code>), verificando sempre <code>X-V6-Signature</code>.<br>
+     4. A <code>envelope.completa</code>: leggi <code>pdfBase64</code> dal webhook (se attivo) oppure <code>GET /envelopes/:id/document</code>.<br>
+     5. Polling facoltativo con <code>GET /envelopes/:id</code> per rinfrescare la tua UI.</p>
+
+  <div class="cima"><a href="#basia">&uarr; Torna all&rsquo;inizio</a></div>
+</div>
+</body>
+</html>
