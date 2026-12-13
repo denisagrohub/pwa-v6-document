@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1a73e8">
+  <meta name="description" content="V6 Attend — verifica presenza ai corsi: rispondi ai checkpoint con una foto dalla camera.">
+  <title>V6 Attend — presenza al corso</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .att-badge { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 14px; font-weight: 700; }
+    .att-ok { background: #e6f4ea; color: #137333; }
+    .att-late { background: #fef7e0; color: #b06000; }
+    .att-bad { background: #fce8e6; color: #c5221f; }
+    .att-cam { width: 100%; max-width: 420px; border-radius: 16px; background: #111; display: none; }
+    .att-antemprima { width: 100%; max-width: 420px; border-radius: 16px; display: none; }
+    .att-check { border: 1px solid rgba(0,0,0,0.08); border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+    .att-check strong { font-size: 0.95rem; }
+    .att-check .meta { color: var(--muted); font-size: 0.82rem; margin-top: 2px; }
+    .att-progress { height: 8px; border-radius: 8px; background: rgba(0,0,0,0.08); overflow: hidden; margin: 12px 0; }
+    .att-progress > div { height: 100%; background: var(--primary, #1a73e8); transition: width 0.3s ease; }
+    #att-video { transform: scaleX(-1); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1><span>✅ V6 Attend</span></h1>
+  </header>
+
+  <main>
+    <!-- STATO / LOGIN CORSISTA -->
+    <section id="screen-load" class="screen">
+      <div class="card">
+        <h2>Verifica presenza in corso…</h2>
+        <p class="hint" id="load-hint">Connetto la sessione…</p>
+        <div class="row">
+          <input id="att-token" class="hidden" type="text" placeholder="Codice corsista (v6atc_…)" autocomplete="off">
+          <button id="btn-token" class="btn btn-primary btn-wide hidden">Entra</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SESSIONE -->
+    <section id="screen-sessione" class="screen hidden">
+      <div class="card">
+        <h2 id="corso-nome">Corso</h2>
+        <p class="hint" id="sessione-stato">Sessione in attesa di inizio.</p>
+        <div class="att-progress"><div id="att-bar" style="width:0%"></div></div>
+        <div id="att-prossimo" class="att-check hidden">
+          <strong id="prossimo-titolo">Checkpoint</strong>
+          <div class="meta" id="prossimo-finestra"></div>
+          <video id="att-video" class="att-cam" playsinline muted></video>
+          <img id="att-preview" class="att-antemprima" alt="Anteprima evidenza">
+          <div class="row">
+            <button id="btn-cam" class="btn btn-primary">📷 Apri camera</button>
+            <button id="btn-scatto" class="btn btn-gold hidden">Scatta e invia</button>
+          </div>
+          <p class="hint" id="cam-hint">La foto vale come evidenza di presenza: viene firmata e registrata nella catena.</p>
+        </div>
+        <div id="att-lista"></div>
+        <div id="att-badge-wrap" class="hidden">
+          <span class="att-badge" id="att-badge"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ERRORE -->
+    <section id="screen-errore" class="screen hidden">
+      <div class="card">
+        <h2>Impossibile continuare</h2>
+        <p class="hint" id="errore-msg"></p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+
+    var API = '';
+    var token = '';
+    var stato = null;
+    var stream = null;
+
+    var $ = function (id) { return document.getElementById(id); };
+    var screens = { load: $('screen-load'), sessione: $('screen-sessione'), errore: $('screen-errore') };
+    function mostra(nome) {
+      Object.keys(screens).forEach(function (k) { screens[k].classList.toggle('hidden', k !== nome); });
+    }
+    function errore(msg) {
+      $('errore-msg').textContent = msg;
+      mostra('errore');
+    }
+
+    function apiGet(url) {
+      return fetch(API + url).then(function (r) {
+        return r.json().then(function (j) { return { status: r.status, body: j }; });
+      });
+    }
+    function apiPost(url, obj) {
+      return fetch(API + url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(obj)
+      }).then(function (r) {
+        return r.json().then(function (j) { return { status: r.status, body: j }; });
+      });
+    }
+
+    function esBadge(esito) {
+      if (esito === 'presente') return ['att-badge att-ok', '✅ Presente'];
+      if (esito === 'in_ritardo') return ['att-badge att-late', '⏰ In ritardo'];
+      return ['att-badge att-bad', '⛔ Assente'];
+    }
+
+    function fmt(ts) {
+      return new Date(ts).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function carica(t) {
+      return apiGet('/api/v1/attend/corsista/' + encodeURIComponent(t)).then(function (r) {
+        if (!r.body.ok) {
+          if (r.status === 401 && !token) return chiediToken('Codice non valido: riprova.');
+          return errore((r.body && r.body.error) || 'Sessione non trovata.');
+        }
+        token = t;
+        try { localStorage.setItem('v6attend_token', token); } catch (_) {}
+        stato = r.body;
+        render();
+      }).catch(function () { errore('Rete non disponibile: riprova.'); });
+    }
+
+    function chiediToken(msg) {
+      $('load-hint').textContent = msg || 'Inserisci il codice corsista ricevuto dalla piattaforma.';
+      $('att-token').classList.remove('hidden');
+      $('btn-token').classList.remove('hidden');
+    }
+
+    function chiudiCamera() {
+      if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+      $('att-video').style.display = 'none';
+      $('att-preview').style.display = 'none';
+      $('btn-cam').classList.remove('hidden');
+      $('btn-scatto').classList.add('hidden');
+    }
+
+    function apriCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        $('cam-hint').textContent = 'Camera non disponibile su questo dispositivo: invierai l\u2019evidenza senza foto.';
+        return invia('');
+      }
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 } } }).then(function (s) {
+        stream = s;
+        var v = $('att-video');
+        v.srcObject = s;
+        v.style.display = 'block';
+        v.play().catch(function () {});
+        $('btn-cam').classList.add('hidden');
+        $('btn-scatto').classList.remove('hidden');
+      }).catch(function () {
+        $('cam-hint').textContent = 'Permesso camera negato: l\u2019evidenza verra\u2019 inviata senza foto.';
+        invia('');
+      });
+    }
+
+    function scattaEInvia() {
+      var v = $('att-video');
+      var canvas = document.createElement('canvas');
+      canvas.width = v.videoWidth || 640;
+      canvas.height = v.videoHeight || 480;
+      canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+      var foto = '';
+      try { foto = canvas.toDataURL('image/jpeg', 0.72); } catch (_) {}
+      invia(foto);
+    }
+
+    function invia(foto) {
+      if (!stato || !stato.prossimo) return;
+      var n = stato.prossimo.n;
+      var btn = $('btn-scatto');
+      btn.disabled = true;
+      apiPost('/api/v1/attend/corsista/' + encodeURIComponent(token) + '/evidenza', {
+        checkpoint: n,
+        foto: foto
+      }).then(function (r) {
+        btn.disabled = false;
+        chiudiCamera();
+        if (!r.body.ok) {
+          $('cam-hint').textContent = (r.body && r.body.error) || 'Invio non riuscito.';
+          return carica(token);
+        }
+        var esito = r.body.esito && r.body.esito.esito;
+        var cls = esBadge(esito);
+        $('att-badge').className = cls[0];
+        $('att-badge').textContent = cls[1] + ' — checkpoint ' + n;
+        $('att-badge-wrap').classList.remove('hidden');
+        carica(token);
+      }).catch(function () {
+        btn.disabled = false;
+        $('cam-hint').textContent = 'Rete non disponibile: riprova.';
+      });
+    }
+
+    function render() {
+      var s = stato.sessione;
+      var io = stato.io;
+      $('corso-nome').textContent = s.corso;
+      var statoTxt = { programmata: 'Sessione in attesa di inizio.', attiva: 'Sessione attiva: rispondi ai checkpoint quando si aprono.', chiusa: 'Sessione chiusa.' };
+      $('sessione-stato').textContent = statoTxt[s.status] || '';
+      mostra('sessione');
+
+      var risposta = io.evidenze.length;
+      var totale = s.checkpoints.length;
+      $('att-bar').style.width = (totale ? Math.round((risposta / totale) * 100) : 0) + '%';
+
+      var lista = $('att-lista');
+      lista.innerHTML = '';
+      s.checkpoints.forEach(function (cp) {
+        var ev = null;
+        for (var i = 0; i < io.evidenze.length; i++) {
+          if (io.evidenze[i].n === cp.n) { ev = io.evidenze[i]; break; }
+        }
+        var div = document.createElement('div');
+        div.className = 'att-check';
+        var meta = 'Programmato alle ' + fmt(cp.ts);
+        if (ev) {
+          var cls = esBadge(ev.esito);
+          meta += ' — ' + cls[1].replace(/^\S+\s/, '');
+        } else if (s.status === 'attiva') {
+          var apertoDa = cp.ts - (s.tolleranzaMin || 5) * 60000;
+          meta += Date.now() >= apertoDa ? ' — finestra aperta' : ' — si apre alle ' + fmt(apertoDa);
+        }
+        div.innerHTML = '<strong>Checkpoint ' + cp.n + '</strong><div class="meta"></div>';
+        div.querySelector('.meta').textContent = meta;
+        lista.appendChild(div);
+      });
+
+      var prossimo = stato.prossimo;
+      if (s.status === 'attiva' && prossimo) {
+        $('att-prossimo').classList.remove('hidden');
+        $('prossimo-titolo').textContent = 'Checkpoint ' + prossimo.n + ' — sei nel corso?';
+        $('prossimo-finestra').textContent = 'Rispondi entro le ' + fmt(prossimo.scadenzaTs) + ' (tolleranza ' + s.tolleranzaMin + ' min).';
+      } else if (io.esito) {
+        $('att-prossimo').classList.add('hidden');
+        var cls = esBadge(io.esito.esito);
+        $('att-badge').className = cls[0];
+        $('att-badge').textContent = cls[1] + ' — continuit\u00e0 ' + io.esito.continuita + '%';
+        $('att-badge-wrap').classList.remove('hidden');
+        chiudiCamera();
+      } else {
+        $('att-prossimo').classList.add('hidden');
+        chiudiCamera();
+      }
+    }
+
+    $('btn-cam').addEventListener('click', apriCamera);
+    $('btn-scatto').addEventListener('click', scattaEInvia);
+    $('btn-token').addEventListener('click', function () {
+      var t = $('att-token').value.trim();
+      if (t) carica(t);
+    });
+
+    var fromUrl = new URLSearchParams(location.search).get('t');
+    var salvato = null;
+    try { salvato = localStorage.getItem('v6attend_token'); } catch (_) {}
+    if (fromUrl) carica(fromUrl);
+    else if (salvato) carica(salvato);
+    else chiediToken();
+
+    setInterval(function () {
+      if (token && stato && stato.sessione && stato.sessione.status === 'attiva') carica(token);
+    }, 30000);
+  })();
+  </script>
+</body>
+</html>
