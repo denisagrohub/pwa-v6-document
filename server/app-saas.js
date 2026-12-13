@@ -656,6 +656,8 @@ function createWebhookQueue(opts) {
   const now = (opts && typeof opts.clock === 'function' && opts.clock) || Date.now;
   const ritardi = (opts && opts.ritardi) || WEBHOOK_RETRY_RITARDI;
   const log = (opts && typeof opts.log === 'function' && opts.log) || ((livello, msg) => console[livello](msg));
+  /* Hook opzionale per l'osservabilita: chiamato a ogni tentativo con l'esito. */
+  const onEsito = (opts && typeof opts.onEsito === 'function' && opts.onEsito) || null;
   const coda = new Map();
   let timer = null;
 
@@ -679,6 +681,9 @@ function createWebhookQueue(opts) {
       if (item.nextAt > ora) continue;
       coda.delete(chiave);
       const esito = await invia(item.url, item.body, item.secret);
+      if (onEsito) {
+        try { onEsito({ evento: item.evento, envelopeId: item.envelopeId, ok: !!esito.ok, motivo: esito.reason || null, status: esito.status || null, tentativi: item.tentativi + 1, esitoIl: now() }); } catch (_) { /* mai bloccare la coda */ }
+      }
       if (esito.ok) {
         log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' inviato (tentativo ' + (item.tentativi + 1) + ')');
         continue;

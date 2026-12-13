@@ -969,6 +969,12 @@ input[type="color"] {
 
 .gest-row:last-child { border-bottom: none; }
 
+/* Osservabilita: tabelle compatte della console di amministrazione */
+.gest-table-wrap { overflow-x: auto; }
+.gest-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.gest-table th, .gest-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(67, 56, 202, 0.12); vertical-align: top; }
+.gest-table th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: #4338ca; }
+
 .gest-row-main {
   display: flex;
   flex-direction: column;

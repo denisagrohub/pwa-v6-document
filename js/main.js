@@ -21,6 +21,7 @@ function bind() {
   $('gest-tab-dashboard').addEventListener('click', () => setGestTab('dashboard'));
   $('gest-tab-modelli').addEventListener('click', () => setGestTab('modelli'));
   $('gest-tab-documenti').addEventListener('click', () => setGestTab('documenti'));
+  $('gest-tab-osservabilita').addEventListener('click', () => setGestTab('osservabilita'));
   $('gest-add-modello').addEventListener('click', () => $('gest-file-input').click());
   $('gest-prof-add').addEventListener('click', salvaProfessionista);
   $('gest-file-input').addEventListener('change', (e) => {
@@ -30,6 +31,7 @@ function bind() {
   });
   $('gest-refresh').addEventListener('click', refreshGestione);
   $('gest-refresh2').addEventListener('click', refreshGestione);
+  $('gest-refresh3').addEventListener('click', refreshGestione);
   $('gest-logout').addEventListener('click', logoutGestione);
   $('btn-add-pdf').addEventListener('click', () => $('file-input').click());
   $('file-input').addEventListener('change', (e) => {

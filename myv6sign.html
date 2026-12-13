@@ -215,7 +215,7 @@
   <main>
     <section class="carta" id="pannello-login">
       <h2>Accedi alla tua azienda</h2>
-      <p class="sotto">Con le credenziali dell'account aziendale V6.</p>
+      <p class="sotto">Con il codice aziendale o con l'email con cui la tua azienda si è registrata.</p>
       <div class="metodi" role="tablist">
         <button type="button" id="m-codice" class="attivo">Codice aziendale</button>
         <button type="button" id="m-email">Codice via email</button>
@@ -228,7 +228,7 @@
       </div>
 
       <div id="vista-email" class="nascosto">
-        <label for="email">Email aziendale autorizzata</label>
+        <label for="email">Email aziendale registrata (o amministrativa)</label>
         <div class="ricerca">
           <input id="email" type="email" autocomplete="email" placeholder="nome@azienda.it">
           <button id="richiedi-codice" type="button" title="Invia il codice">Invia</button>
@@ -260,6 +260,7 @@
         <button class="btn" id="copia-chiavi" type="button">📋 Copia le chiavi</button>
       </div>
       <p style="font-size:12.5px;color:var(--testo-soft);margin-top:14px;line-height:1.6">Prossimo passo: integra le firme con l'API (apri una envelope, ricevi il link di firma, raccogli le firme e il webhook ti avvisa a ogni cambio di stato). Guida completa in <a href="/docs/SIGN-AS-A-SERVICE.md" style="color:var(--oro)">Sign-as-a-Service</a>.</p>
+      <p style="font-size:13px;color:var(--testo);margin-top:10px;line-height:1.6">🏠 Vuoi anche la <strong>dashboard aziendale</strong> (documenti, quota, chiavi)? Torna su “Accedi alla tua azienda”, scegli “Codice via email” e usa questa stessa email: ti manda il codice d'accesso.</p>
       <p class="stato" id="stato-chiavi"></p>
     </section>
 
@@ -271,7 +272,7 @@
       <label for="reg-email">Email di riferimento</label>
       <input id="reg-email" type="email" placeholder="tecnica@azienda.it">
       <button class="btn btn-ghost" id="registra" type="button">Attiva il piano gratuito</button>
-      <p style="font-size:12.5px;color:var(--testo-soft);margin-top:12px;line-height:1.6">La registrazione crea l'account Sign-as-a-Service con chiavi API. La dashboard interna di V6 Sign (Gestione) resta riservata all'operatore dell'azienda erogatrice.</p>
+      <p style="font-size:12.5px;color:var(--testo-soft);margin-top:12px;line-height:1.6">La registrazione attiva il piano gratuito con chiavi API e crea l'account della tua azienda: potrai entrare nella tua dashboard anche con il codice via email, usando questa email. Le sezioni di amministrazione V6 restano riservate all'erogatore.</p>
     </section>
 
   <footer class="piede">
@@ -317,6 +318,13 @@
   $('m-codice').addEventListener('click', function () { scegliMetodo('codice'); });
   $('m-email').addEventListener('click', function () { scegliMetodo('email'); });
 
+  function salvaSessione(data) {
+    try {
+      localStorage.setItem(TOKEN_KEY, data.token);
+      localStorage.setItem('v6-sign-ruolo', data.ruolo || 'operatore');
+      if (data.email) localStorage.setItem('v6-sign-email', data.email);
+    } catch (_) { /* modalita' privata */ }
+  }
   async function login(payLoad) {
     var res = await fetch('/api/app/login', {
       method: 'POST',
@@ -325,6 +333,7 @@
     });
     var data = await res.json().catch(function () { return {}; });
     if (!res.ok || !data.token) throw new Error(data.error || 'Accesso rifiutato');
+    salvaSessione(data);
     return data.token;
   }
 
@@ -335,7 +344,7 @@
     btn.disabled = true;
     messaggio('🔐 Verifico il codice…');
     try {
-      salvaToken(await login({ method: 'code', code: code }));
+      await login({ method: 'code', code: code });
       $('codice').value = '';
       vaiAllaDashboard();
     } catch (err) {
@@ -348,7 +357,7 @@
   $('richiedi-codice').addEventListener('click', async function () {
     var btn = this;
     var email = ($('email').value || '').trim();
-    if (!email) { messaggio('Inserisci l\u2019email aziendale autorizzata.', 'err'); return; }
+    if (!email) { messaggio('Inserisci l\u2019email aziendale registrata.', 'err'); return; }
     btn.disabled = true;
     messaggio('📧 Invio il codice via email…');
     try {
@@ -375,7 +384,7 @@
     btn.disabled = true;
     messaggio('🔐 Verifico il codice…');
     try {
-      salvaToken(await login({ method: 'email', code: code }));
+      await login({ method: 'email', code: code, email: ($('email').value || '').trim() });
       $('codice-email').value = '';
       vaiAllaDashboard();
     } catch (err) {

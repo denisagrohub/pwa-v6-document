@@ -374,7 +374,10 @@ function createSignedStore(clock) {
  * firma): RAM pura, la persistenza best-effort su /tmp la fa il server.
  * Nessuna scadenza: i modelli restano finche' non li toglie l'azienda o non
  * si svuota la RAM (limite documentato come per gli inviti). */
-const MODELLI_MAX = 50;
+/* Tetto per-proprieta' (ogni azienda nella sua libreria) piu' un tetto
+ * globale di sicurezza che protegge la RAM del server. */
+const MODELLI_MAX_PER_OWNER = 50;
+const MODELLI_MAX_GLOBAL = 5000;
 const MODELLO_NAME_MAX = 120;
 
 /* Revisione professionale dei modelli (avvocato/commercialista): il modello
@@ -528,7 +531,11 @@ function createRichiesteRevisioneStore(clock) {
       }
       const gg = Number(giorni) > 0 ? Number(giorni) : RICHIESTA_REVISIONE_GIORNI;
       const pacchetto = REVISIONE_PACCHETTI.includes(extra && extra.pacchetto) ? extra.pacchetto : 'giudizio';
-      const prezzo = (REVISIONE_PREZZI[pacchetto] && REVISIONE_PREZZI[pacchetto][professionista.ruolo]) || 0;
+      /* Il prezzo lo passa chi crea la richiesta: cosi' il gestore puo'
+       * aggiornare i listini a runtime senza toccare l'env. */
+      const prezzo = Number.isFinite(extra && extra.prezzo)
+        ? extra.prezzo
+        : ((REVISIONE_PREZZI[pacchetto] && REVISIONE_PREZZI[pacchetto][professionista.ruolo]) || 0);
       const token = crypto.randomBytes(24).toString('hex');
       const rec = {
         id: crypto.randomBytes(6).toString('hex'),
@@ -606,13 +613,23 @@ function createModelStore(clock) {
       size: rec.size,
       addedAt: rec.addedAt,
       stato: rec.stato || 'bozza',
-      revisione: rec.revisione || null
+      revisione: rec.revisione || null,
+      owner: rec.owner || null
     };
   }
+  function normalizzaOwner(owner) {
+    const o = String(owner || '').trim().toLowerCase();
+    return o || null;
+  }
   return {
-    save(name, bytes, id) {
-      if (modelli.size >= MODELLI_MAX) {
-        return { ok: false, error: 'Libreria piena: massimo ' + MODELLI_MAX + ' modelli (togline uno prima)' };
+    save(name, bytes, id, owner) {
+      const mio = normalizzaOwner(owner);
+      const miei = [...modelli.values()].filter((m) => (m.owner || null) === mio).length;
+      if (miei >= MODELLI_MAX_PER_OWNER) {
+        return { ok: false, error: 'La tua libreria e\u2019 piena: massimo ' + MODELLI_MAX_PER_OWNER + ' modelli (togline uno prima)' };
+      }
+      if (modelli.size >= MODELLI_MAX_GLOBAL) {
+        return { ok: false, error: 'Libreria del servizio piena: contatta l\u2019amministrazione V6' };
       }
       const rec = {
         id: /^[a-f0-9]{6,32}$/.test(String(id || '')) ? String(id) : crypto.randomBytes(6).toString('hex'),
@@ -622,6 +639,7 @@ function createModelStore(clock) {
         addedAt: now(),
         stato: 'bozza',
         revisione: null,
+        owner: normalizzaOwner(owner),
         bytes
       };
       modelli.set(rec.id, rec);
@@ -646,8 +664,12 @@ function createModelStore(clock) {
       rec.size = bytes.length;
       return meta(rec);
     },
-    list() {
-      return [...modelli.values()].map(meta).sort((a, b) => b.addedAt - a.addedAt);
+    /* Senza argomento la lista resta completa (persistenza, console); con
+     * l'owner ritorna solo i modelli di quell'azienda (multi-tenant). */
+    list(owner) {
+      const tutti = [...modelli.values()].map(meta).sort((a, b) => b.addedAt - a.addedAt);
+      const o = normalizzaOwner(owner);
+      return o ? tutti.filter((m) => m.owner === o) : tutti;
     },
     get(id) {
       return modelli.get(String(id || '')) || null;
@@ -658,7 +680,8 @@ function createModelStore(clock) {
     sizes() {
       return { modelli: modelli.size };
     },
-    MAX: MODELLI_MAX,
+    MAX: MODELLI_MAX_PER_OWNER,
+    MAX_GLOBAL: MODELLI_MAX_GLOBAL,
     NAME_MAX: MODELLO_NAME_MAX
   };
 }

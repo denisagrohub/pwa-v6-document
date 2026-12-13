@@ -506,6 +506,15 @@ const exp = auth.verifyToken(tok, 'segreto-di-test', 1700000000000 + 86400000).e
 ok(exp === 1700000000000 + 30 * 86400000, 'scadenza = emissione + giorni configurati');
 ok(auth.appConfigured(envHash) && !auth.appConfigured({ APP_ACCESS_CODE: CODE }), 'appConfigured richiede codice + segreto');
 
+/* Multi-tenant: il soggetto (sub) nel token dell'azienda. */
+const tokSub = auth.signToken('segreto-di-test', 30, 1700000000000, 'Antonio@Azienda.it');
+const vSub = auth.verifyToken(tokSub, 'segreto-di-test', 1700000000000 + 1000);
+ok(vSub.ok && vSub.sub === 'antonio@azienda.it', 'token con soggetto: sub normalizzata in minuscolo');
+ok(auth.verifyToken(tok, 'segreto-di-test', 1700000000000 + 1000).sub === null, 'token senza soggetto: sub null (operatore, retrocompatibile)');
+ok(auth.verifyToken(tokSub, 'segreto-di-test', 1700000000000 + 30 * 86400000 + 1).reason === 'scaduto', 'token tenant: scadenza come il token operatore');
+const tokSubVuoto = auth.signToken('segreto-di-test', 30, 1700000000000, '');
+ok(auth.verifyToken(tokSubVuoto, 'segreto-di-test', 1700000000000 + 1).sub === null, 'soggetto vuoto: token resta operatore');
+
 console.log('\n[16] Inviti di firma');
 
 const invite = require('../server/app-invite.js');
@@ -899,6 +908,17 @@ ok(mStore.list()[0].id === mLater.modello.id, 'modelli: il piu\u2019 recente in 
 ok(mStore.remove('abc123') === true && mStore.get('abc123') === null, 'modelli: rimozione effettiva');
 ok(mStore.remove('abc123') === false, 'modelli: rimozione di un id assente rifiutata');
 ok(mStore.sizes().modelli === 4, 'modelli: contatore coerente');
+
+/* Multi-tenant: owner del modello (l'azienda che l'ha caricato). */
+const mTen1 = invite.createModelStore(() => mClock);
+const mTen2 = invite.createModelStore(() => mClock);
+const mOwnerA = mTen1.save('Di-A.pdf', Buffer.from('%PDF-A'), null, 'antonio@azienda.it');
+const mOwnerB = mTen2.save('Di-B.pdf', Buffer.from('%PDF-B'), null, '  denis@v6impresa.it ');
+ok(mOwnerA.modello.owner === 'antonio@azienda.it' && mOwnerB.modello.owner === 'denis@v6impresa.it', 'modelli: owner normalizzato in minuscolo');
+ok(mTen1.list('antonio@azienda.it').length === 1 && mTen1.list('antonio@azienda.it')[0].name === 'Di-A.pdf', 'modelli: lista filtrata per owner');
+ok(mTen1.list('denis@v6impresa.it').length === 0, 'modelli: lista di un altro owner vuota');
+ok(mTen1.list().length === 1, 'modelli: lista senza owner resta completa (persistenza)');
+ok(invite.createModelStore().save('Senza-owner.pdf', Buffer.from('%PDF-0')).modello.owner === null, 'modelli: senza owner resta null (retrocompatibile)');
 const mFull = invite.createModelStore(() => mClock);
 for (let i = 0; i < mFull.MAX; i++) mFull.save('M' + i + '.pdf', Buffer.from('%PDF-' + i));
 ok(!mFull.save('Uno-di-troppo.pdf', Buffer.from('%PDF-x')).ok, 'modelli: libreria piena (max ' + mFull.MAX + ') \u2192 salvataggio rifiutato');
@@ -1195,6 +1215,23 @@ const t22dAsync = (async () => {
   codaUnica.accoda({ url: 'https://x.example/h', body: '2', secret: 's', evento: 'envelope.aggiornata', envelopeId: 'env4' });
   ok(codaUnica.size() === 1, 'webhook: lo stesso evento per la stessa envelope e collassato allultimo stato');
   codaUnica.ferma();
+
+  /* Hook onEsito per la console di amministrazione: ogni tentativo segnala l'esito. */
+  const esiti = [];
+  let nTent = 0;
+  const codaOss = saas.createWebhookQueue({
+    invia: async () => { nTent += 1; return nTent === 1 ? { ok: false, reason: 'timeout' } : { ok: true, status: 200 }; },
+    ritardi: [5],
+    log: () => {},
+    onEsito: (info) => esiti.push(info)
+  });
+  codaOss.accoda({ url: 'https://oss.example/hook', body: '{}', secret: 'v6wh_x', evento: 'envelope.creata', envelopeId: 'env5' });
+  await codaOss._lavora();
+  await codaOss._lavora();
+  ok(esiti.length === 2 && esiti[0].ok === false && esiti[0].motivo === 'timeout' && esiti[1].ok === true && esiti[1].status === 200
+    && esiti[1].evento === 'envelope.creata' && esiti[1].envelopeId === 'env5' && esiti[1].tentativi === 2 && typeof esiti[1].esitoIl === 'number',
+    'webhook: onEsito segnala ogni tentativo (motivo, status, tentativi) per la console');
+  codaOss.ferma();
 })();
 
 console.log('\n[22e] Professionisti, richieste di revisione e billing Stripe');
