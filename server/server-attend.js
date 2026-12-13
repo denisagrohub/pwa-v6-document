@@ -372,6 +372,19 @@ async function route(req, res) {
     return sendJson(res, 200, { ok: true, servizio: 'v6-attend', piattaforme: piattaforme.size });
   }
 
+  /* Pagina di ingresso del servizio: la root presenta le quattro porte
+   * (registrazione, dashboard azienda, dashboard gestore, PWA corsista)
+   * invece di cadere nel 404 JSON. */
+  if (req.method === 'GET' && (percorso === '/' || percorso === '/attend-landing' || percorso === '/attend-landing.html')) {
+    try {
+      const bytes = fs.readFileSync(path.join(STATIC_DIR, 'attend-landing.html'));
+      res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': bytes.length }, securityHeaders()));
+      return res.end(bytes);
+    } catch (_) {
+      return sendJson(res, 404, { ok: false, error: 'attend-landing.html non trovata' }, cors);
+    }
+  }
+
   /* PWA corsista: la pagina vive nel repo e viene servita anche dal
    * servizio standalone (utile in preview e per deploy dedicato). */
   if (req.method === 'GET' && (percorso === '/attend' || percorso === '/attend/' || percorso === '/attend.html')) {
