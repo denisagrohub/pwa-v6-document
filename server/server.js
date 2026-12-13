@@ -18,6 +18,7 @@ const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
+const tsa = require('./app-tsa.js');
 const persist = require('./store-persist.js');
 
 const PORT = process.env.PORT || 8787;
@@ -77,6 +78,33 @@ function revocaTutteLeSessioni() {
   sessionEpoch += 1;
   persist.salvaJsonAtomico(SESSION_EPOCH_FILE, { ep: sessionEpoch, quando: Date.now() });
   return sessionEpoch;
+}
+
+/* Audit amministrativo (P2): append-only con hash-chain, ogni voce incatena
+ * l'hash della precedente. Voci: accessi, revoca sessioni, chiavi API, piani,
+ * registrazione aziende, impostazioni di sistema, revisioni spinte. */
+const AUDIT_FILE = 'v6-sign-audit.json';
+const audit = require('./app-audit.js').createAudit({
+  load: persist.leggiJson(AUDIT_FILE),
+  save: (voci) => persist.salvaJsonAtomico(AUDIT_FILE, voci)
+});
+
+/* 2FA self-service per utente/azienda: ogni account attiva il suo authenticator
+ * (QR code) dal proprio pannello. Il segreto e' per-account (non il
+ * TOTP_SECRET globale dell'operatore) e resta cifrato a riposo. 'in_attesa'
+ * finche' l'utente non conferma un codice valido: un QR fotografato da altri
+ * non basta ad attivare la 2FA. */
+const TOTP_UTENTI_FILE = 'v6-sign-totp.json';
+let totpUtenti = persist.leggiJsonCifrato(TOTP_UTENTI_FILE, null);
+if (!totpUtenti || typeof totpUtenti !== 'object') totpUtenti = {};
+function salvaTotpUtenti() {
+  persist.salvaJsonCifrato(TOTP_UTENTI_FILE, totpUtenti);
+}
+function totpUtente(email) {
+  const k = String(email || '').trim().toLowerCase();
+  const rec = k ? totpUtenti[k] : null;
+  if (!rec || !rec.segreto) return null;
+  return { email: k, segreto: String(rec.segreto), stato: rec.stato === 'attivo' ? 'attivo' : 'in_attesa', attivatoIl: rec.attivatoIl || null };
 }
 
 /* Fase 2 — verifica dell'identita' (SPID/CIE) via proxy OIDC.
@@ -203,6 +231,20 @@ async function handleAppLogin(req, res) {
       recordLoginFailure(ip);
       return sendJson(res, 403, { ok: false, error: 'Email non autorizzata' });
     }
+    /* Il secondo fattore va verificato PRIMA di consumare il codice email
+     * (monouso): se manca il codice authenticator, il codice email resta
+     * valido per il tentativo successivo con entrambi i fattori. */
+    const previsto = !login.emailMatches(APP_LOGIN_EMAIL, emailTarget) ? emailTarget : null;
+    if (previsto) {
+      const recTotp = totpUtente(previsto);
+      if (recTotp && recTotp.stato === 'attivo') {
+        const vTotp = login.createTotpVerifier(recTotp.segreto).verify(payload && payload.totp);
+        if (!vTotp.ok) {
+          recordLoginFailure(ip);
+          return sendJson(res, 401, { ok: false, error: "Inserisci anche il codice dell'app authenticator", totpRichiesto: true });
+        }
+      }
+    }
     if (!emailCodeStore.verify(emailTarget, payload && payload.code)) {
       recordLoginFailure(ip);
       return sendJson(res, 401, { ok: false, error: 'Codice email non valido o scaduto' });
@@ -217,6 +259,7 @@ async function handleAppLogin(req, res) {
   const soggetto = emailTarget && !login.emailMatches(APP_LOGIN_EMAIL, emailTarget) ? emailTarget : null;
   const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS, undefined, soggetto, sessionEpoch);
   console.log(`Accesso app concessa da ${ip} (metodo ${method}${soggetto ? ', azienda ' + soggetto : ''})`);
+  audit.append(soggetto || 'operatore', 'accesso', { metodo: method, ip });
   return sendJson(res, 200, {
     ok: true,
     token,
@@ -300,7 +343,7 @@ function inviteFileName(jti) {
 function inviteDocumentBytes(jti) {
   const rec = inviteStore.get(jti);
   if (rec) return rec.bytes;
-  return persist.leggiBufferSync(inviteFileName(jti), path.join(os.tmpdir(), 'v6-invite-' + String(jti).replace(/[^a-zA-Z0-9_-]/g, '') + '.pdf'), invite.PDF_MAX_BYTES);
+  return persist.leggiBufferCifratoSync(inviteFileName(jti), path.join(os.tmpdir(), 'v6-invite-' + String(jti).replace(/[^a-zA-Z0-9_-]/g, '') + '.pdf'), invite.PDF_MAX_BYTES);
 }
 
 async function handleAppInvite(req, res) {
@@ -343,7 +386,7 @@ async function handleAppInvite(req, res) {
    * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
   signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp, { name: pdfName, totale: v.signers });
   salvaDocFirmato(payload.pdfSha256.toLowerCase());
-  persist.salvaBufferAtomico(inviteFileName(minted.jti), v.bytes);
+  persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), v.bytes);
   const mailOptions = {
     from: SMTP_FROM,
     to: payload.email,
@@ -556,7 +599,100 @@ async function handleRevocaSessioni(req, res) {
   if (!soloOperatore(req, res)) return;
   const ep = revocaTutteLeSessioni();
   console.log('Sicurezza: tutte le sessioni revocate (epoch ' + ep + ')');
+  audit.append('operatore', 'revoca-sessioni', { epoch: ep });
   return sendJson(res, 200, { ok: true, epoch: ep });
+}
+
+/* Audit log: sola lettura (append-only per design). L'integrita' della catena
+ * e' verificabile in ogni momento; una voce manomessa rompe la catena da li'. */
+async function handleAuditLista(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const n = Number(new URL(req.url, 'http://x').searchParams.get('n')) || 50;
+  return sendJson(res, 200, { ok: true, totale: audit.totale(), voci: audit.voci(n) });
+}
+
+async function handleAuditVerifica(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  return sendJson(res, 200, { ok: true, integrita: audit.verifica() });
+}
+
+/* 2FA self-service: attivazione con QR (segreto mostrato una volta), conferma
+ * con un codice reale, disattivazione che esige il codice corrente (chi ha
+ * il telefono puo' togliere la 2FA, chi ha rubato solo la sessione no). */
+function totpStatoJson(rec) {
+  return { attivo: !!(rec && rec.stato === 'attivo'), inAttesa: !!(rec && rec.stato !== 'attivo'), attivatoIl: rec ? rec.attivatoIl || null : null };
+}
+
+async function handleTotpStato(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  return sendJson(res, 200, Object.assign({ ok: true }, totpStatoJson(totpUtente(mail))));
+}
+
+async function handleTotpAttiva(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  const attuale = totpUtente(mail);
+  if (attuale && attuale.stato === 'attivo') {
+    return sendJson(res, 409, { ok: false, error: 'Authenticator gi\u00e0 attivo: disattivalo (serve il codice) prima di riconfigurarlo' });
+  }
+  const base32 = login.generateTotpSecret();
+  const uri = login.otpauthUri(base32, 'V6 Sign', mail);
+  totpUtenti[mail] = { segreto: base32, stato: 'in_attesa', creatoIl: Date.now() };
+  salvaTotpUtenti();
+  audit.append(mail, 'totp-in-attesa', null);
+  return sendJson(res, 200, { ok: true, base32, otpauth: uri });
+}
+
+async function handleTotpConferma(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  const rec = totpUtente(mail);
+  if (!rec) return sendJson(res, 400, { ok: false, error: 'Prima genera il QR code con \u201cAttiva\u201d' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = login.createTotpVerifier(rec.segreto).verify(payload && payload.code);
+  if (!v.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Codice authenticator non valido: controlla che l\u2019ora del telefono sia corretta e usa il codice attuale' });
+  }
+  totpUtenti[mail].stato = 'attivo';
+  totpUtenti[mail].attivatoIl = Date.now();
+  salvaTotpUtenti();
+  audit.append(mail, 'totp-attivato', null);
+  console.log('2FA: authenticator attivato per ' + mail);
+  return sendJson(res, 200, { ok: true, attivo: true });
+}
+
+async function handleTotpDisattiva(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  const rec = totpUtente(mail);
+  if (!rec || rec.stato !== 'attivo') return sendJson(res, 400, { ok: false, error: 'Authenticator non attivo' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = login.createTotpVerifier(rec.segreto).verify(payload && payload.code);
+  if (!v.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Codice authenticator non valido' });
+  }
+  delete totpUtenti[mail];
+  salvaTotpUtenti();
+  audit.append(mail, 'totp-disattivato', null);
+  console.log('2FA: authenticator disattivato per ' + mail);
+  return sendJson(res, 200, { ok: true, attivo: false });
 }
 
 /* ─── Multi-tenant: chi ha effettuato l'accesso ───
@@ -635,7 +771,7 @@ async function handleGestioneModelli(req, res) {
   }
   const saved = modelStore.save(name, bytes, null, emailAzienda(req) || null);
   if (!saved.ok) return sendJson(res, 409, { ok: false, error: saved.error });
-  persist.salvaBufferAtomico(modelloFileName(saved.modello.id), bytes);
+  persist.salvaBufferAtomicoCifrato(modelloFileName(saved.modello.id), bytes);
   salvaIndiceModelli();
   console.log('Gestione V6 Sign: modello aggiunto "' + saved.modello.name + '" (' + saved.modello.sha.slice(0, 12) + ')');
   return sendJson(res, 200, { ok: true, modello: saved.modello });
@@ -969,6 +1105,7 @@ async function handleGestioneSistema(req, res) {
   }
   salvaImpostazioniSistema();
   console.log('Impostazioni di sistema aggiornate (operatore V6)');
+  audit.append('operatore', 'sistema-aggiornato', null);
   return sendJson(res, 200, {
     ok: true,
     configurazione: {
@@ -1039,6 +1176,7 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
     emailErrore = e.message;
   }
   console.log('Gestione V6 Sign: modello "' + rec.name + '" spinto a ' + prof.nome + ' (' + prof.ruolo + ', pacchetto ' + pacchetto + ')' + (emailInviata ? ' con notifica email' : ' SENZA email (' + (emailErrore || 'trasporto assente') + ')'));
+  audit.append(mailSpinta, 'revisione-spinta', { modello: rec.name, professionista: prof.nome, ruolo: prof.ruolo, pacchetto });
   return sendJson(res, 200, { ok: true, richiesta: creata.richiesta, link, emailInviata });
 }
 
@@ -1360,7 +1498,7 @@ async function handleSaasCreate(req, res) {
       signers: v.signers.length
     });
     inviteStore.save(minted.jti, v.bytes, minted.exp);
-    persist.salvaBufferAtomico(inviteFileName(minted.jti), v.bytes);
+    persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), v.bytes);
     tokens[email] = minted.token;
     urls[email] = invite.inviteLink(minted.token);
   }
@@ -1401,6 +1539,7 @@ async function handleSaasRegistrazione(req, res) {
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
   console.log('SaaS: nuovo partner registrato "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  audit.append(reg.partner.email, 'registrazione-azienda', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda, piano: reg.partner.piano || 'gratuita' });
   /* Conferma di registrazione (best-effort): nessuna chiave via email, solo
    * le istruzioni per entrare nella propria dashboard aziendale. */
   if (EMAIL_READY) {
@@ -1511,6 +1650,7 @@ async function handleGestioneLeMieApi(req, res) {
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
   console.log('Gestione: nuova chiave API per ' + mailAzienda + ' "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  audit.append(mailAzienda, 'chiave-creata', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda });
   return sendJson(res, 200, {
     ok: true,
     partnerId: reg.partner.partnerId,
@@ -1635,6 +1775,7 @@ async function handleGestionePartnerRevoca(req, res, partnerId) {
   saasPartners.remove(revocato.partnerId);
   salvaPartnerRegistrati();
   console.log('SaaS: partner revocato ' + revocato.partnerId + ' dall\u2019azienda');
+  audit.append('operatore', 'chiave-revocata', { partnerId: revocato.partnerId });
   return sendJson(res, 200, { ok: true, partner: { partnerId: revocato.partnerId, stato: revocato.stato } });
 }
 
@@ -1651,6 +1792,7 @@ async function handleGestionePartnerPiano(req, res, partnerId) {
   if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Partner non trovato o piano non valido' });
   salvaPartnerRegistrati();
   console.log('SaaS: piano di ' + partnerId + ' -> ' + aggiornato.piano);
+  audit.append('operatore', 'piano-cambiato', { partnerId, piano: aggiornato.piano });
   return sendJson(res, 200, { ok: true, partner: { partnerId: aggiornato.partnerId, piano: aggiornato.piano } });
 }
 
@@ -2012,9 +2154,27 @@ async function assembleFinal(docSha, docName) {
     line('Catena di hash (genesis): ' + genesis, font, 7);
     line('Ultimo hash evento: ' + evHash, font, 7);
     line('Radice del certificato: ' + root, bold, 7.5);
+    /* Timestamp RFC 3161 del documento firmato (TSA esterna, best-effort):
+     * il token DER conservato nel registro attesta l'esistenza del PDF con
+     * queste impronte a una data certa, verificabile con openssl anche dopo. */
+    let tsaInfo = null;
+    if (tsa.urlTsa()) {
+      try {
+        const t = await tsa.richiediTimestamp(finalBytes);
+        if (t.ok) {
+          tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
+          console.log('TSA: timestamp RFC 3161 ottenuto da ' + t.tsaUrl + ' per ' + docSha.slice(0, 8));
+        } else {
+          console.warn('TSA: timestamp non ottenuto (' + t.reason + '), certificato emesso senza timestamp esterno');
+        }
+      } catch (e) {
+        console.warn('TSA: richiesta fallita (' + e.message + '), certificato emesso senza timestamp esterno');
+      }
+    }
+    line('Timestamp RFC 3161: ' + (tsaInfo ? tsaInfo.tsaUrl + ' (token conservato nel registro)' : 'non richiesto (TSA non configurata)'), font, 7, rgb(0.42, 0.48, 0.45));
     line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
     const outBytes = Buffer.from(await doc.save());
-    signedStore.setFinal(docSha, outBytes);
+    signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
@@ -2402,13 +2562,13 @@ function docFileName(doc) {
 }
 function salvaDocFirmato(doc) {
   const rec = signedStore.serialize().find((r) => r.doc === String(doc).toLowerCase());
-  if (rec) persist.salvaJsonAtomico(docFileName(doc), rec);
+  if (rec) persist.salvaJsonCifrato(docFileName(doc), rec);
 }
 function caricaArchivioFirmati() {
   const rows = [];
   for (const nome of fs.readdirSync(persist.dataDir())) {
     if (!nome.startsWith('v6-sign-doc-') || !nome.endsWith('.json')) continue;
-    const rec = persist.leggiJson(nome);
+    const rec = persist.leggiJsonCifrato(nome, null);
     if (rec) rows.push(rec);
   }
   if (rows.length) signedStore.hydrate(rows);
@@ -2423,10 +2583,10 @@ const saasRegistrazioni = saas.createRegistrazioniStore();
 /* Envelope SaaS: persistenza durabile (tokens e link inclusi: i link di
  * firma restano validi dopo il riavvio). */
 function salvaEnvelopes() {
-  persist.salvaJsonAtomico('v6-saas-envelope.json', saasEnvelopes.serialize());
+  persist.salvaJsonCifrato('v6-saas-envelope.json', saasEnvelopes.serialize());
 }
 function caricaEnvelopes() {
-  const rows = persist.leggiJsonConFallback('v6-saas-envelope.json', null);
+  const rows = persist.leggiJsonCifrato('v6-saas-envelope.json', null);
   if (Array.isArray(rows) && rows.length) saasEnvelopes.hydrate(rows);
 }
 
@@ -2436,7 +2596,7 @@ function caricaEnvelopes() {
 const SAAS_PARTNER_FILE = 'v6-saas-partner.json';
 const SAAS_PARTNER_LEGACY = path.join(os.tmpdir(), SAAS_PARTNER_FILE);
 function caricaPartnerRegistrati() {
-  const rows = persist.leggiJsonConFallback(SAAS_PARTNER_FILE, SAAS_PARTNER_LEGACY);
+  const rows = persist.leggiJsonCifrato(SAAS_PARTNER_FILE, SAAS_PARTNER_LEGACY);
   if (!Array.isArray(rows)) return;
   saasRegistrazioni.hydrate(rows);
   for (const r of saasRegistrazioni.list()) {
@@ -2444,7 +2604,7 @@ function caricaPartnerRegistrati() {
   }
 }
 function salvaPartnerRegistrati() {
-  persist.salvaJsonAtomico(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
+  persist.salvaJsonCifrato(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
 }
 caricaPartnerRegistrati();
 caricaEnvelopes();
@@ -2552,7 +2712,7 @@ function caricaModelli() {
   const idx = persist.leggiJsonConFallback(MODELLI_INDEX_FILE, MODELLI_INDEX_LEGACY);
   for (const m of Array.isArray(idx) ? idx : []) {
     if (!m || !/^[a-f0-9]{6,32}$/.test(String(m.id))) continue;
-    const bytes = persist.leggiBufferSync(modelloFileName(m.id), path.join(os.tmpdir(), modelloFileName(m.id)), invite.PDF_MAX_BYTES);
+    const bytes = persist.leggiBufferCifratoSync(modelloFileName(m.id), path.join(os.tmpdir(), modelloFileName(m.id)), invite.PDF_MAX_BYTES);
     /* I modelli nati prima del multi-tenant restano all'operatore V6. */
     if (bytes) modelStore.save(m.name, bytes, m.id, (m.owner || APP_LOGIN_EMAIL || '').trim().toLowerCase() || null);
   }
@@ -3372,7 +3532,7 @@ async function handleDebriefFirma(req, res) {
   );
   for (const m of mintati) {
     inviteStore.save(m.jti, pdf.bytes, m.exp);
-    persist.salvaBufferAtomico(inviteFileName(m.jti), pdf.bytes);
+    persist.salvaBufferAtomicoCifrato(inviteFileName(m.jti), pdf.bytes);
   }
   signedStore.putBase(sha, pdf.bytes, mintati[0].exp, { name: pdf.nome || 'debrief.pdf', totale: firmatari.length });
   salvaDocFirmato(sha);
@@ -4052,6 +4212,24 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/revoca-sessioni') {
     return handleRevocaSessioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/audit') {
+    return handleAuditLista(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/audit/verifica') {
+    return handleAuditVerifica(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/totp') {
+    return handleTotpStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/totp/attiva') {
+    return handleTotpAttiva(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/totp/conferma') {
+    return handleTotpConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/totp/disattiva') {
+    return handleTotpDisattiva(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/saas/v1/registrazione') {
     return handleSaasRegistrazione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

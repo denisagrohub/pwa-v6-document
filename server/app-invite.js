@@ -282,11 +282,14 @@ function createSignedStore(clock) {
       const rec = byDoc.get(doc);
       return rec ? [...rec.byEmail.entries()].map(([email, e]) => Object.assign({ email }, e)) : [];
     },
-    setFinal(doc, bytes, exp) {
+    setFinal(doc, bytes, exp, extra) {
       sweep();
       const rec = byDoc.get(doc);
       if (!rec) return;
       rec.final = { bytes, at: now() };
+      /* Timestamp RFC 3161 (TSA) del documento firmato: token conservato nel
+       * registro, verifica crittografica possibile in ogni momento. */
+      if (extra && typeof extra === 'object' && Object.keys(extra).length) rec.final.tsa = extra;
       if (Number(exp) > rec.exp) rec.exp = Number(exp);
     },
     getFinal(doc) {
@@ -330,7 +333,7 @@ function createSignedStore(clock) {
           addedAt: rec.addedAt || null,
           meta: rec.meta || null,
           base: rec.base ? rec.base.toString('base64') : null,
-          final: rec.final ? { bytes: rec.final.bytes.toString('base64'), at: rec.final.at } : null,
+          final: rec.final ? { bytes: rec.final.bytes.toString('base64'), at: rec.final.at, tsa: rec.final.tsa || null } : null,
           firme: [...rec.byEmail.entries()].map(([email, e]) => ({
             email,
             at: e.at || null,
@@ -351,7 +354,7 @@ function createSignedStore(clock) {
         if (r.meta && typeof r.meta === 'object') rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
         try {
           if (r.base) rec.base = Buffer.from(String(r.base), 'base64');
-          if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now() };
+          if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now(), tsa: r.final.tsa && typeof r.final.tsa === 'object' ? r.final.tsa : undefined };
         } catch (_) { continue; }
         for (const f of Array.isArray(r.firme) ? r.firme : []) {
           if (!f || !f.email) continue;

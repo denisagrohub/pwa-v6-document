@@ -31,6 +31,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
+const http = require('http');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const PdfLib = require('../server/node_modules/pdf-lib');
@@ -38,7 +39,7 @@ const PdfLib = require('../server/node_modules/pdf-lib');
 for (const f of ['v6-saas-partner.json', 'v6-sign-modelli.json', 'v6-saas-envelope.json',
   'v6-sign-professionisti.json', 'v6-sign-richieste-revisione.json', 'v6-sign-impostazioni.json',
   'v6-sign-impostazioni-sistema.json', 'v6-sign-doc-firmati.json', 'v6-sign-partner-registrati.json',
-  'v6-sign-session-epoch.json']) {
+  'v6-sign-session-epoch.json', 'v6-sign-totp.json', 'v6-sign-audit.json']) {
   fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
 for (const f of fs.readdirSync(os.tmpdir())) {
@@ -81,6 +82,18 @@ const sink = net.createServer((sock) => {
 });
 sink.on('error', () => {});
 sink.listen(SMTP_PORT);
+
+/* TSA finta su loopback (porta fissa, come il sink SMTP): il server figlio la
+ * eredita via V6_TSA_URL e ogni certificato finale deve riportare il timestamp
+ * RFC 3161 ottenuto. Risponde granted (status 0, token vuoto). */
+const TSA_PORT = 3589;
+const corpoTsr = Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00]);
+const tsaFinta = http.createServer((rq, rs) => {
+  rs.writeHead(200, { 'Content-Type': 'application/timestamp-reply' });
+  rs.end(corpoTsr);
+});
+tsaFinta.listen(TSA_PORT, '127.0.0.1');
+process.env.V6_TSA_URL = 'http://127.0.0.1:' + TSA_PORT + '/tsr';
 
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
@@ -219,6 +232,18 @@ function stat(arr) {
     else falliti.push('email: azienda ' + a.tag + ' o firmatario non ha ricevuto il completato');
   }
 
+  /* P2: il timestamp TSA deve risultare ottenuto e l'archivio cifrato su disco. */
+  if (!log.includes('TSA: timestamp RFC 3161 ottenuto')) falliti.push('tsa: nessun timestamp RFC 3161 ottenuto dal server');
+  try {
+    const persistCarico = require('../server/store-persist.js');
+    const docSuDisco = fs.readdirSync(persistCarico.dataDir()).filter((f) => f.startsWith('v6-sign-doc-'));
+    const cifrato = docSuDisco.length > 0 && docSuDisco.every((f) =>
+      fs.readFileSync(path.join(persistCarico.dataDir(), f)).subarray(0, 6).toString('ascii') === 'V6ENC1');
+    if (!cifrato) falliti.push('cifratura: archivio documenti non cifrato su disco (V6ENC1 atteso)');
+  } catch (e) {
+    falliti.push('cifratura: verifica su disco fallita (' + e.message + ')');
+  }
+
   const durata = Date.now() - tInizio;
   console.log('\n--- Riepilogo (' + NUM + ' aziende, ' + durata + 'ms totali) ---');
   console.log('Completate (firma + certificato): ' + aziende.length + '/' + NUM + ' · isolamento: ' + isolamentoOk + '/' + aziende.length + ' · email completato: ' + emailOk + '/' + aziende.length);
@@ -229,6 +254,6 @@ function stat(arr) {
   } else {
     console.log('\nCARICO OK: nessun fallimento');
   }
-  srv.kill(); sink.close();
+  srv.kill(); sink.close(); tsaFinta.close();
   process.exit(falliti.length ? 1 : 0);
-})().catch((e) => { console.error('ERRORE: ' + e.message + '\nlog:\n' + log.slice(-2000)); srv.kill(); sink.close(); process.exit(1); });
+})().catch((e) => { console.error('ERRORE: ' + e.message + '\nlog:\n' + log.slice(-2000)); srv.kill(); sink.close(); tsaFinta.close(); process.exit(1); });

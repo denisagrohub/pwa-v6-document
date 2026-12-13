@@ -242,6 +242,8 @@
         </div>
         <label for="codice-email">Codice ricevuto (valido 10 minuti)</label>
         <input id="codice-email" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6 caratteri">
+        <label for="totp-email" style="margin-top:8px">Codice authenticator <span style="font-weight:normal">(solo se hai attivato la 2FA)</span></label>
+        <input id="totp-email" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="6">
         <button class="btn" id="entra-email" type="button">Entra nella dashboard</button>
       </div>
 
@@ -410,8 +412,9 @@
     btn.disabled = true;
     messaggio('🔐 Verifico il codice…');
     try {
-      await login({ method: 'email', code: code, email: ($('email').value || '').trim() });
+      await login({ method: 'email', code: code, email: ($('email').value || '').trim(), totp: ($('totp-email').value || '').trim() || undefined });
       $('codice-email').value = '';
+      $('totp-email').value = '';
       vaiAllaDashboard();
     } catch (err) {
       messaggio('❌ ' + msgUmano(err.message), 'err');
@@ -436,6 +439,7 @@
   /* Gli errori di accesso arrivano tecnici dal server: qui diventano cosa fare. */
   function msgUmano(msg) {
     var m = String(msg || '');
+    if (/anche il codice dell'app authenticator/i.test(m)) return 'Questo account ha la 2FA attiva: inserisci anche il codice a 6 cifre dell\'app authenticator nel campo dedicato.';
     if (/authenticator/i.test(m)) return 'Codice authenticator non valido: controlla che l\'ora del telefono sia corretta e riprova con il codice attuale.';
     if (/metodo authenticator non configurato/i.test(m)) return 'L\'accesso con authenticator non è attivo su questo server: usa il codice aziendale o via email.';
     if (/codice/i.test(m) && /(non valid|scadut|errato|scorrett)/i.test(m)) return 'Codice errato o scaduto: richiedine uno nuovo, valido 10 minuti.';

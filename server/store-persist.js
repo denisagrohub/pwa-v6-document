@@ -15,6 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const cryptoData = require('./app-crypto.js');
 
 let dirPronta = '';
 
@@ -88,6 +89,37 @@ function salvaBufferAtomico(nome, buf) {
   }
 }
 
+/* Varianti cifrate (AES-256-GCM): per i documenti (PDF), le envelope (link
+ * di firma e token) e il registro partner (webhook secret). In lettura un
+ * file plaintext (scritto prima del modulo) viene accettato e restituito
+ * cosi' com'e': la migrazione a cifratura avviene alla prossima scrittura. */
+function salvaBufferAtomicoCifrato(nome, buf) {
+  const blob = cryptoData.cifraBuffer(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
+  if (!blob) return false;
+  return salvaBufferAtomico(nome, blob);
+}
+
+function leggiBufferCifratoSync(nome, fallbackPath, maxBytes) {
+  const blob = leggiBufferSync(nome, fallbackPath, maxBytes);
+  if (!blob) return null;
+  if (!cryptoData.eCifrato(blob)) return blob;
+  return cryptoData.decifraBuffer(blob);
+}
+
+function salvaJsonCifrato(nome, obj) {
+  return salvaBufferAtomicoCifrato(nome, Buffer.from(JSON.stringify(obj), 'utf8'));
+}
+
+function leggiJsonCifrato(nome, fallbackPath) {
+  const buf = leggiBufferCifratoSync(nome, fallbackPath, 0);
+  if (!buf) return null;
+  try {
+    return JSON.parse(buf.toString('utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
 function rimuovi(nome) {
   try {
     fs.unlinkSync(percorso(nome));
@@ -105,5 +137,9 @@ module.exports = {
   salvaJsonAtomico,
   leggiBufferSync,
   salvaBufferAtomico,
+  salvaBufferAtomicoCifrato,
+  leggiBufferCifratoSync,
+  salvaJsonCifrato,
+  leggiJsonCifrato,
   rimuovi
 };

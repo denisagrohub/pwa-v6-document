@@ -27,6 +27,9 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: true });
 /* Epoch di sessione: senza pulizia un epoch residuo invaliderebbe i token dei test. */
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-session-epoch.json'), { force: true });
+/* P2: segreti 2FA e audit log si ripartono puliti per run deterministici. */
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-totp.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-audit.json'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
@@ -105,6 +108,14 @@ function assert(cond, msg) {
   assert(up.status === 200 && up.json().modello && up.json().modello.stato === 'bozza' && up.json().modello.revisione === null,
     'upload modello -> meta con stato bozza e nessun parere');
   const modelloId = up.json().modello.id;
+
+  /* [B-P2] Cifratura a riposo: i PDF della libreria non stanno in chiaro su disco. */
+  const persistE2e = require('../server/store-persist.js');
+  const modelloSuDisco = persistE2e.percorso('v6-sign-modello-' + modelloId + '.pdf');
+  assert(fs.existsSync(modelloSuDisco) && fs.readFileSync(modelloSuDisco).subarray(0, 6).toString('ascii') === 'V6ENC1',
+    'libreria: il PDF del modello e cifrato su disco (V6ENC1, AES-256-GCM)');
+  const qrLib = await req('GET', '/qrcode-generator.js');
+  assert(qrLib.status === 200 && qrLib.buf.toString('utf8').includes('qrcode'), 'vendor QR code servito localmente (nessuna CDN, coerente con la CSP)');
 
   const list1 = await req('GET', '/api/app/gestione/modelli', null, tok);
   assert(list1.status === 200 && list1.json().modelli.length === 1 && list1.json().modelli[0].id === modelloId,
@@ -256,6 +267,8 @@ function assert(cond, msg) {
     'create -> envelope con 2 link di firma');
   assert(created.json().signers[0].url.includes('#invito='), 'link di firma nel formato atteso');
   const envId = created.json().envelope.id;
+  const envelopeSuDisco = persistE2e.percorso('v6-saas-envelope.json');
+  assert(fs.readFileSync(envelopeSuDisco).subarray(0, 6).toString('ascii') === 'V6ENC1', 'saas: le envelope (token di firma) sono cifrate su disco (V6ENC1)');
 
   const again = await req('POST', '/api/saas/v1/envelopes', envBody, 'v6sk_test123');
   assert(again.status === 200 && again.json().idempotente === true && again.json().envelope.id === envId,
@@ -302,8 +315,11 @@ function assert(cond, msg) {
   assert(myHtml.includes('function msgUmano') && myHtml.includes('Codice errato o scaduto'), 'errori di accesso tradotti in My V6 Sign');
   assert(myHtml.includes('m-totp') && myHtml.includes('entra-totp') && myHtml.includes('codice-totp')
     && myHtml.includes("method: 'totp'"), 'accesso con app authenticator (TOTP) in My V6 Sign');
+  assert(myHtml.includes('totp-email'), 'login email My V6 Sign: campo opzionale per il codice authenticator (2FA)');
   const dashRev = dash.buf.toString('utf8');
   assert(dashRev.includes('sys-revoca') && dashRev.includes('revoca-sessioni'), 'bottone esci da tutti i dispositivi in dashboard (console sistema)');
+  assert(dashRev.includes('caricaTotp') && dashRev.includes('totp-widget') && dashRev.includes('Audit di sistema'),
+    'dashboard: widget 2FA con QR code e blocco audit di sistema');
   const partnerTema = await req('GET', '/partner.html');
   assert(partnerTema.status === 200 && partnerTema.buf.toString('utf8').includes('#070d1a'), 'tema enterprise navy/oro anche su /partner.html');
   const rev = await req('GET', '/revisione.html');
@@ -472,6 +488,21 @@ function assert(cond, msg) {
   const sysAz = await req('GET', '/api/app/gestione/sistema', null, tokAz);
   assert(sysAz.status === 403, 'pagina sistema per il tenant -> 403');
 
+  /* [F2] Sicurezza P2: audit di sistema con hash-chain, ispezionabile solo dall'operatore. */
+  const auditNoTok = await req('GET', '/api/app/gestione/audit');
+  assert(auditNoTok.status === 401, 'audit senza token -> 401');
+  const auditAz = await req('GET', '/api/app/gestione/audit', null, tokAz);
+  assert(auditAz.status === 403, 'audit del tenant -> 403 (solo amministrazione V6)');
+  const auditAzVer = await req('GET', '/api/app/gestione/audit/verifica', null, tokAz);
+  assert(auditAzVer.status === 403, 'verifica audit del tenant -> 403');
+  const auditLista = await req('GET', '/api/app/gestione/audit', null, tok);
+  assert(auditLista.status === 200 && auditLista.json().totale >= 10
+    && auditLista.json().voci.some((v) => v.azione === 'registrazione-azienda')
+    && auditLista.json().voci.some((v) => v.azione === 'accesso'),
+    'audit: accessi, registrazioni e gestione registrati con attore, azione e catena');
+  const auditVer = await req('GET', '/api/app/gestione/audit/verifica', null, tok);
+  assert(auditVer.status === 200 && auditVer.json().integrita.ok === true, 'audit: verifica della catena hash -> integra');
+
   /* [F] Piu' aziende insieme: ognuna con i suoi dati, nessuna vede quelli
    * delle altre; l'operatore supervisiona tutto. */
   const NUM_AZ = 5;
@@ -514,6 +545,55 @@ function assert(cond, msg) {
   /* Il tetto anti-abuso della registrazione resta in piedi: 6a richiesta dallo stesso IP -> 429. */
   const regIp = await req('POST', '/api/saas/v1/registrazione', { azienda: 'Multi Troppo S.r.l.', email: 'troppo@multi-e2e.it' }, null, { 'x-forwarded-for': '10.9.0.7' });
   assert(regIp.status === 429, '6a registrazione dallo stesso IP -> 429 (limite anti-abuso)');
+
+  /* [G2] Sicurezza P2: 2FA self-service con QR code. Account dedicato per
+   * non toccare gli altri flussi di login: attivando la 2FA il secondo
+   * fattore diventa obbligatorio per quell'account. */
+  const hdr2fa = { 'x-forwarded-for': '10.9.0.9' };
+  const reg2fa = await req('POST', '/api/saas/v1/registrazione', { azienda: 'DueFA E2E S.r.l.', email: 'duefa@2fa-e2e.it' }, null, hdr2fa);
+  assert(reg2fa.status === 200, 'registrazione azienda per il flusso 2FA');
+  const cod2fa = await req('POST', '/api/app/login/email', { email: 'duefa@2fa-e2e.it' }, null, hdr2fa);
+  assert(cod2fa.status === 200 && cod2fa.json().code, 'codice email per l account 2FA');
+  const login2fa = await req('POST', '/api/app/login', { method: 'email', email: 'duefa@2fa-e2e.it', code: cod2fa.json().code });
+  assert(login2fa.status === 200 && login2fa.json().token, 'login senza 2FA -> token (l account parte senza secondo fattore)');
+  const tok2fa = login2fa.json().token;
+
+  const stato2fa0 = await req('GET', '/api/app/gestione/totp', null, tok2fa);
+  assert(stato2fa0.status === 200 && stato2fa0.json().attivo === false, 'stato 2FA iniziale: non attivo');
+
+  const attiva2fa = await req('POST', '/api/app/gestione/totp/attiva', {}, tok2fa);
+  assert(attiva2fa.status === 200 && /^[A-Z2-7]+=*$/.test(attiva2fa.json().base32) && attiva2fa.json().otpauth.startsWith('otpauth://totp/'),
+    'attivazione 2FA -> segreto base32 + URI otpauth (il QR lo genera il browser dal segreto locale)');
+
+  const confBad2fa = await req('POST', '/api/app/gestione/totp/conferma', { code: '000000' }, tok2fa);
+  assert(confBad2fa.status === 401, 'conferma con codice falso -> 401 (serve un codice reale)');
+
+  const { parseTotpSecret: parse2fa, totpAt: totpAt2fa } = require('../server/app-login.js');
+  const codiceReale2fa = () => totpAt2fa(parse2fa(attiva2fa.json().base32), Math.floor(Date.now() / 30000) * 30);
+  const conf2fa = await req('POST', '/api/app/gestione/totp/conferma', { code: codiceReale2fa() }, tok2fa);
+  assert(conf2fa.status === 200 && conf2fa.json().attivo === true, 'conferma con codice reale -> 2FA attiva');
+  assert(fs.readFileSync(persistE2e.percorso('v6-sign-totp.json')).subarray(0, 6).toString('ascii') === 'V6ENC1',
+    '2FA: i segreti authenticator sono cifrati a riposo (V6ENC1)');
+  const stato2fa1 = await req('GET', '/api/app/gestione/totp', null, tok2fa);
+  assert(stato2fa1.status === 200 && stato2fa1.json().attivo === true, 'stato 2FA: attivo');
+  const attivaDiNuovo = await req('POST', '/api/app/gestione/totp/attiva', {}, tok2fa);
+  assert(attivaDiNuovo.status === 409, 'riattivazione con 2FA gia attiva -> 409');
+
+  const cod2fa2 = await req('POST', '/api/app/login/email', { email: 'duefa@2fa-e2e.it' }, null, hdr2fa);
+  const loginSenza2fa = await req('POST', '/api/app/login', { method: 'email', email: 'duefa@2fa-e2e.it', code: cod2fa2.json().code });
+  assert(loginSenza2fa.status === 401 && loginSenza2fa.json().totpRichiesto === true, 'login senza codice authenticator -> 401 con totpRichiesto');
+
+  const loginCon2fa = await req('POST', '/api/app/login', { method: 'email', email: 'duefa@2fa-e2e.it', code: cod2fa2.json().code, totp: codiceReale2fa() });
+  assert(loginCon2fa.status === 200 && loginCon2fa.json().token, 'login con codice authenticator -> token');
+  const tok2fa2 = loginCon2fa.json().token;
+
+  const disBad2fa = await req('POST', '/api/app/gestione/totp/disattiva', { code: '000000' }, tok2fa2);
+  assert(disBad2fa.status === 401, 'disattivazione con codice sbagliato -> 401');
+  const dis2fa = await req('POST', '/api/app/gestione/totp/disattiva', { code: codiceReale2fa() }, tok2fa2);
+  assert(dis2fa.status === 200 && dis2fa.json().attivo === false, 'disattivazione con codice valido -> 2FA spenta');
+  const cod2fa3 = await req('POST', '/api/app/login/email', { email: 'duefa@2fa-e2e.it' }, null, hdr2fa);
+  const loginDopo2fa = await req('POST', '/api/app/login', { method: 'email', email: 'duefa@2fa-e2e.it', code: cod2fa3.json().code });
+  assert(loginDopo2fa.status === 200 && loginDopo2fa.json().token, 'dopo la disattivazione il login torna a un solo fattore');
 
   /* [G] Sicurezza P1: revoca di tutte le sessioni. Sta in fondo perche'
    * il bump dell'epoch invalida TUTTI i token emessi finora. */

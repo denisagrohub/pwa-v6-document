@@ -1798,7 +1798,113 @@ void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
+console.log('\n[39] Sicurezza P2: cifratura a riposo, audit hash-chain, TSA RFC 3161');
+
+/* Cifratura a riposo (AES-256-GCM) dei dati di V6 Sign. */
+process.env.APP_TOKEN_SECRET = process.env.APP_TOKEN_SECRET || 'segreto-test-p2';
+const crittografia = require('../server/app-crypto.js');
+const segretoPdf = Buffer.from('%PDF-1.4 riservato V6 Sign ' + 'x'.repeat(200));
+const blobP2 = crittografia.cifraBuffer(segretoPdf);
+ok(crittografia.eCifrato(blobP2), 'crypto: il blob prodotto porta il magic V6ENC1');
+ok(Buffer.compare(crittografia.decifraBuffer(blobP2), segretoPdf) === 0, 'crypto: roundtrip cifra/decifra identico');
+ok(!blobP2.toString('latin1').includes('riservato V6'), 'crypto: il ciphertext non contiene il plaintext');
+const blobManomessoP2 = Buffer.from(blobP2);
+blobManomessoP2[blobManomessoP2.length - 1] ^= 0xff;
+ok(crittografia.decifraBuffer(blobManomessoP2) === null, 'crypto: byte manomesso -> decifra null (integrita GCM)');
+ok(crittografia.decifraBuffer(Buffer.from('%PDF-1.4 senza magic')) === null, 'crypto: file senza magic -> null (i legacy li gestisce lo store)');
+ok(crittografia.decifraBuffer(Buffer.alloc(3)) === null, 'crypto: blob troppo corto -> null senza lanciare');
+
+/* Rotazione della chiave: i dati scritti con la chiave di ambiente non si
+ * leggono con la chiave derivata di fallback (il cambio valore della env vale
+ * al riavvio del processo, dove la cache riparte pulita). */
+const encKeyPre = process.env.V6_DATA_ENC_KEY;
+process.env.V6_DATA_ENC_KEY = 'rotazione-test-A';
+const blobA = crittografia.cifraBuffer(segretoPdf);
+ok(Buffer.compare(crittografia.decifraBuffer(blobA), segretoPdf) === 0, 'crypto: cifra/decifra con V6_DATA_ENC_KEY (passphrase -> scrypt)');
+delete process.env.V6_DATA_ENC_KEY;
+ok(crittografia.decifraBuffer(blobA) === null, 'crypto: tornati alla derivazione da APP_TOKEN_SECRET -> null (rotazione richiede il restore)');
+process.env.V6_DATA_ENC_KEY = 'rotazione-test-A';
+ok(Buffer.compare(crittografia.decifraBuffer(blobA), segretoPdf) === 0, 'crypto: tornando alla chiave A i dati tornano leggibili');
+if (encKeyPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encKeyPre;
+ok(Buffer.isBuffer(crittografia.chiaveDati()) && crittografia.chiaveDati().length === 32, 'crypto: fallback di derivazione da APP_TOKEN_SECRET (chiave a 32 byte)');
+
+/* Store-persist con varianti cifrate. */
+ok(persist.salvaJsonCifrato('p2-test.json', { segreto: 's3cr3t-v6', n: [1, 2, 3] }), 'persist: salvaJsonCifrato scrive');
+ok(persist.leggiJsonCifrato('p2-test.json').segreto === 's3cr3t-v6', 'persist: roundtrip JSON cifrato');
+const rawP2 = fs.readFileSync(persist.percorso('p2-test.json'));
+ok(rawP2.subarray(0, 6).toString('ascii') === 'V6ENC1', 'persist: il file su disco inizia con V6ENC1');
+ok(!rawP2.toString('utf8').includes('s3cr3t-v6'), 'persist: il segreto non compare in chiaro nel file su disco');
+const rawManomessoP2 = Buffer.from(rawP2);
+rawManomessoP2[rawManomessoP2.length - 5] ^= 0x41;
+fs.writeFileSync(persist.percorso('p2-manomesso.json'), rawManomessoP2);
+ok(persist.leggiJsonCifrato('p2-manomesso.json') === null, 'persist: file cifrato manomesso -> null');
+fs.writeFileSync(persist.percorso('p2-legacy.json'), JSON.stringify({ legacy: true }));
+ok(persist.leggiJsonCifrato('p2-legacy.json').legacy === true, 'persist: file plaintext scritto prima del modulo -> letto e accettato (migrazione)');
+persist.salvaBufferAtomicoCifrato('p2-test.pdf', segretoPdf);
+ok(Buffer.compare(persist.leggiBufferCifratoSync('p2-test.pdf'), segretoPdf) === 0, 'persist: buffer cifrato roundtrip (PDF della libreria)');
+ok(fs.readFileSync(persist.percorso('p2-test.pdf')).subarray(0, 6).toString('ascii') === 'V6ENC1', 'persist: anche i PDF su disco sono cifrati');
+
+/* Audit log con hash-chain. */
+const auditMod = require('../server/app-audit.js');
+const audSave = [];
+let audClock = 1750000000000;
+const auditA = auditMod.createAudit({ load: [], save: (v) => { audSave.length = 0; audSave.push(...v); }, clock: () => audClock });
+const audV1 = auditA.append('denis@v6impresa.it', 'accesso', { metodo: 'email', ip: '10.0.0.1' });
+const audV2 = auditA.append('denis@v6impresa.it', 'chiave-creata', { partnerId: 'p1' });
+auditA.append('operatore', 'piano-cambiato', { piano: 'starter' });
+ok(audV1.prevHash === auditMod.GENESI && audV2.prevHash === audV1.hash, 'audit: ogni voce incatena la precedente (genesis -> v1 -> v2)');
+ok(auditA.verifica().ok === true && auditA.totale() === 3, 'audit: catena integra su 3 voci');
+const auditB = auditMod.createAudit({ load: audSave, save: () => {}, clock: () => audClock });
+ok(auditB.verifica().ok === true && auditB.totale() === 3, 'audit: la catena sopravvive al roundtrip di persistenza');
+ok(auditB.voci(2).length === 2 && auditB.voci(2)[1].azione === 'piano-cambiato', 'audit: voci(n) ritorna le ultime n');
+const audManomessa = JSON.parse(JSON.stringify(audSave));
+audManomessa[1].azione = 'voce-falsa';
+const auditC = auditMod.createAudit({ load: audManomessa, save: () => {}, clock: () => audClock });
+const audEsitoC = auditC.verifica();
+ok(audEsitoC.ok === false && audEsitoC.rottaA === 2, 'audit: voce manomessa -> rottaA punta alla prima voce corrotta');
+const auditD = auditMod.createAudit({ load: [], save: () => {}, clock: () => audClock, max: 5 });
+for (let i = 0; i < 12; i++) auditD.append('attore', 'evento-' + i, null);
+ok(auditD.totale() === 5 && auditD.verifica().ok === true, 'audit: tetto max voci rispettato con catena integra');
+
+/* TSA RFC 3161 (async, TSA finta su loopback). */
+const p2Async = (async () => {
+  const tsaMod = require('../server/app-tsa.js');
+  const tsq = tsaMod.costruisciRichiesta(Buffer.from('documento da timbrare'));
+  ok(tsq[0] === 0x30 && tsq.includes(tsaMod.SHA256_OID), 'tsa: TimeStampReq DER con OID sha256');
+  ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])).stato === 0, 'tsa: status granted letto dal TimeStampResp');
+  ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])).stato === 2, 'tsa: status rejection letto');
+  ok(tsaMod.leggiStatus(Buffer.from('non-der')) === null, 'tsa: risposta non DER -> null senza lanciare');
+
+  const tsaUrlPre = process.env.V6_TSA_URL;
+  const caPre = process.env.V6_TSA_CA_PEM;
+  delete process.env.V6_TSA_URL;
+  ok((await tsaMod.richiediTimestamp(Buffer.from('x'))).reason === 'non-configurato', 'tsa: senza V6_TSA_URL la richiesta e disattivata (fail-open)');
+
+  const httpP2 = require('http');
+  const corpoTsr = Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00, 0x30, 0x02, 0x04, 0x00]);
+  const tsaFinta = httpP2.createServer((rq, rs) => {
+    if (rq.url === '/rifiuta') { rs.writeHead(200, { 'Content-Type': 'application/timestamp-reply' }); rs.end(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])); return; }
+    if (rq.url === '/errore') { rs.writeHead(500); rs.end('boom'); return; }
+    rs.writeHead(200, { 'Content-Type': 'application/timestamp-reply' });
+    rs.end(corpoTsr);
+  });
+  await new Promise((r) => tsaFinta.listen(0, '127.0.0.1', r));
+  const portaTsa = tsaFinta.address().port;
+  process.env.V6_TSA_URL = 'http://127.0.0.1:' + portaTsa + '/tsr';
+  const esitoTsa = await tsaMod.richiediTimestamp(Buffer.from('documento'));
+  ok(esitoTsa.ok === true && Buffer.isBuffer(esitoTsa.tsr) && esitoTsa.tsaUrl === process.env.V6_TSA_URL, 'tsa: risposta granted -> token TSR conservato');
+  process.env.V6_TSA_URL = 'http://127.0.0.1:' + portaTsa + '/rifiuta';
+  ok((await tsaMod.richiediTimestamp(Buffer.from('documento'))).reason === 'tsa-rifiuta', 'tsa: status rejection -> tsa-rifiuta senza lanciare');
+  process.env.V6_TSA_URL = 'http://127.0.0.1:' + portaTsa + '/errore';
+  ok((await tsaMod.richiediTimestamp(Buffer.from('documento'))).reason === 'stato-500', 'tsa: errore HTTP -> stato-500 senza lanciare');
+  delete process.env.V6_TSA_CA_PEM;
+  ok(tsaMod.verificaTsr(esitoTsa.tsr, Buffer.from('documento')).reason === 'ca-mancante', 'tsa: verifica del token senza CA -> ca-mancante (il token resta conservato)');
+  tsaFinta.close();
+  if (tsaUrlPre === undefined) delete process.env.V6_TSA_URL; else process.env.V6_TSA_URL = tsaUrlPre;
+  if (caPre === undefined) delete process.env.V6_TSA_CA_PEM; else process.env.V6_TSA_CA_PEM = caPre;
+})();
+
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
