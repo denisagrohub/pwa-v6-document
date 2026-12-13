@@ -12,6 +12,7 @@ const crypto = require('crypto');
 
 const API_KEY_PREFIX = 'v6at_';
 const TOKEN_CORSISTA_PREFIX = 'v6atc_';
+const TOKEN_DOCENTE_PREFIX = 'v6atd_';
 const WEBHOOK_SECRET_PREFIX = 'v6wh_';
 const SESSIONI_MAX_PER_PIATTAFORMA = 100;
 const CORSISTI_MAX = 100;
@@ -37,6 +38,12 @@ const WEBHOOK_EVENTI = ['sessione.creata', 'checkpoint.mancato', 'sessione.chius
 const SFIDA_TTL_MS = 5 * 60000;
 const FRAMES_MIN = 2;
 const FRAMES_MAX = 5;
+/* Registro dei corsi: il docente firma i 5 momenti del registro cartaceo
+ * (in ordine, non si salta nessuno), ogni corsista firma la propria riga
+ * (entrata e uscita). Ogni firma e' una voce della catena di hash: il
+ * registro e' a prova di manipolazione e verificabile come le evidenze. */
+const MOMENTI_DOCENTE = ['entrata', 'inizio', 'pausa_entrata', 'pausa_uscita', 'uscita'];
+const MOMENTI_CORSISTA = ['entrata', 'uscita'];
 const FLAG_UP = 0x01;
 const FLAG_UV = 0x04;
 const FLAG_AT = 0x40;
@@ -169,6 +176,7 @@ function randomHex(bytes) { return crypto.randomBytes(bytes).toString('hex'); }
 
 function idSessione() { return 'at' + randomHex(10); }
 function tokenCorsista() { return TOKEN_CORSISTA_PREFIX + randomHex(24); }
+function tokenDocente() { return TOKEN_DOCENTE_PREFIX + randomHex(24); }
 
 /* ---------- Convenzione unica della catena di hash ----------
  * L'hash di una voce e' SEMPRE calcolato con (prev, n, ts, tipo, dettaglio)
@@ -238,13 +246,31 @@ function validateSessioneInput(input) {
   if (!Number.isFinite(sogliaPercentuale) || sogliaPercentuale < 1 || sogliaPercentuale > 100) {
     return { ok: false, stato: 400, codice: 'soglia_non_valida', error: 'sogliaPercentuale deve essere un numero da 1 a 100' };
   }
+  /* Docente opzionale (firmatario del registro): per gli enti Meet/Zoom e'
+   * l'ORGANIZER dell'ICS, per le piattaforme API arriva nel corpo. */
+  let docente = null;
+  if (v.docente !== undefined && v.docente !== null) {
+    const nomeD = String((v.docente && v.docente.nome) || '').trim();
+    const emailD = String((v.docente && v.docente.email) || '').trim().toLowerCase();
+    if (nomeD.length < 2 || nomeD.length > CORSISTA_NOME_MAX) {
+      return { ok: false, stato: 400, codice: 'docente_non_valido', error: 'Nome docente non valido (2-' + CORSISTA_NOME_MAX + ' caratteri)' };
+    }
+    if (emailD && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailD)) {
+      return { ok: false, stato: 400, codice: 'docente_non_valido', error: 'Email docente non valida: ' + emailD.slice(0, 60) };
+    }
+    docente = { nome: nomeD, email: emailD };
+  }
+  /* Impostazione del corso: le firme dei corsisti sul registro si possono
+   * disattivare (webinar, meeting interni): la presenza resta provata
+   * dalle evidenze, il docente firma comunque i 5 momenti. */
+  const firmeCorsisti = v.firmeCorsisti === undefined ? true : v.firmeCorsisti === true;
   const webhookUrl = String(v.webhookUrl || '').trim();
   if (webhookUrl && webhookUrl.length > 500) {
     return { ok: false, stato: 400, codice: 'webhook_non_valido', error: 'webhookUrl troppo lungo (max 500)' };
   }
   return {
     ok: true,
-    valore: { corso, inizioAt, fineAt, corsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true }
+    valore: { corso, inizioAt, fineAt, corsisti, docente, firmeCorsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true }
   };
 }
 
@@ -264,7 +290,9 @@ function createSessioniStore(opts) {
       createdAt: s.createdAt, segreto: s.segreto, checkpoints: s.checkpoints,
       catena: s.catena, evidenze: s.evidenze, esiti: s.esiti, chiusaAt: s.chiusaAt || null,
       tokensHash: s.tokensHash || [], firmeUltimo: s.firmeUltimo || [], allarmiN: s.allarmiN || [],
-      credenziali: s.credenziali || [], sfide: s.sfide || []
+      credenziali: s.credenziali || [], sfide: s.sfide || [],
+      docente: s.docente || null, docenteTokenHash: s.docenteTokenHash || null, firme: s.firme || [],
+      firmeCorsisti: s.firmeCorsisti !== false
     };
   }
 
@@ -306,7 +334,11 @@ function createSessioniStore(opts) {
         firmeUltimo: Array.isArray(r.firmeUltimo) ? r.firmeUltimo : [],
         allarmiN: Array.isArray(r.allarmiN) ? r.allarmiN : [],
         credenziali: Array.isArray(r.credenziali) ? r.credenziali : [],
-        sfide: Array.isArray(r.sfide) ? r.sfide : []
+        sfide: Array.isArray(r.sfide) ? r.sfide : [],
+        docente: (r.docente && typeof r.docente === 'object') ? r.docente : null,
+        docenteTokenHash: String(r.docenteTokenHash || '') || null,
+        firme: Array.isArray(r.firme) ? r.firme : [],
+        firmeCorsisti: r.firmeCorsisti !== false
       });
       n++;
     }
@@ -439,6 +471,9 @@ function createAttendEngine(opts) {
       tolleranzaMin: s.tolleranzaMin,
       sogliaPercentuale: s.sogliaPercentuale,
       verificaIdentita: s.verificaIdentita === true,
+      docente: s.docente || null,
+      firmeCorsisti: s.firmeCorsisti !== false,
+      firme: (s.firme || []).map((f) => ({ ruolo: f.ruolo, momento: f.momento, corsistaId: f.corsistaId || null, nome: f.nome, ts: f.ts, catenaN: f.catenaN })),
       checkpoints: s.checkpoints.map((c) => ({ n: c.n, ts: c.ts, catenaN: c.catenaN, catenaTs: c.catenaTs })),
       corsisti: s.corsisti.map((c) => vistaCorsista(s, c)),
       catenaLunghezza: s.catena.length,
@@ -483,15 +518,26 @@ function createAttendEngine(opts) {
       catena: [],
       evidenze: [],
       esiti: [],
-      chiusaAt: null
+      chiusaAt: null,
+      docente: v.valore.docente,
+      docenteTokenHash: null,
+      firme: [],
+      firmeCorsisti: v.valore.firmeCorsisti
     };
     pushVoce(s, 'genesi', JSON.stringify({ corso: s.corso, inizioAt: s.inizioAt, fineAt: s.fineAt, corsisti: s.corsisti.length }));
     /* I token raw dei corsista tornano UNA volta sola: al server serve per
      * costruire i link PWA, al motore resta solo l'hash. */
     const tokens = s.corsisti.map((c) => ({ id: c.id, nome: c.nome, token: tokenCorsista() }));
     s.tokensHash = tokens.map((t) => ({ corsistaId: t.id, tokenHash: sha256hex(t.token) }));
+    /* Il token del docente vale come la penna del registro: raw una volta
+     * sola in risposta alla creazione, al motore resta solo l'hash. */
+    let docenteToken = null;
+    if (s.docente) {
+      docenteToken = tokenDocente();
+      s.docenteTokenHash = sha256hex(docenteToken);
+    }
     store.aggiungi(s);
-    return { ok: true, sessione: vista(s), tokens, webhook: WEBHOOK_EVENTI[0] };
+    return { ok: true, sessione: vista(s), tokens, docenteToken, webhook: WEBHOOK_EVENTI[0] };
   }
 
   function autenticaToken(tokenRaw) {
@@ -503,6 +549,94 @@ function createAttendEngine(opts) {
       if (t) return { ok: true, sessione: s, corsistaId: t.corsistaId };
     }
     return { ok: false, stato: 401, codice: 'token_non_valido', error: 'Token corsista non valido' };
+  }
+
+  function autenticaDocente(tokenRaw) {
+    const token = String(tokenRaw || '').trim();
+    if (!token.startsWith(TOKEN_DOCENTE_PREFIX)) return { ok: false, stato: 401, codice: 'token_docente_non_valido', error: 'Token docente non valido' };
+    const tokenHash = sha256hex(token);
+    const s = store.tutte().find((x) => x.docenteTokenHash === tokenHash);
+    if (!s) return { ok: false, stato: 401, codice: 'token_docente_non_valido', error: 'Token docente non valido' };
+    return { ok: true, sessione: s };
+  }
+
+  /* ---------- Registro dei corsi (firme in catena) ---------- */
+
+  function dentroFinestra(s, t) {
+    const margine = s.tolleranzaMin * 60000;
+    return t >= s.inizioAt - margine && t <= s.fineAt + margine * RITARDO_MOLTIPLICATORE;
+  }
+
+  function firmaVoce(s, ruolo, momento, attoreId, nome, ts) {
+    const voce = pushVoce(s, 'firma_registro', JSON.stringify({ ruolo, momento, attore: attoreId }), ts);
+    const firma = { ruolo, momento, nome, ts, catenaN: voce.n, catenaTs: voce.ts };
+    if (attoreId) firma.corsistaId = attoreId;
+    s.firme.push(firma);
+    store.persist();
+    return firma;
+  }
+
+  function firmaRegistroDocente(tokenRaw, momento) {
+    const a = autenticaDocente(tokenRaw);
+    if (!a.ok) return a;
+    const s = a.sessione;
+    const m = String(momento || '').trim();
+    if (!MOMENTI_DOCENTE.includes(m)) {
+      return { ok: false, stato: 400, codice: 'momento_non_valido', error: 'Momento non valido: usa ' + MOMENTI_DOCENTE.join(', ') };
+    }
+    const t = nowFn();
+    if (s.status === 'chiusa') {
+      return { ok: false, stato: 409, codice: 'sessione_chiusa', error: 'Sessione gia\u2019 chiusa: il registro non accetta firme' };
+    }
+    if (!dentroFinestra(s, t)) {
+      return { ok: false, stato: 409, codice: 'fuori_finestra', error: 'Firma fuori dalla finestra della sessione' };
+    }
+    const precedenti = s.firme.filter((f) => f.ruolo === 'docente').map((f) => f.momento);
+    if (precedenti.includes(m)) {
+      return { ok: false, stato: 409, codice: 'momento_gia_firmato', error: 'Momento gia\u2019 firmato' };
+    }
+    /* L'ordine del registro cartaceo non si salta: per firmare un momento
+     * devono esistere tutti i precedenti. */
+    for (let i = 0; i < MOMENTI_DOCENTE.indexOf(m); i++) {
+      if (!precedenti.includes(MOMENTI_DOCENTE[i])) {
+        return { ok: false, stato: 409, codice: 'ordine_non_valido', error: 'Prima firma: ' + MOMENTI_DOCENTE[i] };
+      }
+    }
+    const firma = firmaVoce(s, 'docente', m, null, s.docente.nome, t);
+    return { ok: true, firma, catenaLunghezza: s.catena.length };
+  }
+
+  function firmaRegistroCorsista(tokenRaw, momento) {
+    const a = autenticaToken(tokenRaw);
+    if (!a.ok) return a;
+    const s = a.sessione;
+    const m = String(momento || '').trim();
+    if (!MOMENTI_CORSISTA.includes(m)) {
+      return { ok: false, stato: 400, codice: 'momento_non_valido', error: 'Momento non valido: usa ' + MOMENTI_CORSISTA.join(', ') };
+    }
+    const t = nowFn();
+    if (s.status === 'chiusa') {
+      return { ok: false, stato: 409, codice: 'sessione_chiusa', error: 'Sessione gia\u2019 chiusa: il registro non accetta firme' };
+    }
+    if (!dentroFinestra(s, t)) {
+      return { ok: false, stato: 409, codice: 'fuori_finestra', error: 'Firma fuori dalla finestra della sessione' };
+    }
+    if (s.firmeCorsisti === false) {
+      return { ok: false, stato: 403, codice: 'firme_corsisti_disattivate', error: 'Per questo corso le firme dei corsisti non sono attive' };
+    }
+    const mie = s.firme.filter((f) => f.ruolo === 'corsista' && f.corsistaId === a.corsistaId);
+    if (mie.some((f) => f.momento === m)) {
+      return { ok: false, stato: 409, codice: 'firma_gia_presente', error: 'Hai gia\u2019 firmato questo momento' };
+    }
+    if (m === 'entrata' && !s.firme.some((f) => f.ruolo === 'docente' && f.momento === 'entrata')) {
+      return { ok: false, stato: 409, codice: 'aula_non_aperta', error: 'Il docente non ha ancora firmato l\u2019entrata' };
+    }
+    if (m === 'uscita' && !mie.some((f) => f.momento === 'entrata')) {
+      return { ok: false, stato: 409, codice: 'entrata_mancante', error: 'Prima firma l\u2019entrata' };
+    }
+    const c = s.corsisti.find((x) => x.id === a.corsistaId);
+    const firma = firmaVoce(s, 'corsista', m, a.corsistaId, c ? c.nome : '', t);
+    return { ok: true, firma, catenaLunghezza: s.catena.length };
   }
 
   function statoCorsista(tokenRaw) {
@@ -534,6 +668,13 @@ function createAttendEngine(opts) {
       io: vistaCorsista(s, c),
       identita,
       sfida,
+      registro: s.docente ? {
+        docente: s.docente.nome,
+        attivo: s.firmeCorsisti !== false,
+        momenti: MOMENTI_CORSISTA,
+        mieFirme: s.firme.filter((f) => f.ruolo === 'corsista' && f.corsistaId === a.corsistaId).map((f) => ({ momento: f.momento, ts: f.ts })),
+        docenteFirme: s.firme.filter((f) => f.ruolo === 'docente').map((f) => ({ momento: f.momento, ts: f.ts }))
+      } : null,
       prossimo: prossimo ? { n: prossimo.n, ts: prossimo.ts, scadenzaTs: prossimo.ts + s.tolleranzaMin * 60000 * RITARDO_MOLTIPLICATORE, apertoDa: prossimo.ts - s.tolleranzaMin * 60000 } : null,
       serverTs: ora
     };
@@ -777,6 +918,11 @@ function createAttendEngine(opts) {
         checkpointTotali: s.checkpoints.length,
         sogliaPercentuale: s.sogliaPercentuale,
         catena,
+        registro: {
+          docente: s.docente || null,
+          firmeCorsisti: s.firmeCorsisti !== false,
+          firme: (s.firme || []).map((f) => ({ ruolo: f.ruolo, momento: f.momento, corsistaId: f.corsistaId || null, nome: f.nome, ts: f.ts }))
+        },
         corsisti: esiti.map((e) => ({
           id: e.corsistaId, nome: e.nome, presenti: e.presenti, inRitardo: e.inRitardo,
           totali: e.totali, continuita: e.continuita, esito: e.esito
@@ -862,6 +1008,91 @@ function createAttendEngine(opts) {
     }
   }
 
+  /* ---------- Registro dei corsi PDF (pdf-lib opzionale) ----------
+   * Il foglio firma: le 5 firme del docente, la griglia dei corsisti
+   * (entrata/uscita firmate o sola esito se le firme corsisti sono
+   * disattivate), catenaHead stampata per la verifica. */
+  async function generaRegistroPdf(partnerId, id) {
+    const s = store.get(id);
+    if (!s || s.partnerId !== String(partnerId || '')) {
+      return { ok: false, stato: 404, codice: 'sessione_non_trovata', error: 'Sessione non trovata' };
+    }
+    if (s.status !== 'chiusa') {
+      return { ok: false, stato: 409, codice: 'sessione_non_chiusa', error: 'Il registro esiste solo per sessioni chiuse' };
+    }
+    let pdfLib;
+    try { pdfLib = require('pdf-lib'); } catch (_) {
+      return { ok: false, stato: 503, codice: 'pdf_lib_assente', error: 'pdf-lib non installata sul server' };
+    }
+    const { PDFDocument, StandardFonts, rgb } = pdfLib;
+    const doc = await PDFDocument.create();
+    const epoca = new Date(0);
+    doc.setCreationDate(epoca);
+    doc.setModificationDate(epoca);
+    const fontTitolo = await doc.embedFont(StandardFonts.HelveticaBold);
+    const fontTesto = await doc.embedFont(StandardFonts.Helvetica);
+    const nero = rgb(0.1, 0.15, 0.27);
+    const grigio = rgb(0.4, 0.42, 0.5);
+    const fmtTs = (ts) => ts ? new Date(ts).toISOString().replace('T', ' ').slice(0, 19) : '-';
+    const firmeDocente = (s.firme || []).filter((f) => f.ruolo === 'docente');
+    const firmeMappa = {};
+    for (const f of (s.firme || [])) {
+      if (f.ruolo === 'corsista') firmeMappa[f.corsistaId + '|' + f.momento] = f.ts;
+    }
+    const catenaHead = s.catena.length ? s.catena[s.catena.length - 1].hash : null;
+    let pagina = doc.addPage([595.28, 841.89]);
+    let y = 770;
+    const intestazione = () => {
+      pagina.drawText('V6 Attend', { x: 60, y, size: 24, font: fontTitolo, color: nero });
+      pagina.drawText('Registro dei corsi', { x: 60, y: y - 32, size: 16, font: fontTitolo, color: nero });
+      y -= 64;
+      const dati = [
+        ['Corso', s.corso],
+        ['Docente', s.docente ? s.docente.nome + (s.docente.email ? ' <' + s.docente.email + '>' : '') : '(non indicato)'],
+        ['Sessione', s.id],
+        ['Chiusa il', new Date(s.chiusaAt).toISOString().replace('T', ' ').slice(0, 19)]
+      ];
+      for (const [etichetta, valore] of dati) {
+        pagina.drawText(etichetta + ':', { x: 60, y, size: 11, font: fontTesto, color: grigio });
+        pagina.drawText(String(valore).slice(0, 70), { x: 200, y, size: 11, font: fontTesto, color: nero });
+        y -= 20;
+      }
+      y -= 8;
+    };
+    intestazione();
+    pagina.drawText('Firme del docente', { x: 60, y, size: 12, font: fontTitolo, color: nero });
+    y -= 18;
+    for (const momento of MOMENTI_DOCENTE) {
+      const f = firmeDocente.find((x) => x.momento === momento);
+      pagina.drawText((f ? '[x] ' : '[ ] ') + momento.replace('_', ' '), { x: 70, y, size: 10, font: fontTesto, color: f ? nero : grigio });
+      pagina.drawText(fmtTs(f && f.ts), { x: 300, y, size: 10, font: fontTesto, color: grigio });
+      y -= 16;
+    }
+    y -= 14;
+    pagina.drawText('Corsisti', { x: 60, y, size: 12, font: fontTitolo, color: nero });
+    y -= 18;
+    pagina.drawText('Nome', { x: 70, y, size: 10, font: fontTitolo, color: nero });
+    pagina.drawText('Esito', { x: 300, y, size: 10, font: fontTitolo, color: nero });
+    pagina.drawText('Entrata', { x: 380, y, size: 10, font: fontTitolo, color: nero });
+    pagina.drawText('Uscita', { x: 480, y, size: 10, font: fontTitolo, color: nero });
+    y -= 16;
+    for (const es of (s.esiti || [])) {
+      if (y < 80) { pagina = doc.addPage([595.28, 841.89]); y = 780; }
+      pagina.drawText(String(es.nome).slice(0, 34), { x: 70, y, size: 10, font: fontTesto, color: nero });
+      pagina.drawText(es.esito.toUpperCase(), { x: 300, y, size: 10, font: fontTesto, color: grigio });
+      pagina.drawText(fmtTs(firmeMappa[es.corsistaId + '|entrata']), { x: 380, y, size: 9, font: fontTesto, color: grigio });
+      pagina.drawText(fmtTs(firmeMappa[es.corsistaId + '|uscita']), { x: 480, y, size: 9, font: fontTesto, color: grigio });
+      y -= 16;
+    }
+    y -= 18;
+    pagina.drawText('Verifica di integrita\u2019', { x: 60, y, size: 11, font: fontTitolo, color: nero });
+    pagina.drawText('Catena (head): ' + String(catenaHead || '').slice(0, 64), { x: 60, y: y - 16, size: 8, font: fontTesto, color: grigio });
+    pagina.drawText('Le firme del registro sono voci della catena di hash (HMAC-SHA256),', { x: 60, y: y - 32, size: 8, font: fontTesto, color: grigio });
+    pagina.drawText('verificabili con l\u2019endpoint di verifica della piattaforma.', { x: 60, y: y - 44, size: 8, font: fontTesto, color: grigio });
+    const bytes = await doc.save();
+    return { ok: true, bytes, nomeFile: 'registro-' + s.id + '.pdf' };
+  }
+
   /* ---------- Attestato di presenza PDF (pdf-lib opzionale) ---------- */
   async function generaAttestatoPdf(partnerId, id, corsistaId) {
     const s = store.get(id);
@@ -881,6 +1112,11 @@ function createAttendEngine(opts) {
     }
     const { PDFDocument, StandardFonts, rgb } = pdfLib;
     const doc = await PDFDocument.create();
+    /* Data di creazione fissa: lo stesso attestato rigenerato deve essere
+     * byte-identico (il determinismo fa parte della verifica). */
+    const epoca = new Date(0);
+    doc.setCreationDate(epoca);
+    doc.setModificationDate(epoca);
     const pagina = doc.addPage([595.28, 841.89]);
     const fontTitolo = await doc.embedFont(StandardFonts.HelveticaBold);
     const fontTesto = await doc.embedFont(StandardFonts.Helvetica);
@@ -930,6 +1166,8 @@ function createAttendEngine(opts) {
     registraImporto,
     chiudi,
     salvaFirmeUltimo,
+    firmaRegistroDocente,
+    firmaRegistroCorsista,
     verificaEsito,
     verificaCatena(partnerId, id) {
       const s = store.get(id);
@@ -937,11 +1175,12 @@ function createAttendEngine(opts) {
       return { ok: true, verifica: verificaCatena(s) };
     },
     generaAttestatoPdf,
+    generaRegistroPdf,
     WEBHOOK_EVENTI,
     COSTANTI: {
-      API_KEY_PREFIX, TOKEN_CORSISTA_PREFIX, WEBHOOK_SECRET_PREFIX,
+      API_KEY_PREFIX, TOKEN_CORSISTA_PREFIX, TOKEN_DOCENTE_PREFIX, WEBHOOK_SECRET_PREFIX,
       SESSIONI_MAX_PER_PIATTAFORMA, CORSISTI_MAX, CHECKPOINT_MAX, FOTO_MAX_BYTES,
-      FRAMES_MIN, FRAMES_MAX, SFIDA_TTL_MS
+      FRAMES_MIN, FRAMES_MAX, SFIDA_TTL_MS, MOMENTI_DOCENTE, MOMENTI_CORSISTA
     },
     registraCredenziale,
   };
@@ -950,6 +1189,9 @@ function createAttendEngine(opts) {
 module.exports = {
   API_KEY_PREFIX,
   TOKEN_CORSISTA_PREFIX,
+  TOKEN_DOCENTE_PREFIX,
+  MOMENTI_DOCENTE,
+  MOMENTI_CORSISTA,
   WEBHOOK_SECRET_PREFIX,
   WEBHOOK_EVENTI,
   FOTO_MAX_BYTES,

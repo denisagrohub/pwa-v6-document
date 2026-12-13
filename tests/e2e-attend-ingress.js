@@ -123,7 +123,8 @@ const CSV_PRESENZE = [
   const dt = new Date(sess.inizioAt);
   const offsetOk = Math.abs(dt.getTime() - Date.now() - 2 * 86400000) < 86400000;
   ok(offsetOk, 'orario futuro a ~2 giorni interpretato col fuso locale (' + inizioIso + ')');
-  ok(sess.corsisti.length === 3 && sess.corsisti.some((c) => c.email === 'corsi@umana.it'), 'partecipanti + organizer come corsisti (CN → nome)');
+  ok(sess.corsisti.length === 2 && !sess.corsisti.some((c) => c.email === 'corsi@umana.it'), 'organizer = docente (fuori dai corsisti), corsisti = 2 ATTENDEE (CN → nome)');
+  ok(sess.docente && sess.docente.email === 'corsi@umana.it' && sess.docente.nome === 'Umana Formazione', 'docente riconosciuto dall’ORGANIZER (CN → nome)');
   ok(sess.verificaIdentita === true, 'verificaIdentita propagata dall\u2019import');
   ok(!JSON.stringify(importa.json).includes('tokenHash'), 'nessun tokenHash in risposta');
   const tokensUmana = importa.json.create[0].tokens;

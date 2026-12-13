@@ -184,8 +184,13 @@ function parseIcs(testo) {
       if (m && emailValida(m[1].toLowerCase())) {
         const email = m[1].toLowerCase();
         const cn = prop.parametri.CN || email.split('@')[0].replace(/[._-]+/g, ' ');
-        if (!corrente.partecipanti.some((p) => p.email === email)) {
-          corrente.partecipanti.push({ email, nome: cn.slice(0, 120) });
+        const gia = corrente.partecipanti.find((p) => p.email === email);
+        if (gia) {
+          /* L'organizzatore è il docente: marcato anche se l'ATTENDEE
+           * (stesso indirizzo) è arrivato prima. */
+          if (prop.nome === 'ORGANIZER') gia.organizzatore = true;
+        } else {
+          corrente.partecipanti.push({ email, nome: cn.slice(0, 120), organizzatore: prop.nome === 'ORGANIZER' });
         }
       }
     }

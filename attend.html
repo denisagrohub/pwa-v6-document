@@ -63,6 +63,15 @@
           <p class="hint" id="cam-hint">La foto vale come evidenza di presenza: viene firmata e registrata nella catena.</p>
         </div>
         <div id="att-lista"></div>
+        <div id="att-registro" class="att-check hidden">
+          <strong>✍ Firma del registro</strong>
+          <div class="meta" id="registro-docente"></div>
+          <div class="row">
+            <button id="btn-firma-entrata" class="btn btn-primary">Firma entrata</button>
+            <button id="btn-firma-uscita" class="btn btn-gold">Firma uscita</button>
+          </div>
+          <p class="hint" id="registro-stato"></p>
+        </div>
         <div id="att-badge-wrap" class="hidden">
           <span class="att-badge" id="att-badge"></span>
         </div>
@@ -329,6 +338,7 @@
 
       var daLegare = stato.identita && !stato.identita.registrata;
       $('att-bind').classList.toggle('hidden', !daLegare);
+      disegnaRegistro();
       var prossimo = stato.prossimo;
       if (s.status === 'attiva' && prossimo && !daLegare) {
         $('att-prossimo').classList.remove('hidden');
@@ -351,9 +361,48 @@
       }
     }
 
+    function disegnaRegistro() {
+      var reg = stato && stato.registro;
+      var s = stato && stato.sessione;
+      if (!reg || !reg.attivo || !s || s.status !== 'attiva') {
+        $('att-registro').classList.add('hidden');
+        return;
+      }
+      $('att-registro').classList.remove('hidden');
+      $('registro-docente').textContent = 'Il docente ' + reg.docente + ' firma il registro del corso: firma anche tu la tua riga.';
+      var mie = {};
+      reg.mieFirme.forEach(function (f) { mie[f.momento] = f.ts; });
+      var docenteEnt = reg.docenteFirme.some(function (f) { return f.momento === 'entrata'; });
+      $('btn-firma-entrata').disabled = !!mie.entrata || !docenteEnt;
+      $('btn-firma-uscita').disabled = !!mie.uscita || !mie.entrata;
+      var parti = [];
+      if (mie.entrata) parti.push('entrata firmata');
+      if (mie.uscita) parti.push('uscita firmata');
+      $('registro-stato').textContent = parti.length ? parti.join(' \u2014 ') + '.' : (docenteEnt ? 'Firma la tua entrata.' : 'In attesa della firma del docente.');
+    }
+
+    function firmaRegistro(momento, btn) {
+      if (!stato) return Promise.resolve();
+      btn.disabled = true;
+      return apiPost('/api/v1/attend/corsista/' + encodeURIComponent(token) + '/firma', { momento: momento }).then(function (r) {
+        if (!r.body.ok) {
+          $('registro-stato').textContent = (r.body && r.body.error) || 'Firma non riuscita.';
+          btn.disabled = false;
+          return;
+        }
+        $('registro-stato').textContent = 'Firma "' + momento + '" registrata.';
+        return carica(token);
+      }).catch(function () {
+        btn.disabled = false;
+        $('registro-stato').textContent = 'Rete non disponibile: riprova.';
+      });
+    }
+
     $('btn-cam').addEventListener('click', apriCamera);
     $('btn-scatto').addEventListener('click', scattaEInvia);
     $('btn-bind').addEventListener('click', registraPasskey);
+    $('btn-firma-entrata').addEventListener('click', function () { firmaRegistro('entrata', this); });
+    $('btn-firma-uscita').addEventListener('click', function () { firmaRegistro('uscita', this); });
     $('btn-token').addEventListener('click', function () {
       var t = $('att-token').value.trim();
       if (t) carica(t);

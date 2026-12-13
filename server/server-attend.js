@@ -562,7 +562,7 @@ async function route(req, res) {
       if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
       const s = store.get(r.sessione.id);
       inviaWebhook(s, 'sessione.creata', { checkpointCount: r.sessione.checkpointCount, corsisti: r.sessione.corsisti.length });
-      const risposta = { ok: true, sessione: r.sessione, tokens: r.tokens };
+      const risposta = { ok: true, sessione: r.sessione, tokens: r.tokens, docenteToken: r.docenteToken || null };
       if (chiaveIdem) {
         idempotenza[chiaveIdem] = { partnerId: auth.piattaforma.id, corpoHash: ingress.hashFile(JSON.stringify(corpo)), risposta, createdAt: Date.now() };
         const chiavi = Object.keys(idempotenza);
@@ -608,6 +608,11 @@ async function route(req, res) {
         if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
         return sendPdf(res, r.bytes, r.nomeFile);
       }
+      if (req.method === 'GET' && azione === 'registro') {
+        const r = await engine.generaRegistroPdf(auth.piattaforma.id, id);
+        if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
+        return sendPdf(res, r.bytes, r.nomeFile);
+      }
       if (req.method === 'POST' && azione === 'presenze-video') {
         const s = store.get(id);
         if (!s || s.partnerId !== auth.piattaforma.id) return sendJson(res, 404, { ok: false, codice: 'sessione_non_trovata', error: 'Sessione non trovata' }, cors);
@@ -644,6 +649,10 @@ async function route(req, res) {
         scarti.push({ uid: ev.uid, motivo: 'partecipanti (' + ev.partecipanti.length + ') oltre il piano ' + auth.piattaforma.piano + ' (' + pianoImport.corsistiMax + ' corsisti)' });
         continue;
       }
+      /* L'ORGANIZER dell'invito e' il docente: firma il registro, non conta
+       * tra i corsisti. */
+      const orgEv = ev.partecipanti.find((p) => p.organizzatore);
+      const corsistiEv = ev.partecipanti.filter((p) => !p.organizzatore).map((p) => ({ nome: p.nome || p.email.split('@')[0], email: p.email }));
       const r = engine.creaSessione(auth.piattaforma.id, {
         corso: corpo.corsoOverride || ev.titolo,
         inizioAt: ev.inizioAt,
@@ -652,12 +661,14 @@ async function route(req, res) {
         checkpointCount: corpo.checkpointCount,
         sogliaPercentuale: corpo.sogliaPercentuale,
         verificaIdentita: corpo.verificaIdentita === true,
+        firmeCorsisti: corpo.firmeCorsisti,
         webhookUrl: corpo.webhookUrl || '',
-        corsisti: ev.partecipanti.map((p) => ({ nome: p.nome || p.email.split('@')[0], email: p.email }))
+        docente: orgEv ? { nome: orgEv.nome || orgEv.email.split('@')[0], email: orgEv.email } : (corpo.docente || undefined),
+        corsisti: corsistiEv
       });
       if (r.ok) {
         engine.registraImporto(auth.piattaforma.id, r.sessione.id, { tipo: 'ics', uid: ev.uid, fileSha256: ingress.hashFile(corpo.ics || '') });
-        create.push({ uid: ev.uid, sessione: r.sessione, tokens: r.tokens });
+        create.push({ uid: ev.uid, sessione: r.sessione, tokens: r.tokens, docenteToken: r.docenteToken });
         const s = store.get(r.sessione.id);
         inviaWebhook(s, 'sessione.creata', { checkpointCount: r.sessione.checkpointCount, corsisti: r.sessione.corsisti.length, import: 'ics' });
       } else {
@@ -668,8 +679,18 @@ async function route(req, res) {
     return sendJson(res, 201, { ok: true, create, scarti }, cors);
   }
 
+  /* ---------- Endpoint docente (token PWA, firme del registro) ---------- */
+  const mDocente = /^\/api\/v1\/attend\/docente\/([A-Za-z0-9_-]+)\/firma$/.exec(percorso);
+  if (mDocente && req.method === 'POST') {
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
+    const r = engine.firmaRegistroDocente(mDocente[1], corpo.momento);
+    return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
+  }
+
   /* ---------- Endpoint corsista (token PWA) ---------- */
-  const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza|\/credenziale)?$/.exec(percorso);
+  const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza|\/credenziale|\/firma)?$/.exec(percorso);
   if (mCorsista) {
     const token = mCorsista[1];
     if (req.method === 'GET' && !mCorsista[2]) {
@@ -688,6 +709,13 @@ async function route(req, res) {
       try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
       catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
       const r = engine.registraCredenziale(token, corpo);
+      return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
+    }
+    if (req.method === 'POST' && mCorsista[2] === '/firma') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
+      const r = engine.firmaRegistroCorsista(token, corpo.momento);
       return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
     }
   }

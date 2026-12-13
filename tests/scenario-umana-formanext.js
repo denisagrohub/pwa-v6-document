@@ -157,7 +157,8 @@ async function cicloUmana(chiave, webhookUrl, segreto) {
   }
   const sessioni = importa.json.create.map((c) => c.sessione);
   for (const c of importa.json.create) segretiSessione.set(c.sessione.id, segreto);
-  if (sessioni.some((s) => s.corsisti.length !== 16)) errori++;
+  if (sessioni.some((s) => s.corsisti.length !== 15)) errori++;
+  if (!sessioni.every((s) => s.docente && s.docente.email === 'corsi@umana.it')) errori++;
 
   for (const s of sessioni) {
     const rec = await richiesta('POST', B + '/sessioni/' + s.id + '/presenze-video?sogliaVideoPercentuale=70', csvPresenze(emailsUmana, true), chiave, true, undefined, 'presenze');
@@ -166,9 +167,9 @@ async function cicloUmana(chiave, webhookUrl, segreto) {
 
   const meet = sessioni.find((s) => /Meet/.test(s.corso));
   const chiusa = await richiesta('POST', B + '/sessioni/' + meet.id + '/chiudi', {}, chiave, false, undefined, 'chiusura');
-  if (!(chiusa.status === 200 && chiusa.json.catenaIntegra === true && chiusa.json.esiti.length === 16)) errori++;
+  if (!(chiusa.status === 200 && chiusa.json.catenaIntegra === true && chiusa.json.esiti.length === 15)) errori++;
   const reso = await richiesta('GET', B + '/sessioni/' + meet.id + '/resoconto', undefined, chiave, false, undefined, 'resoconto');
-  if (!(reso.status === 200 && reso.json.resoconto.riepilogo.corsisti === 16)) errori++;
+  if (!(reso.status === 200 && reso.json.resoconto.riepilogo.corsisti === 15)) errori++;
   const ver = await richiesta('GET', B + '/sessioni/' + meet.id + '/verifica', undefined, chiave, false, undefined, 'verifica');
   if (!(ver.json.verifica && ver.json.verifica.integra)) errori++;
   const att = await richiesta('GET', B + '/sessioni/' + meet.id + '/attestato/' + chiusa.json.esiti[0].corsistaId, undefined, chiave);

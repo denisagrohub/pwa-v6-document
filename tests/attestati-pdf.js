@@ -5,12 +5,12 @@
  *
  * Setup realistico (come lo scenario Umana + Formanext): due aziende
  * registrate da sole, piano business dal gestore, 3 sessioni Umana da ICS
- * (16 corsisti ciascuno, organizer incluso) e 10 sessioni Formanext via API
+ * (15 corsisti ciascuno, organizer = docente) e 10 sessioni Formanext via API
  * (10-14 corsisti). TUTTE le 13 sessioni vengono chiuse, poi:
  *
  *   - ogni attestato di ogni corsista viene scaricato: 200, application/pdf,
  *     intestazione %PDF, trailer %%EOF, nome file con sessione e corsista
- *   - il numero totale deve essere ESATTAMENTE 168 (3*16 + 120)
+ *   - il numero totale deve essere ESATTAMENTE 165 (3*15 + 120)
  *   - il doppio scarico dello stesso attestato produce byte identici
  *   - i PDF non sono tutti uguali (dimensioni diverse per esiti diversi)
  *   - negativi: attestato con la chiave valida dell'altra azienda -> 404
@@ -148,7 +148,7 @@ figlio.stderr.on('data', (d) => { errServer += d; });
   ok(sessioniF.length === 11, 'Formanext: 11 sessioni via API (10 da chiudere + 1 lasciata aperta)');
 
   console.log('\n[2] chiusura di tutte le sessioni da certificare');
-  const attesiTotale = 3 * 16 + sessioniF.slice(0, 10).reduce((s, x) => s + x.corsisti.length, 0);
+  const attesiTotale = 3 * 15 + sessioniF.slice(0, 10).reduce((s, x) => s + x.corsisti.length, 0);
   const attesti = [];
   let erroriChiusura = 0;
   for (const s of sessioniUmana) {
@@ -162,7 +162,7 @@ figlio.stderr.on('data', (d) => { errServer += d; });
     for (const e of c.json.esiti) attesti.push({ chiave: CHIAVE_F, sessione: s, corsistaId: e.corsistaId, esito: e.esito, azienda: 'formanext' });
   }
   ok(erroriChiusura === 0, '13 sessioni chiuse senza errori');
-  ok(attesti.length === attesiTotale, 'attestati attesi: ' + attesti.length + ' (3\u00d716 Umana + 120 Formanext)');
+  ok(attesti.length === attesiTotale, 'attestati attesi: ' + attesti.length + ' (3\u00d715 Umana + 120 Formanext)');
 
   console.log('\n[3] scarico di TUTTI gli attestati');
   let scaricatiOk = 0;

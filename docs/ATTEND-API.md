@@ -35,6 +35,8 @@ programmati **a runtime** quando la sessione entra in finestra (scanner ogni
   "inizioAt": 1735689600000,
   "fineAt": 1735693200000,
   "corsisti": [{ "nome": "Mario Rossi", "email": "mario@esempio.it" }],
+  "docente": { "nome": "Umana Formazione", "email": "corsi@umana.it" },
+  "firmeCorsisti": true,
   "checkpointCount": 3,
   "tolleranzaMin": 5,
   "sogliaPercentuale": 70,
@@ -42,8 +44,24 @@ programmati **a runtime** quando la sessione entra in finestra (scanner ogni
 }
 ```
 
-`201` → `{ ok, sessione, tokens }` dove `tokens[i].token` è il codice
-corsista `v6atc_...` (mai più leggibile: conservarlo lato piattaforma).
+`201` → `{ ok, sessione, tokens, docenteToken }` dove `tokens[i].token` è il
+codice corsista `v6atc_...` (mai più leggibile: conservarlo lato piattaforma)
+e `docenteToken` (se presente il docente) è la penna del registro `v6atd_...`.
+
+### Registro dei corsi (firme in catena)
+
+Il docente firma i 5 momenti del registro cartaceo **in ordine** (entrata,
+inizio, entrata pausa, uscita pausa, uscita); ogni firma è una voce
+`firma_registro` della catena di hash, quindi il registro è verificabile
+come le evidenze. I corsisti firmano la propria riga (entrata e uscita) solo
+se l'impostazione del corso `firmeCorsisti` è attiva (default `true`,
+disattivabile per webinar/meeting): il docente firma comunque. Il PDF del
+registro (`GET /sessioni/:id/registro`, sessione chiusa) contiene le firme,
+la griglia dei corsisti e la `catenaHead` per la verifica.
+
+- `POST /api/v1/attend/docente/:token/firma` — corpo `{ momento }`, token `v6atd_`
+- `POST /api/v1/attend/corsista/:token/firma` — corpo `{ momento }` (entrata/uscita)
+- `GET /api/v1/attend/sessioni/:id/registro` — PDF del registro (piattaforma)
 
 ### GET /api/v1/attend/sessioni
 
@@ -180,13 +198,14 @@ dopo un deploy non duplica la sessione.
 #### POST /api/v1/attend/import/ics
 
 Corpo `{ ics, corsoOverride?, tolleranzaMin?, checkpointCount?,
-sogliaPercentuale?, verificaIdentita?, webhookUrl? }`: il file `.ics`
+sogliaPercentuale?, verificaIdentita?, firmeCorsisti?, webhookUrl? }`: il file `.ics`
 dell'invito calendario (Meet/Zoom/Outlook/Google) diventa una sessione per
 evento con orario. Parser interno: unfold RFC 5545, `DTSTART`/`DTEND` UTC
 (`Z`), locali (`TZID`, DST gestito via `Intl`) e floating; partecipanti
-da `ATTENDEE`/`ORGANIZER` (nome dal `CN`, altrimenti localpart email).
+da `ATTENDEE` (nome dal `CN`, altrimenti localpart email) mentre l'`ORGANIZER`
+è il **docente** (firmatario del registro, fuori dai corsisti).
 
-`201` → `{ ok, create: [{ uid, sessione, tokens }], scarti: [{ uid, motivo }]}`:
+`201` → `{ ok, create: [{ uid, sessione, tokens, docenteToken }], scarti: [{ uid, motivo }]}`:
 gli eventi passati o senza orario (giornate intere) sono scartati con motivo,
 mai falliti in blocco. Ogni import lascia in catena una voce `importazione`
 con l'hash SHA-256 del file: l'ente mostra all'organo di vigilanza che le
@@ -336,6 +355,17 @@ carica i report presenze video e chiude il corso Meet; Formanext (LMS)
 crea 10 corsi via API con media 12 alunni e chiavi di idempotenza, chiude
 i 5 finiti. Il gestore assegna il piano business a entrambe; verifica di
 webhook esatti (13 creata, 6 chiusa), firme per azienda, isolamento, quote.
+
+```bash
+node tests/registro-firme.js
+```
+
+Registro dei corsi: l'ORGANIZER dell'ICS diventa il docente (token `v6atd_`,
+fuori dai corsisti); il docente firma i 5 momenti in ordine (salti, duplicati
+e momenti inventati rifiutati), i corsisti firmano entrata/uscita (con
+`firmeCorsisti: false` la firma è rifiutata 403 e il docente firma comunque);
+ogni firma è voce `firma_registro` in catena, il PDF del registro ha le
+firme e la `catenaHead` (32 verifiche).
 
 ```bash
 node tests/attestati-pdf.js
