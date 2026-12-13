@@ -1,10 +1,14 @@
-# Sign-as-a-Service — firma documenti via API per piattaforme terze
+# Sign-as-a-Service — firma documenti come servizio
 
 Contratto implementato dal server (`server/app-saas.js` + routing in `server/server.js`).
-Le piattaforme terze (LMS/HR/gestionali come Formanext) aprono **envelope di firma**:
-un PDF + l'elenco dei firmatari. Il motore riusa il flusso di inviti interno di V6 Sign
-(token firmati, verifica identità SPID/CIE opzionale, assemblaggio finale con
-certificato a catena di hash) e avvisa la piattaforma con **webhook firmati HMAC-SHA256**.
+L'azienda si registra una volta (`/partner.html`) e poi **sceglie come lavorare**:
+via **dashboard aziendale** (invio diretto dal menu "Invia documento", senza
+integrare nulla) oppure via **API** — le piattaforme terze (LMS/HR/gestionali come
+Formanext) aprono **envelope di firma**: un PDF + l'elenco dei firmatari. I due
+canali condividono la quota del piano e si possono usare insieme. Il motore riusa
+il flusso di inviti interno di V6 Sign (token firmati, verifica identità SPID/CIE
+opzionale, assemblaggio finale con certificato a catena di hash) e avvisa la
+piattaforma con **webhook firmati HMAC-SHA256**.
 
 ## Configurazione (Render → Environment)
 
@@ -42,23 +46,33 @@ Confronto a tempo costante sull'hash; la chiave in chiaro non è mai persistita.
 
 ### Registrazione self-service
 
-La pagina pubblica **`/partner.html`** permette a un'azienda di attivare l'account
-API senza intermediazione:
+La pagina pubblica **`/partner.html`** permette a un'azienda di registrarsi senza
+intermediazione. La registrazione è **generica**: non si sceglie ora COME usare
+V6 Sign, si sceglie dopo — e si può cambiare quando vuoi:
 
 1. `POST /api/saas/v1/registrazione` con `{ azienda, email, callbackUrl? }` (endpoint pubblico).
 2. Il server genera `apiKey` (`v6sk_…`) e `webhookSecret` (`v6wh_…`), attiva subito
    il partner sul piano **gratuita** e risponde con le credenziali **in chiaro una
    sola volta** (più il campo `piano`): la pagina le mostra con copia facile e
    l'avviso di salvarle nel vault. Sul server resta solo l'hash della chiave.
-3. Anti-abuso: max 3 richieste per email e 5 per IP all'ora; `partnerId` slug
+3. La pagina offre subito la scelta del canale, che resta modificabile:
+   **dashboard aziendale** (invio diretto dal menu "Invia documento", senza
+   integrare nulla — accesso con codice via email usando l'email di
+   registrazione) oppure **API** (aprire envelope con una POST, documentazione a
+   fronte). I due canali condividono la stessa quota del piano.
+4. Anti-abuso: max 3 richieste per email e 5 per IP all'ora; `partnerId` slug
    derivato dalla ragione sociale (suffisso casuale in caso di collisione).
-4. Persistenza best-effort su `/tmp/v6-saas-partner.json` (stesso approccio dei
+5. Persistenza best-effort su `/tmp/v6-saas-partner.json` (stesso approccio dei
    modelli: un riavvio può ripristinare dal file se `/tmp` sopravvive). I partner
    configurati via `V6_SAS_PARTNERS` hanno sempre la precedenza e non sono
    sovrascrivibili né revocabili dalla pagina.
-5. L'azienda vede i partner registrati nella Gestione V6 Sign (Dashboard →
+6. L'azienda vede i partner registrati nella Gestione V6 Sign (Dashboard →
    "Partner API") con chiave mascherata (`v6sk_xxxxxxxx…`) e può **revocare**
    l'accesso: `DELETE /api/app/gestione/partners/:partnerId`.
+
+Lo stesso flusso vale per **V6 Attend** (`/attend-registrazione` → dashboard
+azienda → scelta profilo API LMS o Meet/Zoom): registrazione unica, canale
+scelto dopo, in ogni momento cambiabile.
 
 
 ## API
