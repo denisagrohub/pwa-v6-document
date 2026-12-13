@@ -160,8 +160,11 @@ async function handleAppLogin(req, res) {
   /* Fase 4: il fattore dipende dal metodo scelto. 'code' resta il metodo
    * storico (e il fallback quando TOTP/email non sono configurati); 'totp'
    * verifica il codice dell'app authenticator; 'email' il codice monouso
-   * inviato all'indirizzo admin. Un fallimento conta uguale per tutti
+   * inviato all'email dichiarata: se e' quella dell'admin V6 entra
+   * l'operatore, se e' quella di un'azienda registrata entra l'azienda
+   * tenant (token con sub). Un fallimento conta uguale per tutti
    * (anti brute-force per IP condiviso). */
+  let emailTarget = null;
   if (method === 'totp') {
     if (!totpVerifier) {
       return sendJson(res, 503, { ok: false, error: 'Metodo authenticator non configurato sul server' });
@@ -175,7 +178,17 @@ async function handleAppLogin(req, res) {
     if (!APP_LOGIN_EMAIL) {
       return sendJson(res, 503, { ok: false, error: 'Metodo email non configurato sul server' });
     }
-    if (!emailCodeStore.verify(APP_LOGIN_EMAIL, payload && payload.code)) {
+    const dichiarata = login.normalizeEmail(payload && payload.email);
+    if (login.emailMatches(APP_LOGIN_EMAIL, dichiarata)) {
+      emailTarget = APP_LOGIN_EMAIL;
+    } else if (emailRegistrata(dichiarata)) {
+      emailTarget = dichiarata;
+    }
+    if (!emailTarget) {
+      recordLoginFailure(ip);
+      return sendJson(res, 403, { ok: false, error: 'Email non autorizzata' });
+    }
+    if (!emailCodeStore.verify(emailTarget, payload && payload.code)) {
       recordLoginFailure(ip);
       return sendJson(res, 401, { ok: false, error: 'Codice email non valido o scaduto' });
     }
@@ -186,17 +199,30 @@ async function handleAppLogin(req, res) {
     }
   }
   loginFailures.delete(ip);
-  const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS);
-  console.log(`Accesso app concessa da ${ip} (metodo ${method})`);
-  return sendJson(res, 200, { ok: true, token, expiresInDays: APP_TOKEN_DAYS });
+  const soggetto = emailTarget && !login.emailMatches(APP_LOGIN_EMAIL, emailTarget) ? emailTarget : null;
+  const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS, undefined, soggetto);
+  console.log(`Accesso app concessa da ${ip} (metodo ${method}${soggetto ? ', azienda ' + soggetto : ''})`);
+  return sendJson(res, 200, {
+    ok: true,
+    token,
+    expiresInDays: APP_TOKEN_DAYS,
+    ruolo: soggetto ? 'azienda' : 'operatore',
+    email: soggetto || (APP_LOGIN_EMAIL ? String(APP_LOGIN_EMAIL).trim().toLowerCase() : null)
+  });
 }
 
-/* Fase 4: richiesta del codice di accesso via email. Solo per l'indirizzo
- * admin configurato; il codice non compare mai nella risposta, parte solo
- * via SMTP; l'invio e' rate-limitato per IP e il precedente codice attivo
- * viene sostituito. */
+/* Fase 4: richiesta del codice di accesso via email. Va all'indirizzo admin
+ * (operatore V6) o all'email di un'azienda registrata (accesso tenant);
+ * il codice non compare mai nella risposta, parte solo via SMTP; l'invio e'
+ * rate-limitato per IP e il precedente codice attivo viene sostituito.
+ * Solo per i test e2e (APP_EMAIL_CODE_ECHO=1, senza SMTP) il codice torna
+ * nella risposta: e' un hook esplicito del server di test. */
 async function handleLoginEmailRequest(req, res) {
-  if (!EMAIL_READY || !APP_LOGIN_EMAIL) {
+  if (!APP_LOGIN_EMAIL) {
+    return sendJson(res, 503, { ok: false, error: 'Codice email non configurato sul server' });
+  }
+  const ecoTest = process.env.APP_EMAIL_CODE_ECHO === '1';
+  if (!EMAIL_READY && !ecoTest) {
     return sendJson(res, 503, { ok: false, error: 'Codice email non configurato sul server' });
   }
   const ip = clientIp(req);
@@ -213,31 +239,35 @@ async function handleLoginEmailRequest(req, res) {
   if (!login.validEmail(email)) {
     return sendJson(res, 400, { ok: false, error: 'Email non valida' });
   }
-  if (!login.emailMatches(APP_LOGIN_EMAIL, email)) {
+  const emailTarget = login.emailMatches(APP_LOGIN_EMAIL, email) ? APP_LOGIN_EMAIL
+    : (emailRegistrata(email) ? email : null);
+  if (!emailTarget) {
     recordCodeSend(ip);
     return sendJson(res, 403, { ok: false, error: 'Email non autorizzata' });
   }
-  const code = emailCodeStore.issue(APP_LOGIN_EMAIL);
+  const code = emailCodeStore.issue(emailTarget);
   if (!code) {
     return sendJson(res, 500, { ok: false, error: 'Generazione del codice fallita' });
   }
   const ttlMin = Math.round(emailCodeStore.ttlMs / 60000);
-  try {
-    await sendEmail({
-      from: SMTP_FROM,
-      to: APP_LOGIN_EMAIL,
-      subject: 'Codice di accesso V6',
-      text: 'Il tuo codice di accesso e\u2019: ' + code + '\n\n' +
-        'Vale ' + ttlMin + ' minuti e puo\u2019 essere usato una sola volta.\n' +
-        'Se non hai richiesto questo codice, ignora questa email.\n'
-    });
-  } catch (err) {
-    console.error('Invio codice accesso fallito:', err.message);
-    return sendJson(res, 502, { ok: false, error: 'Invio SMTP fallito: ' + err.message });
+  if (!ecoTest) {
+    try {
+      await sendEmail({
+        from: SMTP_FROM,
+        to: emailTarget,
+        subject: 'Codice di accesso V6',
+        text: 'Il tuo codice di accesso e\u2019: ' + code + '\n\n' +
+          'Vale ' + ttlMin + ' minuti e puo\u2019 essere usato una sola volta.\n' +
+          'Se non hai richiesto questo codice, ignora questa email.\n'
+      });
+    } catch (err) {
+      console.error('Invio codice accesso fallito:', err.message);
+      return sendJson(res, 502, { ok: false, error: 'Invio SMTP fallito: ' + err.message });
+    }
   }
   recordCodeSend(ip);
-  console.log(`Codice di accesso inviato a ${APP_LOGIN_EMAIL} (richiesta da ${ip})`);
-  return sendJson(res, 200, { ok: true, expiresInMinutes: ttlMin });
+  console.log(`Codice di accesso inviato a ${emailTarget} (richiesta da ${ip})`);
+  return sendJson(res, 200, Object.assign({ ok: true, expiresInMinutes: ttlMin }, ecoTest ? { code } : {}));
 }
 
 function bearerToken(req) {
@@ -503,10 +533,57 @@ function accessOk(req, res) {
   return true;
 }
 
+/* ─── Multi-tenant: chi ha effettuato l'accesso ───
+ * Il token puo' portare il soggetto (sub) = email dell'azienda registrata che
+ * e' entrata con il suo codice email; senza sub il token resta quello
+ * dell'operatore V6 (retrocompatibile con tutti i token gia' emessi). */
+function soggettoEmail(req) {
+  const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
+  return access.ok && access.sub ? String(access.sub).trim().toLowerCase() : null;
+}
+
+/* Email dell'azienda che sta chiamando: il soggetto del token se tenant,
+ * altrimenti l'email aziendale configurata (operatore V6). */
+function emailAzienda(req) {
+  return soggettoEmail(req) || (APP_LOGIN_EMAIL ? String(APP_LOGIN_EMAIL).trim().toLowerCase() : '');
+}
+
+function isTenant(req) {
+  return !!soggettoEmail(req);
+}
+
+/* Sezioni della console riservate all'amministrazione V6: un'azienda tenant
+ * vede solo i suoi dati (le sue envelope, la sua quota, i suoi documenti). */
+function soloOperatore(req, res) {
+  if (!isTenant(req)) return true;
+  sendJson(res, 403, { ok: false, error: 'Sezione riservata all\u2019amministrazione V6: la tua azienda vede solo i suoi dati' });
+  return false;
+}
+
+/* Registrazione SaaS attiva con questa email (per il login tenant). */
+function emailRegistrata(email) {
+  const mail = String(email || '').trim().toLowerCase();
+  if (!mail) return null;
+  return saasRegistrazioni.list().find((r) => String(r.email || '').trim().toLowerCase() === mail && r.stato === 'attiva') || null;
+}
+
+/* Owner dei modelli per chi chiama: l'azienda tenant vede solo la sua
+ * libreria; l'operatore V6 la sua (i modelli pre-multi-tenant gli restano). */
+function ownerModelli(req) {
+  if (isTenant(req)) return emailAzienda(req) || null;
+  return APP_LOGIN_EMAIL ? String(APP_LOGIN_EMAIL).trim().toLowerCase() : null;
+}
+
+function modelloAltro(req, rec) {
+  const owner = ownerModelli(req);
+  return !!owner && !!rec.owner && rec.owner !== owner;
+}
+
 async function handleGestioneModelli(req, res) {
   if (!accessOk(req, res)) return;
   if (req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, modelli: modelStore.list() });
+    const owner = ownerModelli(req);
+    return sendJson(res, 200, { ok: true, modelli: modelStore.list(owner || undefined) });
   }
   let payload;
   try {
@@ -522,7 +599,7 @@ async function handleGestioneModelli(req, res) {
   if (!bytes) {
     return sendJson(res, 400, { ok: false, error: 'PDF non decodificabile o oltre il limite di 15 MB' });
   }
-  const saved = modelStore.save(name, bytes);
+  const saved = modelStore.save(name, bytes, null, emailAzienda(req) || null);
   if (!saved.ok) return sendJson(res, 409, { ok: false, error: saved.error });
   persist.salvaBufferAtomico(modelloFileName(saved.modello.id), bytes);
   salvaIndiceModelli();
@@ -533,7 +610,7 @@ async function handleGestioneModelli(req, res) {
 async function handleGestioneModello(req, res, id) {
   if (!accessOk(req, res)) return;
   const rec = modelStore.get(id);
-  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
+  if (!rec || modelloAltro(req, rec)) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
   if (req.method === 'DELETE') {
     modelStore.remove(rec.id);
     persist.rimuovi(modelloFileName(rec.id));
@@ -554,6 +631,10 @@ async function handleGestioneModello(req, res, id) {
  * con ruolo (avvocato/commercialista), nome del professionista e note. */
 async function handleGestioneModelloRevisione(req, res, id) {
   if (!accessOk(req, res)) return;
+  const recProprio = modelStore.get(id);
+  if (!recProprio || modelloAltro(req, recProprio)) {
+    return sendJson(res, 400, { ok: false, error: 'Modello non trovato o parere non valido: serve ruolo (avvocato/commercialista) e nome del professionista (min 2 caratteri)' });
+  }
   let payload;
   try {
     payload = await readJsonBody(req);
@@ -574,6 +655,7 @@ async function handleGestioneModelloRevisione(req, res, id) {
  * senza aprire i log di Render. */
 async function handleGestioneOsservabilita(req, res) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   const ora = Date.now();
   const aziende = saasRegistrazioni.list().map((r) => {
     const envs = saasEnvelopes.list(r.partnerId);
@@ -601,12 +683,33 @@ async function handleGestioneOsservabilita(req, res) {
   });
 }
 
+/* PartnerId dell'azienda tenant: la sua chiave sintetica dal menu + tutte le
+ * sue chiavi API registrate con quell'email. */
+function partnerIdsTenant(email) {
+  const mail = String(email || '').trim().toLowerCase();
+  const ids = new Set(partnerIdAzienda(mail) ? [partnerIdAzienda(mail)] : []);
+  for (const r of saasRegistrazioni.list()) {
+    if (String(r.email || '').trim().toLowerCase() === mail) ids.add(r.partnerId);
+  }
+  return ids;
+}
+
 async function handleGestioneDocumenti(req, res) {
   if (!accessOk(req, res)) return;
+  /* L'azienda tenant vede solo i suoi documenti (le envelope aperte dal menu
+   * con la sua email e dalle sue chiavi API); l'operatore vede tutto. */
+  let lista = signedStore.list();
+  if (isTenant(req)) {
+    const miei = partnerIdsTenant(emailAzienda(req));
+    lista = lista.filter((d) => {
+      const env = saasEnvelopes.byDoc(d.doc);
+      return env && miei.has(env.partnerId);
+    });
+  }
   /* Timeline per firmatario: l'ordine e lo stato arrivano dall'invio (le
    * "parti" dell'envelope), cosi' la dashboard mostra chi deve ancora firmare
    * senza indovinare dal conteggio. */
-  const documenti = signedStore.list().map((d) => {
+  const documenti = lista.map((d) => {
     const env = saasEnvelopes.byDoc(d.doc);
     const firme = d.firme || [];
     let parti;
@@ -631,6 +734,7 @@ function baseAppUrl(req) {
 
 async function handleGestioneProfessionisti(req, res) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   if (req.method === 'GET') {
     return sendJson(res, 200, { ok: true, professionisti: professionistiStore.lista() });
   }
@@ -649,6 +753,7 @@ async function handleGestioneProfessionisti(req, res) {
 
 async function handleGestioneProfessionistaRimozione(req, res, id) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   if (!professionistiStore.rimuovi(id)) return sendJson(res, 404, { ok: false, error: 'Professionista non trovato' });
   salvaProfessionisti();
   return sendJson(res, 200, { ok: true });
@@ -656,6 +761,7 @@ async function handleGestioneProfessionistaRimozione(req, res, id) {
 
 async function handleGestioneRevisioni(req, res) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista(), servizi: invite.REVISIONE_PREZZI });
 }
 
@@ -664,12 +770,12 @@ async function handleGestioneRevisioni(req, res) {
  * resta il parere interno. I prezzi li gira gia /gestione/revisioni. */
 async function handleGestioneServizioRevisione(req, res) {
   if (!accessOk(req, res)) return;
-  if (!APP_LOGIN_EMAIL) {
+  const mailAzienda = emailAzienda(req);
+  if (!mailAzienda) {
     return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
   }
-  const emailAzienda = String(APP_LOGIN_EMAIL).trim().toLowerCase();
   if (req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, attivo: servizioAttivo(emailAzienda), prezzi: invite.REVISIONE_PREZZI });
+    return sendJson(res, 200, { ok: true, attivo: servizioAttivo(mailAzienda), prezzi: invite.REVISIONE_PREZZI });
   }
   let payload;
   try {
@@ -678,17 +784,19 @@ async function handleGestioneServizioRevisione(req, res) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
   const attivo = !!(payload && payload.attivo);
-  servizioRevisione[emailAzienda] = { attivo, aggiornatoIl: Date.now() };
+  servizioRevisione[mailAzienda] = { attivo, aggiornatoIl: Date.now() };
   salvaServizioRevisione();
-  console.log('Gestione V6 Sign: servizio revisione professionale ' + (attivo ? 'ATTIVATO' : 'disattivato') + ' per ' + emailAzienda);
+  console.log('Gestione V6 Sign: servizio revisione professionale ' + (attivo ? 'ATTIVATO' : 'disattivato') + ' per ' + mailAzienda);
   return sendJson(res, 200, { ok: true, attivo });
 }
 
 async function handleGestioneModelloSpintaRevisione(req, res, id) {
   if (!accessOk(req, res)) return;
   /* Gate del servizio: la revisione dei partner V6 e a pagamento, va
-   * attivata prima; altrimenti resta il parere interno gratuito. */
-  if (!APP_LOGIN_EMAIL || !servizioAttivo(APP_LOGIN_EMAIL)) {
+   * attivata prima dall'azienda che chiama (operatore o tenant);
+   * altrimenti resta il parere interno gratuito. */
+  const mailSpinta = emailAzienda(req);
+  if (!mailSpinta || !servizioAttivo(mailSpinta)) {
     return sendJson(res, 403, { ok: false, error: 'Servizio di revisione non attivo: attivalo nella sezione "Servizio revisione" della dashboard, oppure usa il parere interno' });
   }
   let payload;
@@ -698,7 +806,7 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
   const rec = modelStore.get(id);
-  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
+  if (!rec || modelloAltro(req, rec)) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
   /* L'azienda sceglie solo il tipo di professionista e il pacchetto: il
    * sistema smista al primo professionista attivo di quel ruolo. */
   const tipo = String((payload && payload.tipo) || '').trim().toLowerCase();
@@ -952,6 +1060,7 @@ async function handleStripeWebhook(req, res) {
 
 async function handleGestionePartnerCheckout(req, res, partnerId) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   let payload;
   try {
     payload = await readJsonBody(req);
@@ -978,6 +1087,12 @@ async function handleGestioneDocumentoFinale(req, res, sha) {
   const doc = String(sha || '').toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(doc)) {
     return sendJson(res, 400, { ok: false, error: 'Impronta documento non valida' });
+  }
+  if (isTenant(req)) {
+    const envDoc = saasEnvelopes.byDoc(doc);
+    if (!envDoc || !partnerIdsTenant(emailAzienda(req)).has(envDoc.partnerId)) {
+      return sendJson(res, 404, { ok: false, error: 'Documento non trovato' });
+    }
   }
   const fin = signedStore.getFinal(doc);
   if (!fin) {
@@ -1094,6 +1209,25 @@ async function handleSaasRegistrazione(req, res) {
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
   console.log('SaaS: nuovo partner registrato "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  /* Conferma di registrazione (best-effort): nessuna chiave via email, solo
+   * le istruzioni per entrare nella propria dashboard aziendale. */
+  if (EMAIL_READY) {
+    try {
+      await sendEmail({
+        from: SMTP_FROM,
+        to: reg.partner.email,
+        subject: 'V6 Sign \u2014 piano gratuito attivo per ' + reg.partner.azienda,
+        text: 'Benvenuto in V6 Sign, ' + reg.partner.azienda + '.\n\n'
+          + 'Il piano gratuito e attivo: 2 envelope a settimana, 1 firmatario per envelope, fino a 2 chiavi API.\n'
+          + 'Le chiavi API mostrate a schermo sono visibili solo ora: conservale in un posto sicuro.\n\n'
+          + 'Per entrare nella tua dashboard aziendale (documenti, quota, chiavi): apri /myv6sign,\n'
+          + 'scegli "Accedi con email", inserisci ' + reg.partner.email + ' e usa il codice che riceverai.\n\n'
+          + 'Documentazione API: /docs/SIGN-AS-A-SERVICE.md\n'
+      });
+    } catch (err) {
+      console.error('Email conferma registrazione fallita:', err.message);
+    }
+  }
   return sendJson(res, 200, {
     ok: true,
     partnerId: reg.partner.partnerId,
@@ -1139,14 +1273,16 @@ function usoQuotaAzienda(email) {
 
 async function handleGestioneLeMieApi(req, res) {
   if (!accessOk(req, res)) return;
-  if (!APP_LOGIN_EMAIL) {
+  /* Le chiavi sono quelle dell'azienda che ha effettuato l'accesso: per il
+   * tenant l'email del suo token, per l'operatore quella configurata. */
+  const mailAzienda = emailAzienda(req);
+  if (!mailAzienda) {
     return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
   }
-  const emailAzienda = String(APP_LOGIN_EMAIL).trim().toLowerCase();
   if (req.method === 'GET') {
-    const quota = usoQuotaAzienda(emailAzienda);
+    const quota = usoQuotaAzienda(mailAzienda);
     const mie = saasRegistrazioni.list()
-      .filter((r) => String(r.email || '').trim().toLowerCase() === emailAzienda)
+      .filter((r) => String(r.email || '').trim().toLowerCase() === mailAzienda)
       .map((r) => {
         const copia = Object.assign({}, r);
         delete copia.keyHash;
@@ -1155,7 +1291,7 @@ async function handleGestioneLeMieApi(req, res) {
       });
     return sendJson(res, 200, {
       ok: true,
-      email: emailAzienda,
+      email: mailAzienda,
       piani: saas.PIANI,
       chiaviMax: { gratuita: saas.CHIAVI_MAX_GRATUITA },
       quota,
@@ -1170,10 +1306,10 @@ async function handleGestioneLeMieApi(req, res) {
   }
   const v = saas.validateRegistrazioneInput({
     azienda: String((payload && payload.azienda) || 'V6 Impresa').trim(),
-    email: emailAzienda
+    email: mailAzienda
   });
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
-  if (chiaviGratuitaAttive(emailAzienda) >= saas.CHIAVI_MAX_GRATUITA) {
+  if (chiaviGratuitaAttive(mailAzienda) >= saas.CHIAVI_MAX_GRATUITA) {
     return sendJson(res, 403, { ok: false, error: 'Piano gratuita: massimo ' + saas.CHIAVI_MAX_GRATUITA + ' chiavi API. Passa a un piano superiore per crearne altre.' });
   }
   const chiavi = saas.generaChiavi();
@@ -1182,7 +1318,7 @@ async function handleGestioneLeMieApi(req, res) {
   const aggiunto = saasPartners.add({ id: reg.partner.partnerId, keyHash: reg.partner.keyHash, webhookSecret: reg.partner.webhookSecret });
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
-  console.log('Gestione: nuova chiave API propria "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  console.log('Gestione: nuova chiave API per ' + mailAzienda + ' "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
   return sendJson(res, 200, {
     ok: true,
     partnerId: reg.partner.partnerId,
@@ -1206,7 +1342,8 @@ async function handleGestioneDocumentiInvia(req, res) {
   if (!EMAIL_READY) {
     return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' });
   }
-  if (!APP_LOGIN_EMAIL) {
+  const miaEmail = emailAzienda(req);
+  if (!miaEmail) {
     return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL): serve per la tua parte di firma' });
   }
   let payload;
@@ -1219,7 +1356,6 @@ async function handleGestioneDocumentiInvia(req, res) {
     .filter((x) => typeof x === 'string' && x.trim())
     .map((x) => x.trim().slice(0, 120))
     .slice(0, 60) : []);
-  const miaEmail = String(APP_LOGIN_EMAIL).trim().toLowerCase();
   const parti = (Array.isArray(payload && payload.parti) ? payload.parti : []).map((p) => {
     const io = !!(p && (p.io === true || String((p && p.email) || '').trim().toLowerCase() === 'io'));
     return {
@@ -1286,6 +1422,7 @@ async function handleGestioneDocumentiInvia(req, res) {
 
 async function handleGestionePartners(req, res) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   return sendJson(res, 200, { ok: true, partners: saasRegistrazioni.list().map((r) => ({
     partnerId: r.partnerId,
     azienda: r.azienda,
@@ -1300,6 +1437,7 @@ async function handleGestionePartners(req, res) {
 
 async function handleGestionePartnerRevoca(req, res, partnerId) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   const revocato = saasRegistrazioni.revoca(partnerId);
   if (!revocato) return sendJson(res, 404, { ok: false, error: 'Partner non trovato o gia\u2019 revocato' });
   saasPartners.remove(revocato.partnerId);
@@ -1310,6 +1448,7 @@ async function handleGestionePartnerRevoca(req, res, partnerId) {
 
 async function handleGestionePartnerPiano(req, res, partnerId) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
   let payload;
   try {
     payload = await readJsonBody(req);
@@ -1692,17 +1831,39 @@ async function assembleFinal(docSha, docName) {
         saasWebhookDispatch(aggiornato, 'envelope.completa');
       }
     }
-    /* Notifica finale: documento completo a tutti i firmatari e all'amministrazione. */
+    /* Notifica finale: a tutti i firmatari e all'azienda tenant del documento
+     * (email dal suo partnerId: chiave dal menu 'azienda:<email>' o chiave API
+     * registrata). L'indirizzo di amministrazione riceve copia solo per i
+     * documenti V6: i PDF degli altri tenant restano tra loro e i firmatari. */
     if (EMAIL_READY) {
+      let emailTenant = null;
+      let nomeTenant = null;
+      if (saasEnvFinale) {
+        const pid = saasEnvFinale.partnerId || '';
+        if (pid.startsWith('azienda:')) {
+          emailTenant = pid.slice('azienda:'.length).trim().toLowerCase();
+          const regMenu = emailRegistrata(emailTenant);
+          if (regMenu) nomeTenant = regMenu.azienda;
+        } else {
+          const reg = saasRegistrazioni.get(pid);
+          if (reg) {
+            emailTenant = String(reg.email || '').trim().toLowerCase();
+            nomeTenant = reg.azienda;
+          }
+        }
+      }
       const dest = [...new Set(signedStore.signers(docSha).map((s) => s.email)
-        .concat(INVITE_NOTIFY_EMAIL ? [INVITE_NOTIFY_EMAIL] : []))];
+        .concat(emailTenant ? [emailTenant] : [])
+        .concat(!emailTenant && INVITE_NOTIFY_EMAIL ? [INVITE_NOTIFY_EMAIL] : []))];
+      const perChi = nomeTenant ? ' per ' + nomeTenant : '';
       const safe = invite.safePdfFilename((docName || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
       try {
         await sendEmail({
           from: SMTP_FROM,
           to: dest,
-          subject: 'Documento completato — tutte le firme apposte — ' + docName,
-          text: 'Tutti i firmatari hanno apposto la firma su “' + docName + '”.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + cid + ').',
+          subject: 'Documento completato' + perChi + ' — tutte le firme apposte — ' + docName,
+          text: 'Tutti i firmatari hanno apposto la firma su “' + docName + '”'
+            + (nomeTenant ? ' (azienda: ' + nomeTenant + ')' : '') + '.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + cid + ').',
           attachments: [{ filename: safe, content: outBytes }]
         });
         console.log('Email documento completo inviata a ' + dest.join(', '));
@@ -2174,7 +2335,8 @@ function caricaModelli() {
   for (const m of Array.isArray(idx) ? idx : []) {
     if (!m || !/^[a-f0-9]{6,32}$/.test(String(m.id))) continue;
     const bytes = persist.leggiBufferSync(modelloFileName(m.id), path.join(os.tmpdir(), modelloFileName(m.id)), invite.PDF_MAX_BYTES);
-    if (bytes) modelStore.save(m.name, bytes, m.id);
+    /* I modelli nati prima del multi-tenant restano all'operatore V6. */
+    if (bytes) modelStore.save(m.name, bytes, m.id, (m.owner || APP_LOGIN_EMAIL || '').trim().toLowerCase() || null);
   }
 }
 function salvaIndiceModelli() {

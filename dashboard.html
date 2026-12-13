@@ -218,7 +218,7 @@
     <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
     <button class="voce-laterale" id="menu-aggiorna" type="button"><span class="ico">🔄</span><span class="voce-testo">Aggiorna dati</span></button>
     <hr class="laterale-separatore">
-    <a class="voce-laterale" href="/?apri=gestione"><span class="ico">🗂</span><span class="voce-testo">Vista classica</span></a>
+    <a class="voce-laterale" id="link-classica" href="/?apri=gestione"><span class="ico">🗂</span><span class="voce-testo">Vista classica</span></a>
     <a class="voce-laterale" href="/myv6sign"><span class="ico">🏢</span><span class="voce-testo">My V6 Sign</span></a>
     <button class="voce-laterale" id="menu-esci" type="button"><span class="ico">🚪</span><span class="voce-testo">Esci</span></button>
   </nav>
@@ -231,7 +231,7 @@
     </div>
     <div class="azioni">
       <button class="btn ghost" id="btn-aggiorna" type="button">🔄 Aggiorna</button>
-      <a class="btn ghost" href="/?apri=gestione" style="text-decoration:none">🗂 Vista classica</a>
+      <a class="btn ghost" id="link-classica-testa" href="/?apri=gestione" style="text-decoration:none">🗂 Vista classica</a>
       <button class="btn" id="btn-esci" type="button">Esci</button>
     </div>
   </header>
@@ -319,6 +319,7 @@
 (function () {
   'use strict';
   var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_KEY = 'v6-sign-ruolo';
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
   var modelli = [], documenti = [], mieApi = [], richieste = [];
@@ -327,7 +328,9 @@
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
-  function cancellaToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignora */ } }
+  function cancellaToken() {
+    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(RUOLO_KEY); } catch (_) { /* ignora */ }
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -343,6 +346,11 @@
     el.textContent = msg || '';
     el.classList.toggle('err', !!isErr);
   }
+  /* Ruolo della sessione: 'operatore' (V6) o 'azienda' (tenant registrato
+   * entrato con il suo codice email). Il server impone i limiti veri: qui
+   * si nascondono solo le sezioni che non riguardano l'azienda. */
+  var TENANT = false;
+  try { TENANT = (localStorage.getItem(RUOLO_KEY) || 'operatore') === 'azienda'; } catch (_) { /* ignora */ }
   function richiedi(path, opzioni) {
     var opts = opzioni || {};
     opts.headers = Object.assign({ Authorization: 'Bearer ' + leggiToken() }, (opts.headers || {}));
@@ -673,7 +681,7 @@
       '<label style="flex:0 1 110px">Scadenza (giorni) <input id="wz-giorni" type="number" min="1" max="30" value="15"></label>' +
       '<label style="flex:2 1 240px">Nota negli inviti (opz.) <input id="wz-nota" type="text" maxlength="300" placeholder="Es. contratto definitivo del lotto 3"></label>' +
       '</div>' +
-      '<p class="avviso-e2e">Le parti firmano in ordine: la Parte 1 apre, l\'ultima chiude. La tua email aziendale è preimpostata come ultima parte (firma finale).</p>' +
+      '<p class="avviso-e2e">Le parti firmano in ordine: la Parte 1 apre, l\'ultima chiude. La tua azienda è preimpostata come ultima parte (firma finale).</p>' +
       '<div id="wz-parti"></div>' +
       '<button class="btn mini ghost" id="wz-add" type="button">➕ Aggiungi parte</button>' +
       (wizardCampi.length
@@ -726,7 +734,7 @@
         '<label><input type="checkbox" data-io="' + i + '"' + (p.io ? ' checked' : '') + '> Sono io (email aziendale)</label>' +
         (partiWizard.length > 1 ? '<button class="btn mini pericolo" type="button" data-rimuovi="' + i + '">Rimuovi</button>' : '') + '</div>' +
         (p.io
-          ? '<p class="avviso-e2e">La tua email aziendale (configurata sul server) riceverà questo invito.</p>'
+          ? '<p class="avviso-e2e">La tua azienda riceverà questo invito.</p>'
           : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">') +
         '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>';
       contenitore.appendChild(box);
@@ -973,14 +981,16 @@
 
   function carica() {
     stato('⏳ Carico i tuoi dati V6 Sign…');
+    /* Libreria e registro revisioni esistono solo per l'operatore V6:
+     * l'azienda tenant salta quelle chiamate (il server le chiuderebbe 403). */
     Promise.all([
-      richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
       richiedi('/api/app/gestione/servizio-revisione').then(leggiJson).then(function (r) { servizioOn = !!r.attivo; serviziRevisione = r.prezzi || SERVIZI_REVISIONE_DEFAULT; return null; }).catch(function () { return null; }),
       richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { mieQuota = r.quota || null; return r.mie || []; }).catch(function () { mieQuota = null; return []; }),
-      richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; })
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; })
     ]).then(function (esiti) {
-      modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[2]; richieste = esiti[3];
+      modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4];
       renderTutto();
       stato('');
     }).catch(function (err) {
@@ -1135,7 +1145,7 @@
     var vuota = !modelli.length && !documenti.length;
     box.classList.toggle('nascosto', !vuota || chiuso);
     if (box.classList.contains('nascosto')) return;
-    var segni = { modello: modelli.length > 0, invio: documenti.length > 0, servizio: servizioOn };
+    var segni = { modello: TENANT || modelli.length > 0, invio: documenti.length > 0, servizio: servizioOn };
     box.querySelectorAll('li[data-passo]').forEach(function (li) {
       var fatto = segni[li.getAttribute('data-passo')];
       li.classList.toggle('fatto', !!fatto);
@@ -1210,6 +1220,22 @@
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
   var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api'];
+  if (TENANT) {
+    /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
+    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-servizio', 'sec-api'];
+    ['sec-libreria', 'sec-revisioni'].forEach(function (id) {
+      var voce = document.querySelector('.voce-laterale[data-vai="' + id + '"]');
+      if (voce) voce.style.display = 'none';
+      var sec = document.getElementById(id);
+      if (sec) sec.style.display = 'none';
+    });
+    ['link-classica', 'link-classica-testa'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.style.display = 'none';
+    });
+    var titolo = document.querySelector('.marchio .nome');
+    if (titolo) titolo.textContent = 'Dashboard azienda';
+  }
   function vaiAPagina() {
     var richiesto = (location.hash || '#panoramica').replace(/^#/, '');
     var id = PAGINE.indexOf('sec-' + richiesto) >= 0 ? 'sec-' + richiesto : 'sec-panoramica';

@@ -606,11 +606,16 @@ function createModelStore(clock) {
       size: rec.size,
       addedAt: rec.addedAt,
       stato: rec.stato || 'bozza',
-      revisione: rec.revisione || null
+      revisione: rec.revisione || null,
+      owner: rec.owner || null
     };
   }
+  function normalizzaOwner(owner) {
+    const o = String(owner || '').trim().toLowerCase();
+    return o || null;
+  }
   return {
-    save(name, bytes, id) {
+    save(name, bytes, id, owner) {
       if (modelli.size >= MODELLI_MAX) {
         return { ok: false, error: 'Libreria piena: massimo ' + MODELLI_MAX + ' modelli (togline uno prima)' };
       }
@@ -622,6 +627,7 @@ function createModelStore(clock) {
         addedAt: now(),
         stato: 'bozza',
         revisione: null,
+        owner: normalizzaOwner(owner),
         bytes
       };
       modelli.set(rec.id, rec);
@@ -646,8 +652,12 @@ function createModelStore(clock) {
       rec.size = bytes.length;
       return meta(rec);
     },
-    list() {
-      return [...modelli.values()].map(meta).sort((a, b) => b.addedAt - a.addedAt);
+    /* Senza argomento la lista resta completa (persistenza, console); con
+     * l'owner ritorna solo i modelli di quell'azienda (multi-tenant). */
+    list(owner) {
+      const tutti = [...modelli.values()].map(meta).sort((a, b) => b.addedAt - a.addedAt);
+      const o = normalizzaOwner(owner);
+      return o ? tutti.filter((m) => m.owner === o) : tutti;
     },
     get(id) {
       return modelli.get(String(id || '')) || null;

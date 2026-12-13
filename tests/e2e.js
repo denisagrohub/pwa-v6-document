@@ -8,6 +8,9 @@ process.env.APP_ACCESS_CODE = 'codice-test';
 process.env.APP_TOKEN_SECRET = 'segreto-e2e';
 process.env.V6_SAS_PARTNERS = 'formanext:v6sk_test123:v6wh_segreto1';
 process.env.APP_LOGIN_EMAIL = 'denis@e2e.it';
+/* Hook test-only: senza SMTP, il codice di accesso torna nella risposta
+ * (nella produzione vera il codice esce solo via email). */
+process.env.APP_EMAIL_CODE_ECHO = '1';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -78,7 +81,7 @@ function assert(cond, msg) {
   const badLogin = await req('POST', '/api/app/login', { method: 'code', code: 'sbagliato' });
   assert(badLogin.status === 401, 'login con codice sbagliato -> 401');
   const login = await req('POST', '/api/app/login', { method: 'code', code: 'codice-test' });
-  assert(login.status === 200 && login.json().token, 'login con codice -> token');
+  assert(login.status === 200 && login.json().token && login.json().ruolo === 'operatore', 'login con codice -> token operatore');
   const tok = login.json().token;
 
   const pdf = Buffer.from('%PDF-1.4 e2e-modello').toString('base64');
@@ -331,6 +334,74 @@ function assert(cond, msg) {
   assert(revoca.status === 200 && revoca.json().partner.stato === 'revocata', 'admin revoca il partner');
   const dopo = await req('POST', '/api/saas/v1/envelopes', { name: 'E5.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g5' }, apiKey);
   assert(dopo.status === 401 || dopo.status === 503, 'dopo la revoca la chiave e rifiutata (' + dopo.status + ')');
+
+  /* [E] Multi-tenant: l'azienda registrata entra con il codice email e vede
+   * solo i suoi dati (le sue API, i suoi documenti, la sua quota). */
+  const codScon = await req('POST', '/api/app/login/email', { email: 'sconosciuta@e2e.it' });
+  assert(codScon.status === 403, 'richiesta codice per email non registrata -> 403 (anti-enumerazione)');
+  const codAntonio = await req('POST', '/api/app/login/email', { email: 'antonio@azienda-e2e.it' });
+  assert(codAntonio.status === 403, 'richiesta codice prima della registrazione azienda -> 403');
+
+  const regAz = await req('POST', '/api/saas/v1/registrazione', { azienda: 'Antonio E2E S.r.l.', email: 'antonio@azienda-e2e.it' });
+  assert(regAz.status === 200 && regAz.json().piano === 'gratuita', 'registrazione azienda tenant Antonio E2E (piano gratuito)');
+  const partnerAz = regAz.json().partnerId;
+
+  const codAz = await req('POST', '/api/app/login/email', { email: 'antonio@azienda-e2e.it' });
+  assert(codAz.status === 200 && /^\d{6}$/.test(codAz.json().code || ''), 'richiesta codice per azienda registrata -> codice emesso (hook e2e)');
+  const codOp = await req('POST', '/api/app/login/email', { email: 'denis@e2e.it' });
+  assert(codOp.status === 200 && /^\d{6}$/.test(codOp.json().code || ''), 'richiesta codice operatore invariata');
+
+  const loginAzBad = await req('POST', '/api/app/login', { method: 'email', email: 'antonio@azienda-e2e.it', code: '000000' });
+  assert(loginAzBad.status === 401, 'login azienda con codice sbagliato -> 401');
+  const loginAz = await req('POST', '/api/app/login', { method: 'email', email: 'antonio@azienda-e2e.it', code: codAz.json().code });
+  assert(loginAz.status === 200 && loginAz.json().token && loginAz.json().ruolo === 'azienda' && loginAz.json().email === 'antonio@azienda-e2e.it',
+    'login azienda -> token con ruolo azienda e sua email');
+  const tokAz = loginAz.json().token;
+
+  const loginOp = await req('POST', '/api/app/login', { method: 'email', email: 'denis@e2e.it', code: codOp.json().code });
+  assert(loginOp.status === 200 && loginOp.json().ruolo === 'operatore', 'login operatore via email -> ruolo operatore (senza sub)');
+
+  const mieAz = await req('GET', '/api/app/gestione/le-mie-api', null, tokAz);
+  assert(mieAz.status === 200 && mieAz.json().email === 'antonio@azienda-e2e.it'
+    && (mieAz.json().mie || []).some((p) => p.partnerId === partnerAz)
+    && mieAz.json().quota.piano === 'gratuita',
+    'le-mie-api del tenant: le chiavi dell’azienda con la sua email e quota gratuita');
+
+  const ossAz = await req('GET', '/api/app/gestione/osservabilita', null, tokAz);
+  assert(ossAz.status === 403, 'osservabilita del tenant -> 403 (solo amministrazione V6)');
+  const profAz = await req('GET', '/api/app/gestione/professionisti', null, tokAz);
+  assert(profAz.status === 403, 'professionisti del tenant -> 403');
+  const partAz = await req('GET', '/api/app/gestione/partners', null, tokAz);
+  assert(partAz.status === 403, 'registro partners del tenant -> 403');
+  const revAz = await req('GET', '/api/app/gestione/revisioni', null, tokAz);
+  assert(revAz.status === 403, 'registro revisioni del tenant -> 403');
+
+  const docAz = await req('GET', '/api/app/gestione/documenti', null, tokAz);
+  assert(docAz.status === 200 && Array.isArray(docAz.json().documenti), 'documenti del tenant -> 200 (solo i suoi)');
+
+  const modAz = await req('POST', '/api/app/gestione/modelli', { name: 'Antonio-contratto.pdf', pdfBase64: pdf }, tokAz);
+  assert(modAz.status === 200 && modAz.json().modello.owner === 'antonio@azienda-e2e.it', 'il tenant carica un modello: owner = la sua email');
+  const modAzId = modAz.json().modello.id;
+  const listaOp = await req('GET', '/api/app/gestione/modelli', null, tok);
+  assert(listaOp.status === 200 && !listaOp.json().modelli.some((m) => m.id === modAzId), 'la libreria dell’operatore NON vede il modello del tenant');
+  const listaAz = await req('GET', '/api/app/gestione/modelli', null, tokAz);
+  assert(listaAz.status === 200 && listaAz.json().modelli.length === 1 && listaAz.json().modelli[0].id === modAzId, 'la libreria del tenant vede solo il suo modello');
+  const modOpGet = await req('GET', '/api/app/gestione/modelli/' + modAzId, null, tok);
+  assert(modOpGet.status === 404, 'l’operatore NON apre il modello del tenant -> 404');
+
+  const spintaAzChiusa = await req('POST', '/api/app/gestione/modelli/' + modAzId + '/revisione-richiesta', { tipo: 'avvocato' }, tokAz);
+  assert(spintaAzChiusa.status === 403, 'spinta del tenant col servizio non attivo -> 403');
+  const servAz = await req('POST', '/api/app/gestione/servizio-revisione', { attivo: true }, tokAz);
+  assert(servAz.status === 200 && servAz.json().attivo === true, 'il tenant attiva il SUO servizio revisione');
+  const spintaAzAltro = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione-richiesta', { tipo: 'avvocato' }, tokAz);
+  assert(spintaAzAltro.status === 404, 'spinta del tenant su un modello altrui -> 404');
+  const servAzOff = await req('POST', '/api/app/gestione/servizio-revisione', { attivo: false }, tokAz);
+  assert(servAzOff.status === 200 && servAzOff.json().attivo === false, 'il tenant disattiva il suo servizio (stato separato per azienda)');
+
+  const chiaveAz = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l. 2' }, tokAz);
+  assert(chiaveAz.status === 200 && chiaveAz.json().apiKey.startsWith('v6sk_'), 'il tenant crea la sua seconda chiave API (tetto 2 del gratuito)');
+  const chiaveAz3 = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l. 3' }, tokAz);
+  assert(chiaveAz3.status === 403, 'terza chiave del tenant -> 403 (tetto gratuito vale anche per lui)');
 
   console.log('\nE2E OK: ' + passati + ' verifiche superate');
   srv.kill();

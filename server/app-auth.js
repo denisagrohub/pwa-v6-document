@@ -48,12 +48,16 @@ function appConfigured(env) {
 }
 
 /* Token stateless: base64url(payload JSON) + '.' + HMAC-SHA256(base64url(payload), segreto).
- * Il payload non contiene dati sensibili: solo tipo, emissione e scadenza. */
-function signToken(secret, days, now) {
+ * Il payload non contiene dati sensibili: tipo, emissione, scadenza e (per le
+ * aziende tenant) il soggetto: l'email con cui l'azienda ha effettuato
+ * l'accesso. Senza soggetto il token resta quello dell'operatore V6. */
+function signToken(secret, days, now, soggetto) {
   const t = Number.isFinite(now) ? now : Date.now();
   const exp = t + (Number(days) > 0 ? Number(days) : TOKEN_DAYS_DEFAULT) * 86400000;
-  const payload = Buffer.from(JSON.stringify({ typ: TOKEN_TYPE, iat: t, exp }))
-    .toString('base64url');
+  const claims = { typ: TOKEN_TYPE, iat: t, exp };
+  const sub = String(soggetto || '').trim().toLowerCase();
+  if (sub) claims.sub = sub;
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   const mac = crypto.createHmac('sha256', String(secret)).update(payload).digest('base64url');
   return payload + '.' + mac;
 }
@@ -72,7 +76,7 @@ function verifyToken(token, secret, now) {
   }
   if (!payload || payload.typ !== TOKEN_TYPE) return { ok: false, reason: 'tipo' };
   if (!Number.isFinite(payload.exp) || t > payload.exp) return { ok: false, reason: 'scaduto' };
-  return { ok: true, exp: payload.exp };
+  return { ok: true, exp: payload.exp, sub: typeof payload.sub === 'string' && payload.sub ? payload.sub : null };
 }
 
 module.exports = {
