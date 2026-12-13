@@ -325,3 +325,14 @@ Carico con N aziende (default 30) enterprise in parallelo + 4 pilota:
 cicli completi (sessioni API, ICS, presenze, chiusure, resoconti) e verifica
 che ogni webhook arrivi ESATTAMENTE una volta, senza duplicati né perdite,
 con firme valide; riporta latenze per tipo di chiamata.
+
+```bash
+node tests/scenario-umana-formanext.js
+```
+
+Scenario realistico con due aziende reali in parallelo: Umana (ente
+Meet/Zoom) importa un ICS con 1 corso su Meet + 2 su Zoom da 15 partecipanti,
+carica i report presenze video e chiude il corso Meet; Formanext (LMS)
+crea 10 corsi via API con media 12 alunni e chiavi di idempotenza, chiude
+i 5 finiti. Il gestore assegna il piano business a entrambe; verifica di
+webhook esatti (13 creata, 6 chiusa), firme per azienda, isolamento, quote.
