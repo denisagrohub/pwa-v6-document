@@ -73,6 +73,9 @@
     background: rgba(240, 179, 94, .08); border: 1px solid rgba(240, 179, 94, .35);
     color: var(--warn); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 8px;
   }
+  /* Pagine vere: una sola sezione visibile alla volta, scelta dal menu o dall'URL (#pagina). */
+  .contenuto > section { display: none; }
+  .contenuto > section.visibile { display: block; }
   .sezione { margin-top: 30px; }
   .sezione > .intestazione {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -142,6 +145,16 @@
   .parte-box label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--testo-soft); }
   .campi-griglia { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
   .campi-griglia label { font-size: 12px; flex-direction: column; align-items: stretch; }
+  .campo-riga { cursor: pointer; }
+  .chips-parti { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; align-items: center; }
+  .etichetta-chips { font-size: 12px; color: var(--testo-soft); }
+  .chip-parte { border: 2px solid; background: transparent; color: var(--testo); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; cursor: pointer; font-weight: 600; }
+  .chip-parte.attiva { color: #0b1220; }
+  .wz-doc { margin-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 14px; max-height: 52vh; overflow-y: auto; border: 1px solid var(--linea); border-radius: 12px; padding: 12px; background: rgba(7,13,26,.5); }
+  .wz-pagina-wrap { position: relative; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+  .wz-pagina { display: block; }
+  .campo-box { position: absolute; border: 2px dashed #94a3b8; background: rgba(148,163,184,.18); border-radius: 3px; cursor: pointer; font-size: 10px; font-weight: 700; color: #fff; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
+  .campo-box:hover { border-style: solid; }
   .avviso-e2e { font-size: 12.5px; color: var(--testo-soft); margin-top: 6px; }
   /* ── Menu laterale: rail a icone su PC (si espande al passaggio), drawer su telefono ── */
   .laterale {
@@ -188,7 +201,7 @@
     <button class="voce-laterale" data-vai="sec-libreria" type="button"><span class="ico">📥</span><span class="voce-testo">Libreria modelli</span></button>
     <button class="voce-laterale" data-vai="sec-documenti" type="button"><span class="ico">✍️</span><span class="voce-testo">Documenti firmati</span></button>
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
-    <button class="voce-laterale" data-vai="sec-professionisti" type="button"><span class="ico">🧑‍⚖️</span><span class="voce-testo">Professionisti</span></button>
+    <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
     <hr class="laterale-separatore">
     <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
@@ -216,6 +229,7 @@
     <h1>Benvenuta in V6 Sign</h1>
     <p class="sotto">Tutte le operazioni V6 Sign in un'unica pagina: documenti in firma, libreria modelli, revisioni professionali e piattaforme API.</p>
     <p class="stato" id="stato"></p>
+    <button class="btn ghost" id="btn-indietro" type="button" style="display:none">← Torna alla panoramica</button>
 
     <section id="sec-panoramica">
       <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
@@ -243,18 +257,10 @@
       <div id="lista-revisioni"></div>
     </section>
 
-    <section class="sezione" id="sec-professionisti">
-      <div class="intestazione"><h2>🧑‍⚖️ Professionisti partner</h2></div>
-      <form class="modulo" id="form-professionista">
-        <label>Nome e cognome <input id="prof-nome" type="text" maxlength="80" placeholder="Es. Rossi Maria" required></label>
-        <label>Ruolo
-          <select id="prof-ruolo"><option value="avvocato">Avvocato</option><option value="commercialista">Commercialista</option></select>
-        </label>
-        <label>Email <input id="prof-email" type="email" placeholder="maria.rossi@studio.it" required></label>
-        <label>Categorie (opz.) <input id="prof-categorie" type="text" placeholder="contratti, bilancio"></label>
-        <button class="btn" type="submit">➕ Aggiungi</button>
-      </form>
-      <div id="lista-professionisti"></div>
+    <section class="sezione" id="sec-servizio">
+      <div class="intestazione"><h2>💼 Servizio revisione professionale</h2></div>
+      <p class="vuoto">Gli avvocati e i commercialisti partner sono gestiti da V6 Impresa nella console di amministrazione del software: da qui attivi il servizio e, una volta attivo, scegli a chi inviare dalla libreria. Senza servizio attivo resta disponibile il parere interno gratuito.</p>
+      <div id="box-servizio"></div>
     </section>
 
     <section class="sezione" id="sec-api">
@@ -293,11 +299,11 @@
 (function () {
   'use strict';
   var TOKEN_KEY = 'v6-sign-access-token';
-  var RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
-  var modelli = [], documenti = [], professionisti = [], mieApi = [], richieste = [];
+  var modelli = [], documenti = [], mieApi = [], richieste = [];
   var mieQuota = null;
+  var servizioOn = false;
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -403,14 +409,12 @@
         '<button class="btn mini ghost" type="button" data-azione="modifiche">✏️ Richiedi modifiche</button>';
       var spinta = document.createElement('div');
       spinta.className = 'sottoform nascosto';
-      var attivi = professionisti.filter(function (p) { return p.attivo !== false; });
-      spinta.innerHTML = attivi.length
-        ? '<label>A chi <select class="spinta-tipo">' +
-          '<option value="commercialista">🧮 Commercialista</option>' +
-          '<option value="avvocato">⚖️ Avvocato</option></select></label>' +
-          '<label>Servizio (a pagamento) <select class="spinta-pacchetto"></select></label>' +
-          '<button class="btn mini" type="button" data-azione="spinta">📧 Spedisci con notifica email</button>'
-        : '<p class="vuoto">Nessun professionista nel registro: aggiungilo nella sezione "Professionisti partner" qui sotto, poi invia la revisione.</p>';
+      spinta.innerHTML =
+        '<label>A chi <select class="spinta-tipo">' +
+        '<option value="commercialista">🧮 Commercialista</option>' +
+        '<option value="avvocato">⚖️ Avvocato</option></select></label>' +
+        '<label>Servizio (a pagamento) <select class="spinta-pacchetto"></select></label>' +
+        '<button class="btn mini" type="button" data-azione="spinta">📧 Spedisci con notifica email</button>';
       riga.appendChild(parere);
       riga.appendChild(spinta);
       riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
@@ -465,28 +469,8 @@
     });
   }
 
-  function renderProfessionisti() {
-    var wrap = $('lista-professionisti');
-    if (!professionisti.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessun professionista: aggiungi avvocati e commercialisti partner — ricevono il link del portale di revisione via email.</p>';
-      return;
-    }
-    wrap.innerHTML = '';
-    professionisti.forEach(function (p) {
-      var riga = document.createElement('div');
-      riga.className = 'riga';
-      riga.innerHTML =
-        '<div class="principale"><strong>' + esc(p.nome) + '</strong>' +
-        '<span class="dettaglio">' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + ' · ' + esc(p.email) +
-        (p.categorie && p.categorie.length ? ' · ' + esc(p.categorie.join(', ')) : '') + '</span></div>' +
-        '<div class="azioni"><button class="btn mini pericolo" type="button">🗑 Rimuovi</button></div>';
-      riga.querySelector('button').addEventListener('click', function () { rimuoviProfessionista(p.id, p.nome); });
-      wrap.appendChild(riga);
-    });
-  }
-
-  function barraUso(usate, limite) {
-    if (!limite) return '<span class="badge oro">Illimitate</span>';
+  function barraUso(usate, limite, illimitato) {
+    if (illimitato) return '<span class="badge oro">Illimitate</span>';
     var pct = Math.min(100, Math.round((usate / limite) * 100));
     var esaurite = usate >= limite;
     return '<div class="dettaglio" style="width:100%">' + usate + ' / ' + limite + ' envelope' +
@@ -499,11 +483,16 @@
     if (!uso) return '';
     var settimana = uso.settimana || { usate: 0, limite: 0 };
     var mese = uso.mese || { usate: 0, limite: 0 };
-    var rimasteSett = settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null;
+    /* "Illimitate" solo quando nessuna delle due finestre ha un tetto
+     * (Enterprise): un limite a 0 da solo significa "non incluso". */
+    var illimitato = !settimana.limite && !mese.limite;
+    var rimasteSett = illimitato ? null : (settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null);
     return '<div class="dettaglio">Firmatari per envelope: max ' + esc(uso.firmatariMax || 1) + ' · ' +
-      (rimasteSett === null ? 'envelope illimitate' : 'mancano ' + rimasteSett + ' envelope questa settimana') + '</div>' +
-      '<div class="dettaglio" style="margin-top:6px">Questa settimana (chiavi API + menu):</div>' + barraUso(settimana.usate, settimana.limite) +
-      '<div class="dettaglio" style="margin-top:6px">Questo mese (chiavi API + menu):</div>' + barraUso(mese.usate, mese.limite);
+      (illimitato ? 'envelope illimitate (piano Enterprise)'
+        : (rimasteSett === null ? 'nessuna envelope a settimana inclusa' : 'mancano ' + rimasteSett + ' envelope questa settimana')) + '</div>' +
+      '<div class="dettaglio" style="margin-top:6px">Questa settimana (chiavi API + menu):</div>' + barraUso(settimana.usate, settimana.limite, illimitato) +
+      '<div class="dettaglio" style="margin-top:6px">Questo mese (chiavi API + menu):</div>' + barraUso(mese.usate, mese.limite, illimitato) +
+      (!illimitato && !mese.limite ? '<div class="dettaglio" style="margin-top:4px">Il tuo piano si conta a settimana: il conteggio mensile non è incluso.</div>' : '');
   }
 
   function renderMieApi() {
@@ -600,7 +589,20 @@
         return window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
       }).then(function (pdf) {
         try {
-          wizardCampi = pdf.getForm().getFields().map(function (f) { return f.getName(); }).slice(0, 60);
+          var pagine = pdf.getPages();
+          wizardCampi = pdf.getForm().getFields().slice(0, 60).map(function (f) {
+            var w = (f.acroField.getWidgets() || [])[0];
+            var pos = { pagina: -1, x: 0, y: 0, w: 0, h: 0 };
+            if (w) {
+              try {
+                var r = w.getRectangle();
+                pos.x = r.x; pos.y = r.y; pos.w = r.width; pos.h = r.height;
+                var ref = w.P();
+                if (ref) pos.pagina = pagine.indexOf(ref);
+              } catch (_) { }
+            }
+            return { nome: f.getName(), tipo: f.constructor.name, pagina: pos.pagina, x: pos.x, y: pos.y, w: pos.w, h: pos.h };
+          });
         } catch (_) { wizardCampi = []; }
         disegnaWizard(nome);
       });
@@ -639,14 +641,20 @@
       '<div id="wz-parti"></div>' +
       '<button class="btn mini ghost" id="wz-add" type="button">➕ Aggiungi parte</button>' +
       (wizardCampi.length
-        ? '<p class="avviso-e2e">Campi compilabili trovati nel PDF: ' + wizardCampi.length + ' — assegna ogni campo alla parte che lo compila.</p><div class="campi-griglia" id="wz-campi"></div>'
+        ? '<p class="avviso-e2e"><strong>Assegnazione visiva:</strong> scegli la parte attiva, poi <strong>clicca i campi direttamente sul documento</strong> — il box prende il colore della parte; riclicca per togliere l\'assegnazione. Qui sotto resta l\'elenco con i nomi tecnici.</p>' +
+          '<div id="wz-chips" class="chips-parti"></div>' +
+          '<div id="wz-doc" class="wz-doc"><p class="vuoto">⏳ Preparo il documento con i campi cliccabili…</p></div>' +
+          '<p class="avviso-e2e">Elenco campi (' + wizardCampi.length + ') con nome tecnico:</p><div class="campi-griglia" id="wz-campi"></div>'
         : '<p class="avviso-e2e">Questo PDF non ha campi AcroForm compilabili: assegna solo le firme.</p>') +
       '<div style="margin-top:16px"><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
       '<p class="avviso-e2e" id="wz-esito"></p>';
     partiIniziali();
     assegnaCampo = wizardCampi.map(function () { return -1; });
+    parteAttiva = 0;
     ridisegnaParti();
     ridisegnaSelettori();
+    disegnaChips();
+    renderDocWizard();
     $('wz-add').addEventListener('click', function () { aggiungiParte(); });
     $('wz-invia').addEventListener('click', inviaWizard);
   }
@@ -691,7 +699,6 @@
       cb.addEventListener('change', function () {
         partiWizard[Number(cb.getAttribute('data-io'))].io = cb.checked;
         ridisegnaParti();
-        ridisegnaSelettori();
       });
     });
     contenitore.querySelectorAll('[data-email]').forEach(function (inp) {
@@ -703,9 +710,117 @@
     contenitore.querySelectorAll('[data-rimuovi]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         partiWizard.splice(Number(btn.getAttribute('data-rimuovi')), 1);
+        if (parteAttiva >= partiWizard.length) parteAttiva = partiWizard.length - 1;
         ridisegnaParti();
-        ridisegnaSelettori();
       });
+    });
+    disegnaChips();
+    aggiornaBoxCampi();
+  }
+
+  var COLORE_PARTI = ['#3b82f6', '#22c55e', '#f97316', '#a855f7', '#06b6d4', '#eab308', '#ec4899', '#14b8a6'];
+  var parteAttiva = 0;
+  var docWizardPronto = false;
+
+  function disegnaChips() {
+    var chips = $('wz-chips');
+    if (!chips) return;
+    chips.innerHTML = '<span class="etichetta-chips">Parte attiva:</span>' + partiWizard.map(function (p, i) {
+      var col = COLORE_PARTI[i % 8];
+      return '<button type="button" class="chip-parte' + (i === parteAttiva ? ' attiva' : '') + '" data-parte="' + i + '"' +
+        (i === parteAttiva ? ' style="border-color:' + col + ';background:' + col + '"' : ' style="border-color:' + col + '"') +
+        '>Parte ' + (i + 1) + (p.io ? ' (io)' : '') + '</button>';
+    }).join('');
+    chips.querySelectorAll('.chip-parte').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        parteAttiva = Number(chip.getAttribute('data-parte'));
+        disegnaChips();
+      });
+    });
+  }
+
+  /* Documento cliccabile: pagina renderizzata con pdf.js, sopra i campi del
+   * PDF (pdf-lib) come box cliccabili: si assegnano alla parte attiva. */
+  function renderDocWizard() {
+    var contenitore = $('wz-doc');
+    if (!contenitore || !wizardCampi.length) return;
+    contenitore.innerHTML = '<p class="vuoto">⏳ Rendo il documento cliccabile…</p>';
+    caricaScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js').then(function () {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      var bin = atob(wizardPdfBase64.replace(/[\r\n]/g, ''));
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return window.pdfjsLib.getDocument({ data: u8 }).promise;
+    }).then(function (pdfjs) {
+      contenitore.innerHTML = '';
+      var catena = Promise.resolve();
+      for (var n = 1; n <= pdfjs.numPages; n++) {
+        (function (numero) {
+          catena = catena.then(function () {
+            return pdfjs.getPage(numero).then(function (pagina) {
+              var scala = Math.min(1, 640 / pagina.getViewport({ scale: 1 }).width);
+              var vp = pagina.getViewport({ scale: scala });
+              var tela = document.createElement('canvas');
+              tela.width = vp.width; tela.height = vp.height;
+              tela.className = 'wz-pagina';
+              var wrap = document.createElement('div');
+              wrap.className = 'wz-pagina-wrap';
+              wrap.dataset.pagina = String(numero);
+              wrap.dataset.scala = String(scala);
+              wrap.style.width = vp.width + 'px';
+              wrap.appendChild(tela);
+              contenitore.appendChild(wrap);
+              return pagina.render({ canvasContext: tela.getContext('2d'), viewport: vp }).promise;
+            });
+          });
+        })(n);
+      }
+      return catena.then(function () {
+        docWizardPronto = true;
+        disegnaBoxCampi();
+        aggiornaBoxCampi();
+      });
+    }).catch(function () {
+      contenitore.innerHTML = '<p class="vuoto">⚠️ Anteprima non disponibile: usa l\'elenco qui sotto per assegnare i campi.</p>';
+    });
+  }
+
+  function disegnaBoxCampi() {
+    document.querySelectorAll('.wz-pagina-wrap').forEach(function (wrap) {
+      wrap.querySelectorAll('.campo-box').forEach(function (b) { b.remove(); });
+      var numero = Number(wrap.dataset.pagina);
+      var scala = Number(wrap.dataset.scala) || 1;
+      var tela = wrap.querySelector('canvas');
+      wizardCampi.forEach(function (c, i) {
+        if (c.pagina !== numero - 1) return;
+        var box = document.createElement('button');
+        box.type = 'button';
+        box.className = 'campo-box';
+        box.dataset.campo = String(i);
+        box.title = c.nome + ' — clicca per assegnarlo alla parte attiva';
+        box.style.left = (c.x * scala) + 'px';
+        box.style.top = Math.max(0, tela.height - (c.y + c.h) * scala) + 'px';
+        box.style.width = Math.max(c.w * scala, 16) + 'px';
+        box.style.height = Math.max(c.h * scala, 16) + 'px';
+        wrap.appendChild(box);
+        box.addEventListener('click', function () { assegnaCampoVisivo(i); });
+      });
+    });
+  }
+
+  function assegnaCampoVisivo(i) {
+    assegnaCampo[i] = (assegnaCampo[i] === parteAttiva) ? -1 : parteAttiva;
+    aggiornaBoxCampi();
+    ridisegnaSelettori();
+  }
+
+  function aggiornaBoxCampi() {
+    document.querySelectorAll('.campo-box').forEach(function (box) {
+      var i = Number(box.dataset.campo);
+      var chi = assegnaCampo[i];
+      box.style.borderColor = chi >= 0 ? COLORE_PARTI[chi % 8] : '';
+      box.style.background = chi >= 0 ? COLORE_PARTI[chi % 8] + '33' : '';
+      box.textContent = chi >= 0 ? 'P' + (chi + 1) : '';
     });
   }
 
@@ -715,12 +830,25 @@
     griglia.innerHTML = wizardCampi.map(function (c, i) {
       var opzioni = '<option value="">Nessuno</option>';
       for (var j = 0; j < partiWizard.length; j++) {
-        opzioni += '<option value="' + j + '"' + (assegnaCampo[i] === j ? ' selected' : '') + '>Parte ' + (j + 1) + '</option>';
+        opzioni += '<option value="' + j + '"' + (assegnaCampo[i] === j ? ' selected' : '') + '>Parte ' + (j + 1) + (partiWizard[j].io ? ' (io)' : '') + '</option>';
       }
-      return '<label>' + esc(c) + '<select data-campo="' + i + '">' + opzioni + '</select></label>';
+      var icona = c.tipo === 'PDFCheckBox' ? '☑️' : '⌨️';
+      var dove = c.pagina >= 0 ? ' · pag. ' + (c.pagina + 1) : '';
+      return '<label class="campo-riga" data-campo="' + i + '" title="Clicca per vedere il campo sul documento">' + icona + ' ' + esc(c.nome) +
+        '<span class="dettaglio">' + dove + '</span><select data-campo="' + i + '">' + opzioni + '</select></label>';
     }).join('');
     griglia.querySelectorAll('select[data-campo]').forEach(function (sel) {
-      sel.addEventListener('change', function () { assegnaCampo[Number(sel.getAttribute('data-campo'))] = sel.value === '' ? -1 : Number(sel.value); });
+      sel.addEventListener('change', function () {
+        assegnaCampo[Number(sel.getAttribute('data-campo'))] = sel.value === '' ? -1 : Number(sel.value);
+        aggiornaBoxCampi();
+      });
+    });
+    griglia.querySelectorAll('.campo-riga').forEach(function (riga) {
+      riga.addEventListener('click', function (e) {
+        if (e.target.tagName === 'SELECT') return;
+        var box = document.querySelector('.campo-box[data-campo="' + riga.getAttribute('data-campo') + '"]');
+        if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
     });
   }
 
@@ -731,7 +859,7 @@
     var parti = partiWizard.map(function (p, i) {
       var campi = [];
       if (p.firma) campi.push('firma');
-      wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c); });
+      wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c.nome); });
       return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi };
     });
     var problema = '';
@@ -800,7 +928,7 @@
     renderModelli();
     renderDocumenti();
     renderRevisioni();
-    renderProfessionisti();
+    renderServizio();
     renderMieApi();
   }
 
@@ -811,11 +939,11 @@
     Promise.all([
       richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
-      richiedi('/api/app/gestione/professionisti').then(leggiJson).then(function (r) { return r.professionisti || []; }),
+      richiedi('/api/app/gestione/servizio-revisione').then(leggiJson).then(function (r) { servizioOn = !!r.attivo; serviziRevisione = r.prezzi || SERVIZI_REVISIONE_DEFAULT; return null; }).catch(function () { return null; }),
       richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { mieQuota = r.quota || null; return r.mie || []; }).catch(function () { mieQuota = null; return []; }),
       richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; })
     ]).then(function (esiti) {
-      modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; mieApi = esiti[3]; richieste = esiti[4];
+      modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[2]; richieste = esiti[3];
       renderTutto();
       stato('');
     }).catch(function (err) {
@@ -867,6 +995,14 @@
       spinta.classList.toggle('nascosto');
       parere.classList.add('nascosto');
       aggiornaPrezziSpinta(spinta);
+      var vecchioAvviso = spinta.querySelector('.spinta-avviso');
+      if (vecchioAvviso) vecchioAvviso.remove();
+      if (!servizioOn) {
+        var avviso = document.createElement('p');
+        avviso.className = 'vuoto spinta-avviso';
+        avviso.innerHTML = '🔒 Servizio di revisione non attivo: attivalo nella sezione <a href="#servizio">Servizio revisione</a>, oppure usa il parere interno.';
+        spinta.insertBefore(avviso, spinta.firstChild);
+      }
     } else if (azione === 'approva' || azione === 'modifiche') {
       revisiona(m, azione === 'approva' ? 'approvato' : 'modifiche', parere);
     } else if (azione === 'spinta') {
@@ -937,32 +1073,33 @@
       .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
   }
 
-  function salvaProfessionista(evento) {
-    evento.preventDefault();
-    var dati = {
-      nome: $('prof-nome').value.trim(),
-      ruolo: $('prof-ruolo').value,
-      email: $('prof-email').value.trim(),
-      categorie: $('prof-categorie').value.split(',').map(function (c) { return c.trim(); }).filter(Boolean)
-    };
-    if (dati.nome.length < 2 || !dati.email) { stato('❌ Servono nome (min 2 caratteri) ed email valide.', true); return; }
-    richiedi('/api/app/gestione/professionisti', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(dati)
-    }).then(function (res) { return leggiJson(res).then(function (data) {
-      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
-      $('prof-nome').value = ''; $('prof-email').value = ''; $('prof-categorie').value = '';
-      stato('✅ Professionista "' + data.professionista.nome + '" nel registro.');
-      carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  function renderServizio() {
+    var el = $('box-servizio');
+    var tab = serviziRevisione || SERVIZI_REVISIONE_DEFAULT;
+    var prezzi = '<span class="dettaglio">Parere semplice: commercialista €' + esc(tab.giudizio.commercialista) + ' · avvocato €' + esc(tab.giudizio.avvocato) +
+      ' — Revisione certificata: commercialista €' + esc(tab.certificata.commercialista) + ' · avvocato €' + esc(tab.certificata.avvocato) + '</span>';
+    el.innerHTML =
+      '<div class="riga"><div class="principale"><strong>' + (servizioOn ? '✅ Servizio attivo' : '⛔ Servizio non attivo') + '</strong>' +
+      '<span class="dettaglio">' + (servizioOn
+        ? 'Dalla libreria puoi inviare i modelli a un commercialista o avvocato partner V6 (il sistema li smista da solo).'
+        : 'Attiva il servizio per inviare i documenti ai partner V6; nel frattempo puoi usare il parere interno.') + '</span>' +
+      prezzi + '</div>' +
+      '<div class="azioni"><button class="btn mini" id="btn-servizio-toggle" type="button">' + (servizioOn ? '⛔ Disattiva' : '✅ Attiva il servizio') + '</button></div></div>';
+    $('btn-servizio-toggle').addEventListener('click', toggleServizio);
   }
 
-  function rimuoviProfessionista(id, nome) {
-    if (!window.confirm('Rimuovere "' + nome + '" dal registro? Le richieste già inviate restano valide fino a scadenza.')) return;
-    richiedi('/api/app/gestione/professionisti/' + encodeURIComponent(id), { method: 'DELETE' })
-      .then(function (res) { if (!res.ok) throw new Error('Rimozione non riuscita'); stato('🗑 Professionista rimosso.'); carica(); })
-      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  function toggleServizio() {
+    stato(servizioOn ? '⏳ Disattivo il servizio…' : '⏳ Attivo il servizio…');
+    richiedi('/api/app/gestione/servizio-revisione', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attivo: !servizioOn })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Operazione non riuscita');
+      servizioOn = !!data.attivo;
+      stato(servizioOn ? '✅ Servizio di revisione attivo: puoi inviare i modelli ai partner V6.' : '⛔ Servizio disattivato: resta il parere interno.');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
   }
 
   function cambioPiano(partnerId, piano) {
@@ -985,7 +1122,6 @@
   $('btn-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   $('btn-aggiorna').addEventListener('click', carica);
   $('file-modello').addEventListener('change', function (e) { uploadModello(e.target.files[0]); e.target.value = ''; });
-  $('form-professionista').addEventListener('submit', salvaProfessionista);
   $('btn-crea-api').addEventListener('click', creaChiaveApi);
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
@@ -1006,31 +1142,36 @@
   $('menu-invia').addEventListener('click', function () { chiudiMenu(); apriWizard(null); });
   $('menu-aggiorna').addEventListener('click', function () { chiudiMenu(); carica(); });
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
+  /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
+   * con indirizzo proprio #pagina): niente scroll a segnalibro. */
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api'];
+  function vaiAPagina() {
+    var richiesto = (location.hash || '#panoramica').replace(/^#/, '');
+    var id = PAGINE.indexOf('sec-' + richiesto) >= 0 ? 'sec-' + richiesto : 'sec-panoramica';
+    PAGINE.forEach(function (pid) {
+      var el = document.getElementById(pid);
+      if (el) el.classList.toggle('visibile', pid === id);
+    });
+    document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (v) {
+      v.classList.toggle('attiva', v.getAttribute('data-vai') === id);
+    });
+    $('btn-indietro').style.display = (id && id !== 'sec-panoramica') ? 'inline-flex' : 'none';
+    if ($('laterale').classList.contains('aperta')) chiudiMenu();
+    window.scrollTo(0, 0);
+  }
+  $('btn-indietro').addEventListener('click', function () {
+    if (location.hash === '#panoramica') vaiAPagina();
+    else location.hash = 'panoramica';
+  });
   document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (voce) {
     voce.addEventListener('click', function () {
-      var target = document.getElementById(voce.getAttribute('data-vai'));
-      chiudiMenu();
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      var id = voce.getAttribute('data-vai').replace(/^sec-/, '');
+      if (location.hash === '#' + id) vaiAPagina();
+      else location.hash = id;
     });
   });
-  /* Voce attiva mentre scorri: la sezione piu' visibile illumina il menu. */
-  if ('IntersectionObserver' in window) {
-    var voci = {};
-    document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (v) { voci[v.getAttribute('data-vai')] = v; });
-    var osservatore = new IntersectionObserver(function (inserste) {
-      inserste.forEach(function (ins) {
-        if (ins.isIntersecting) {
-          document.querySelectorAll('.voce-laterale.attiva').forEach(function (v) { v.classList.remove('attiva'); });
-          var voce = voci[ins.target.id];
-          if (voce) voce.classList.add('attiva');
-        }
-      });
-    }, { rootMargin: '-30% 0px -60% 0px' });
-    ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-professionisti', 'sec-api'].forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) osservatore.observe(el);
-    });
-  }
+  window.addEventListener('hashchange', vaiAPagina);
+  vaiAPagina();
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();

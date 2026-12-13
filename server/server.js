@@ -612,8 +612,38 @@ async function handleGestioneRevisioni(req, res) {
   return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista(), servizi: invite.REVISIONE_PREZZI });
 }
 
+/* Attivazione del servizio di revisione per l'azienda che ha effettuato
+ * l'accesso: senza attivazione la spinta ai partner e bloccata (403) e
+ * resta il parere interno. I prezzi li gira gia /gestione/revisioni. */
+async function handleGestioneServizioRevisione(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!APP_LOGIN_EMAIL) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
+  }
+  const emailAzienda = String(APP_LOGIN_EMAIL).trim().toLowerCase();
+  if (req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, attivo: servizioAttivo(emailAzienda), prezzi: invite.REVISIONE_PREZZI });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const attivo = !!(payload && payload.attivo);
+  servizioRevisione[emailAzienda] = { attivo, aggiornatoIl: Date.now() };
+  salvaServizioRevisione();
+  console.log('Gestione V6 Sign: servizio revisione professionale ' + (attivo ? 'ATTIVATO' : 'disattivato') + ' per ' + emailAzienda);
+  return sendJson(res, 200, { ok: true, attivo });
+}
+
 async function handleGestioneModelloSpintaRevisione(req, res, id) {
   if (!accessOk(req, res)) return;
+  /* Gate del servizio: la revisione dei partner V6 e a pagamento, va
+   * attivata prima; altrimenti resta il parere interno gratuito. */
+  if (!APP_LOGIN_EMAIL || !servizioAttivo(APP_LOGIN_EMAIL)) {
+    return sendJson(res, 403, { ok: false, error: 'Servizio di revisione non attivo: attivalo nella sezione "Servizio revisione" della dashboard, oppure usa il parere interno' });
+  }
   let payload;
   try {
     payload = await readJsonBody(req);
@@ -2020,6 +2050,20 @@ function salvaRichiesteRevisione() {
 }
 professionistiStore.hydrate(persist.leggiJson('v6-sign-professionisti.json') || []);
 richiesteRevisione.hydrate(persist.leggiJson('v6-sign-richieste-revisione.json') || []);
+
+/* Servizio di revisione professionale: attivazione per azienda. I
+ * professionisti partner sono gestiti da V6 Impresa nella console di
+ * amministrazione (vista classica): la dashboard azienda puo solo attivare
+ * il servizio e, con il servizio attivo, inviare ai partner. Senza servizio
+ * attivo resta disponibile il parere interno gratuito. */
+const SERVIZIO_REVISIONE_FILE = 'v6-sign-servizio-revisione.json';
+let servizioRevisione = persist.leggiJson(SERVIZIO_REVISIONE_FILE) || {};
+if (typeof servizioRevisione !== 'object' || Array.isArray(servizioRevisione) || !servizioRevisione) servizioRevisione = {};
+function salvaServizioRevisione() { persist.salvaJsonAtomico(SERVIZIO_REVISIONE_FILE, servizioRevisione); }
+function servizioAttivo(email) {
+  const rec = servizioRevisione[String(email || '').trim().toLowerCase()];
+  return !!(rec && rec.attivo);
+}
 
 /* Billing Stripe (Checkout + webhook): senza env resta spento e l'API
  * risponde 503 con istruzioni. I prezzi live sono i price ID Stripe. */
@@ -3445,6 +3489,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/revisioni') {
     return handleGestioneRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/servizio-revisione' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneServizioRevisione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
