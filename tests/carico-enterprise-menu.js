@@ -37,6 +37,7 @@ const path = require('path');
 const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { spawn } = require('child_process');
 const PdfLib = require('../server/node_modules/pdf-lib');
 
@@ -265,7 +266,8 @@ async function firmaParte(urlInvito, email, pdfBase, risposte, tag) {
         { email: firm2, campi: ['Importo canone', 'Firma'] }
       ];
       const invia = await misurata('invia', () => req('POST', '/api/app/gestione/documenti/invia', {
-        pdfBase64: rivBytes.toString('base64'), nome: 'Contratto-' + tag + '-firmato.pdf', giorni: 15, parti
+        pdfBase64: rivBytes.toString('base64'), nome: 'Contratto-' + tag + '-firmato.pdf', giorni: 15, parti,
+        modelloId
       }, tok));
       if (invia.status !== 200 || !Array.isArray(invia.json().link) || invia.json().link.length !== 2) {
         throw new Error('invio menu -> ' + invia.status + ' ' + JSON.stringify(invia.json()).slice(0, 160));
@@ -303,6 +305,24 @@ async function firmaParte(urlInvito, email, pdfBase, risposte, tag) {
         const fin = await req('GET', '/api/app/gestione/documenti/' + sha + '/final', null, tok);
         if (fin.status !== 200 || fin.buf.slice(0, 5).toString() !== '%PDF-') throw new Error('download finale -> ' + fin.status);
         if (fin.buf.length <= rivBytes.length) throw new Error('finale senza pagina di certificato (bytes ' + fin.buf.length + ' <= ' + rivBytes.length + ')');
+        /* Il CERTIFICATO deve riportare la revisione professionale: gonfia
+         * i content stream del PDF e cerca il testo (pdf-lib scrive le
+         * stringhe in esadecimale dentro i stream compressi). */
+        const testoStream = (buf) => {
+          const s = [];
+          const grezzo = buf.toString('latin1');
+          const rx = /stream\r?\n([\s\S]*?)endstream/g;
+          let m;
+          while ((m = rx.exec(grezzo))) {
+            try { s.push(zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1')); } catch (_) { s.push(m[1]); }
+          }
+          return s.join('\n');
+        };
+        const esadecimale = (t) => Buffer.from(t, 'latin1').toString('hex').toUpperCase();
+        const contenuto = testoStream(fin.buf);
+        if (!contenuto.includes(esadecimale('Revisione professionale'))) throw new Error('il certificato NON riporta la revisione professionale');
+        if (!contenuto.includes(esadecimale('Studio Legale Partner'))) throw new Error('il certificato non riporta il nome del partner avvocato');
+        if (!contenuto.includes(esadecimale('pacchetto certificata'))) throw new Error('il certificato non riporta il pacchetto della revisione');
         return true;
       });
 

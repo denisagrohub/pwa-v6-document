@@ -254,6 +254,19 @@ function createSignedStore(clock) {
           name: String(meta.name || rec.meta && rec.meta.name || '').slice(0, PDFNAME_MAX),
           totale: Number.isInteger(meta.totale) && meta.totale > 0 ? meta.totale : rec.meta && rec.meta.totale || 0
         };
+        /* Revisione professionale del modello di origine (avvocato/
+         * commercialista partner): finisce nella pagina di certificato. */
+        const rev = meta.revisione;
+        if (rev && typeof rev === 'object' && !Array.isArray(rev) && rev.esito) {
+          rec.meta.revisione = {
+            esito: String(rev.esito).slice(0, 40),
+            ruolo: String(rev.ruolo || '').slice(0, 40),
+            nome: String(rev.nome || '').slice(0, PROFESSIONISTA_NOME_MAX),
+            pacchetto: String(rev.pacchetto || '').slice(0, 40),
+            note: String(rev.note || '').slice(0, 800),
+            il: Number(rev.il) || now()
+          };
+        }
       }
       if (Number(exp) > rec.exp) rec.exp = Number(exp);
       byDoc.set(doc, rec);
@@ -271,6 +284,10 @@ function createSignedStore(clock) {
       sweep();
       const rec = byDoc.get(doc);
       return rec ? rec.byEmail.size : 0;
+    },
+    meta(doc) {
+      const rec = byDoc.get(String(doc || '').toLowerCase());
+      return rec && rec.meta ? rec.meta : null;
     },
     base(doc) {
       sweep();
@@ -351,7 +368,20 @@ function createSignedStore(clock) {
       for (const r of rows) {
         if (!r || !/^[0-9a-f]{64}(\|v6env[a-f0-9]{4,32})?$/i.test(String(r.doc))) continue;
         const rec = { byEmail: new Map(), exp: Number(r.exp) || 0, addedAt: Number(r.addedAt) || now() };
-        if (r.meta && typeof r.meta === 'object') rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
+        if (r.meta && typeof r.meta === 'object') {
+          rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
+          const rev = r.meta.revisione;
+          if (rev && typeof rev === 'object' && rev.esito) {
+            rec.meta.revisione = {
+              esito: String(rev.esito).slice(0, 40),
+              ruolo: String(rev.ruolo || '').slice(0, 40),
+              nome: String(rev.nome || '').slice(0, PROFESSIONISTA_NOME_MAX),
+              pacchetto: String(rev.pacchetto || '').slice(0, 40),
+              note: String(rev.note || '').slice(0, 800),
+              il: Number(rev.il) || now()
+            };
+          }
+        }
         try {
           if (r.base) rec.base = Buffer.from(String(r.base), 'base64');
           if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now(), tsa: r.final.tsa && typeof r.final.tsa === 'object' ? r.final.tsa : undefined };

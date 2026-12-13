@@ -1028,7 +1028,7 @@
     richiedi('/api/app/gestione/documenti/invia', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, pdfBase64: wizardPdfBase64, parti: parti })
+      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, pdfBase64: wizardPdfBase64, parti: parti, modelloId: wizardModello ? wizardModello.id : undefined })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       btn.disabled = false;
       if (!res.ok) { $('wz-esito').textContent = '❌ ' + (data.error || 'Invio non riuscito'); return; }

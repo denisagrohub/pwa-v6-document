@@ -510,7 +510,7 @@ async function handleChatDocumentiInvia(req, res) {
  * aziendale): un invito per parte in ordine di firma, email con avviso di
  * sequenza, archivio firmati collegato per il gate d'ordine. Parti[0] apre,
  * l'ultima chiude; con una sola parte e' il classico invito singolo. */
-async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, parti }) {
+async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, parti, revisione }) {
   const nome = invite.safePdfFilename(String(nomeRichiesto || 'documento.pdf'));
   const giorni = Math.min(Math.max(Number(giorniRichiesti) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
   const notaSicura = String(nota || '').slice(0, invite.NOTE_MAX);
@@ -547,7 +547,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
       fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
     } catch (_) { /* best-effort: resta la RAM */ }
   }
-  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale });
+  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale, revisione });
   for (const inv of inviti) {
     try {
       const info = await sendEmail({
@@ -1956,7 +1956,18 @@ async function handleGestioneDocumentiInvia(req, res) {
       return sendJson(res, 429, { ok: false, error: 'Piano ' + piano.nome + ': ' + limite + ' envelope a ' + periodo + ' esaurite (conteggiate con le firme delle tue chiavi API). Passa a un piano superiore.' });
     }
   }
-  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti });
+  /* Revisione professionale: se il documento nasce da un modello della
+   * libreria revisionato dal partner (avvocato/commercialista), la pagina
+   * di certificato del documento firmato lo riporta. */
+  let revisione = null;
+  const modelloId = String((payload && payload.modelloId) || '').trim();
+  if (modelloId) {
+    const mod = modelStore.get(modelloId);
+    if (mod && !modelloAltro(req, mod) && mod.revisione && mod.revisione.esito === 'approvato') {
+      revisione = mod.revisione;
+    }
+  }
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti, revisione });
   if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
   /* Le firme dal menu entrano nel registro SaaS con partnerId sintetico
    * dell'azienda: cosi' consumano la stessa quota delle chiavi API. */
@@ -2372,6 +2383,16 @@ async function assembleFinal(docSha, docName) {
       line('     metodo: ' + ev.method, font, 7, rgb(0.42, 0.48, 0.45));
     }
     y -= 6;
+    /* La revisione professionale del modello di origine resta nel
+     * certificato: attesta chi ha revisionato il documento e quando. */
+    const metaFirma = signedStore.meta(docSha);
+    const rev = metaFirma && metaFirma.revisione;
+    if (rev && rev.esito) {
+      line('Revisione professionale: ' + rev.esito + ' \u2014 ' + (rev.ruolo || 'professionista') + ' ' + (rev.nome || '')
+        + (rev.pacchetto ? ' (pacchetto ' + rev.pacchetto + ')' : ''), bold, 9, rgb(0.1, 0.12, 0.11));
+      line('   del ' + new Date(Number(rev.il) || Date.now()).toISOString().slice(0, 16).replace('T', ' ') + ' UTC', font, 7.5, rgb(0.42, 0.48, 0.45));
+      if (rev.note) line('   nota: ' + String(rev.note).slice(0, 200), font, 7.5, rgb(0.42, 0.48, 0.45));
+    }
     line('Catena di hash (genesis): ' + genesis, font, 7);
     line('Ultimo hash evento: ' + evHash, font, 7);
     line('Radice del certificato: ' + root, bold, 7.5);
