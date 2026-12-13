@@ -25,6 +25,8 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-professionisti.json'), { force: true }
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-richieste-revisione.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: true });
+/* Epoch di sessione: senza pulizia un epoch residuo invaliderebbe i token dei test. */
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-session-epoch.json'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
@@ -49,6 +51,7 @@ function req(method, path, body, token, extraHeaders) {
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({
         status: res.statusCode,
+        hdr: res.headers,
         buf: Buffer.concat(chunks),
         json: () => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { return {}; } }
       }));
@@ -76,6 +79,16 @@ function assert(cond, msg) {
   /* [A] Server su */
   const health = await req('GET', '/api/health');
   assert(health.status === 200 && health.json().ok, 'server su e health ok');
+
+  /* [A2] Sicurezza P1: header su tutte le risposte. */
+  const home = await req('GET', '/');
+  assert(home.status === 200 && /default-src 'self'/.test(home.hdr['content-security-policy'] || '')
+    && home.hdr['x-frame-options'] === 'DENY' && home.hdr['x-content-type-options'] === 'nosniff',
+    'header di sicurezza su GET /: CSP, X-Frame-Options DENY, nosniff');
+  assert(/frame-ancestors 'none'/.test(home.hdr['content-security-policy'] || '')
+    && /object-src 'none'/.test(home.hdr['content-security-policy'] || ''), 'CSP completa (anti-clickjacking, oggetti vietati)');
+  assert(!health.hdr['content-security-policy'] && health.hdr['x-content-type-options'] === 'nosniff'
+    && health.hdr['referrer-policy'] === 'strict-origin-when-cross-origin', 'API JSON: nosniff e Referrer-Policy, senza CSP html');
 
   /* [B] Gestione: login, libreria modelli e revisione professionale */
   const noTok = await req('GET', '/api/app/gestione/documenti');
@@ -287,6 +300,10 @@ function assert(cond, msg) {
   assert(dashHtml.includes('body.menu-aperto') && dashHtml.includes('max-width: 720px'), 'mobile: blocco scroll col menu aperto e regole touch');
   const myHtml = mypage.buf.toString('utf8');
   assert(myHtml.includes('function msgUmano') && myHtml.includes('Codice errato o scaduto'), 'errori di accesso tradotti in My V6 Sign');
+  assert(myHtml.includes('m-totp') && myHtml.includes('entra-totp') && myHtml.includes('codice-totp')
+    && myHtml.includes("method: 'totp'"), 'accesso con app authenticator (TOTP) in My V6 Sign');
+  const dashRev = dash.buf.toString('utf8');
+  assert(dashRev.includes('sys-revoca') && dashRev.includes('revoca-sessioni'), 'bottone esci da tutti i dispositivi in dashboard (console sistema)');
   const partnerTema = await req('GET', '/partner.html');
   assert(partnerTema.status === 200 && partnerTema.buf.toString('utf8').includes('#070d1a'), 'tema enterprise navy/oro anche su /partner.html');
   const rev = await req('GET', '/revisione.html');
@@ -497,6 +514,23 @@ function assert(cond, msg) {
   /* Il tetto anti-abuso della registrazione resta in piedi: 6a richiesta dallo stesso IP -> 429. */
   const regIp = await req('POST', '/api/saas/v1/registrazione', { azienda: 'Multi Troppo S.r.l.', email: 'troppo@multi-e2e.it' }, null, { 'x-forwarded-for': '10.9.0.7' });
   assert(regIp.status === 429, '6a registrazione dallo stesso IP -> 429 (limite anti-abuso)');
+
+  /* [G] Sicurezza P1: revoca di tutte le sessioni. Sta in fondo perche'
+   * il bump dell'epoch invalida TUTTI i token emessi finora. */
+  const revNoOp = await req('POST', '/api/app/gestione/revoca-sessioni', {}, tokAz);
+  assert(revNoOp.status === 403, 'revoca sessioni da azienda -> 403 (solo operatore)');
+  const revocaTutto = await req('POST', '/api/app/gestione/revoca-sessioni', {}, tok);
+  assert(revocaTutto.status === 200 && Number.isFinite(revocaTutto.json().epoch), 'operatore: revoca di tutte le sessioni');
+  const dopoRevoca = await req('GET', '/api/app/gestione/documenti', null, tok);
+  assert(dopoRevoca.status === 401 && /revocata/i.test(dopoRevoca.json().error || ''), 'token operatore pre-revoca -> 401 (sessione revocata)');
+  const dopoAz = await req('GET', '/api/app/gestione/documenti', null, tokAz);
+  assert(dopoAz.status === 401, 'anche i token azienda pre-revoca -> 401');
+  const codOp2 = await req('POST', '/api/app/login/email', { email: 'denis@e2e.it' });
+  assert(codOp2.status === 200 && codOp2.json().code, 'codice email ancora disponibile dopo la revoca');
+  const loginOp2 = await req('POST', '/api/app/login', { method: 'email', email: 'denis@e2e.it', code: codOp2.json().code });
+  assert(loginOp2.status === 200 && loginOp2.json().token, 'login fresco dopo la revoca');
+  const okDopo = await req('GET', '/api/app/gestione/documenti', null, loginOp2.json().token);
+  assert(okDopo.status === 200, 'token fresco funziona dopo la revoca');
 
   console.log('\nE2E OK: ' + passati + ' verifiche superate');
   srv.kill();

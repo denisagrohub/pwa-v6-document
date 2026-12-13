@@ -219,12 +219,19 @@
       <div class="metodi" role="tablist">
         <button type="button" id="m-codice" class="attivo">Codice aziendale</button>
         <button type="button" id="m-email">Codice via email</button>
+        <button type="button" id="m-totp">App authenticator</button>
       </div>
 
       <div id="vista-codice">
         <label for="codice">Codice di accesso</label>
         <input id="codice" type="password" autocomplete="current-password" placeholder="Il codice del lucchetto aziendale">
         <button class="btn" id="entra-codice" type="button">Entra nella dashboard</button>
+      </div>
+
+      <div id="vista-totp" class="nascosto">
+        <label for="codice-totp">Codice a 6 cifre dall'app authenticator</label>
+        <input id="codice-totp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="6">
+        <button class="btn" id="entra-totp" type="button">Entra nella dashboard</button>
       </div>
 
       <div id="vista-email" class="nascosto">
@@ -311,12 +318,31 @@
   function scegliMetodo(metodo) {
     $('m-codice').classList.toggle('attivo', metodo === 'codice');
     $('m-email').classList.toggle('attivo', metodo === 'email');
+    $('m-totp').classList.toggle('attivo', metodo === 'totp');
     $('vista-codice').classList.toggle('nascosto', metodo !== 'codice');
     $('vista-email').classList.toggle('nascosto', metodo !== 'email');
+    $('vista-totp').classList.toggle('nascosto', metodo !== 'totp');
     messaggio('');
   }
   $('m-codice').addEventListener('click', function () { scegliMetodo('codice'); });
   $('m-email').addEventListener('click', function () { scegliMetodo('email'); });
+  $('m-totp').addEventListener('click', function () { scegliMetodo('totp'); });
+  $('entra-totp').addEventListener('click', async function () {
+    var btn = this;
+    var code = ($('codice-totp').value || '').trim();
+    if (!code) { messaggio('Inserisci il codice a 6 cifre dell\'app authenticator.', 'err'); return; }
+    btn.disabled = true;
+    messaggio('\ud83d\udd10 Verifico il codice\u2026');
+    try {
+      await login({ method: 'totp', code: code });
+      $('codice-totp').value = '';
+      vaiAllaDashboard();
+    } catch (err) {
+      messaggio('\u274c ' + msgUmano(err.message), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   function salvaSessione(data) {
     try {
@@ -410,6 +436,8 @@
   /* Gli errori di accesso arrivano tecnici dal server: qui diventano cosa fare. */
   function msgUmano(msg) {
     var m = String(msg || '');
+    if (/authenticator/i.test(m)) return 'Codice authenticator non valido: controlla che l\'ora del telefono sia corretta e riprova con il codice attuale.';
+    if (/metodo authenticator non configurato/i.test(m)) return 'L\'accesso con authenticator non è attivo su questo server: usa il codice aziendale o via email.';
     if (/codice/i.test(m) && /(non valid|scadut|errato|scorrett)/i.test(m)) return 'Codice errato o scaduto: richiedine uno nuovo, valido 10 minuti.';
     if (/troppi tentativi/i.test(m)) return 'Troppi tentativi in poco tempo: attendi qualche minuto e riprova.';
     if (/sessione scaduta/i.test(m)) return 'Sessione scaduta: entra di nuovo.';

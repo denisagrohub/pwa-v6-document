@@ -515,6 +515,17 @@ ok(auth.verifyToken(tokSub, 'segreto-di-test', 1700000000000 + 30 * 86400000 + 1
 const tokSubVuoto = auth.signToken('segreto-di-test', 30, 1700000000000, '');
 ok(auth.verifyToken(tokSubVuoto, 'segreto-di-test', 1700000000000 + 1).sub === null, 'soggetto vuoto: token resta operatore');
 
+/* Epoch di sessione: revoca globale ("esci da tutti i dispositivi"). */
+const tokEp = auth.signToken('segreto-di-test', 30, 1700000000000, null, 4);
+const vEp = auth.verifyToken(tokEp, 'segreto-di-test', 1700000000000 + 1000);
+ok(vEp.ok && vEp.ep === 4, 'token con epoch: ep riportato dalla verifica');
+ok(/\./.test(tokEp.split('.')[0]) === false && vEp.exp === 1700000000000 + 30 * 86400000, 'token con epoch: scadenza invariata');
+const tokNoEp = auth.signToken('segreto-di-test', 30, 1700000000000);
+ok(auth.verifyToken(tokNoEp, 'segreto-di-test', 1700000000000 + 1).ep === 0, 'token senza epoch esplicito: ep 0 (invalidato alla prima revoca)');
+const tokEp2 = auth.signToken('segreto-di-test', 30, 1700000000000, 'antonio@azienda.it', 7);
+ok(auth.verifyToken(tokEp2, 'segreto-di-test', 1700000000000 + 1).ep === 7, 'token tenant con epoch: ep conservato insieme al soggetto');
+ok(auth.signToken('segreto-di-test', 30, 1700000000000, null, 4) !== auth.signToken('segreto-di-test', 30, 1700000000000, null, 4), 'due token con stessi claims: jti casuale -> sempre diversi');
+
 console.log('\n[16] Inviti di firma');
 
 const invite = require('../server/app-invite.js');
@@ -995,6 +1006,15 @@ console.log('\n[22c] Sign-as-a-Service: chiavi partner, envelope e webhook');
 
 const saas = require('../server/app-saas.js');
 
+/* Anti-SSRF: solo IP pubblici instradabili passano il filtro webhook. */
+ok(saas.ipPrivato('10.0.0.1') && saas.ipPrivato('192.168.1.5') && saas.ipPrivato('172.16.0.9') && saas.ipPrivato('172.31.255.255'), 'ipPrivato: range privati RFC1918 bloccati');
+ok(saas.ipPrivato('169.254.169.254') && saas.ipPrivato('100.64.0.1') && saas.ipPrivato('127.0.0.1') && saas.ipPrivato('0.0.0.0'), 'ipPrivato: metadata cloud, CGNAT, loopback bloccati');
+ok(saas.ipPrivato('198.18.0.1') && saas.ipPrivato('192.0.2.1') && saas.ipPrivato('224.0.0.1') && saas.ipPrivato('240.0.0.1'), 'ipPrivato: benchmark, TEST-NET, multicast bloccati');
+ok(saas.ipPrivato('::1') && saas.ipPrivato('::') && saas.ipPrivato('fc00::1') && saas.ipPrivato('fd12::5') && saas.ipPrivato('fe80::1'), 'ipPrivato: IPv6 loopback/unicast locale bloccati');
+ok(saas.ipPrivato('non-un-ip') && saas.ipPrivato('300.1.1.1') && saas.ipPrivato('1.2.3'), 'ipPrivato: stringhe non-IP considerate non instradabili');
+ok(!saas.ipPrivato('8.8.8.8') && !saas.ipPrivato('1.1.1.1') && !saas.ipPrivato('93.184.216.34'), 'ipPrivato: IP pubblici consentiti');
+ok(!saas.ipPrivato('172.32.0.1') && !saas.ipPrivato('100.128.0.1') && !saas.ipPrivato('198.20.0.1'), 'ipPrivato: confini dei range rispettati (fuori range = pubblico)');
+
 const partners = saas.parsePartnersEnv(' formanext:v6sk_abc123:v6wh_seg1 , generali:v6sk_def456 , rotto , male:chiave-senza-prefix ');
 ok(partners.size === 2 && !!partners.get('formanext') && !!partners.get('generali'), 'saas: env partner letto (2 validi, scarti ignorati)');
 ok(partners.get('formanext').webhookSecret === 'v6wh_seg1' && partners.get('generali').webhookSecret === null, 'saas: webhook secret opzionale per partner');
@@ -1308,6 +1328,20 @@ const t22cAsync = (async () => {
   ok(r2.reason === 'url', 'saas: dispatch su URL non valido rifiutato');
   const r3 = await saas.dispatchWebhook('https://127.0.0.1:1/hook', corpoHook, 'v6wh_seg1');
   ok(r3.ok === false, 'saas: dispatch verso destinazione irraggiungibile fallisce senza lanciare');
+  const richieste = [];
+  const httpsFake = { request: (opts, cb) => { richieste.push(opts); return { on() {}, end() {}, destroy() {}, setTimeout() {} }; } };
+  const dnsPriv = { lookup: (h, o, cb) => cb(null, [{ address: '169.254.169.254', family: 4 }]) };
+  const r4 = await saas.dispatchWebhook('https://metadata.example/hook', corpoHook, 'v6wh_seg1', httpsFake, dnsPriv);
+  ok(r4.ok === false && r4.reason === 'host', 'saas: DNS che risolve a IP privato -> bloccato prima di aprire la connessione');
+  const dnsVuoto = { lookup: (h, o, cb) => cb(new Error('nx')) };
+  const r5 = await saas.dispatchWebhook('https://inesistente.example/hook', corpoHook, 'v6wh_seg1', httpsFake, dnsVuoto);
+  ok(r5.ok === false && r5.reason === 'host', 'saas: DNS che non risolve -> host rifiutato');
+  const dnsPubb = { lookup: (h, o, cb) => cb(null, [{ address: '8.8.8.8', family: 4 }]) };
+  const r6 = await saas.dispatchWebhook('https://formanext.example/hook', corpoHook, 'v6wh_seg1', httpsFake, dnsPubb);
+  ok(r6.ok === false && richieste.length === 1, 'saas: host pubblico -> la connessione parte (fallisce sul fake, senza lanciare)');
+  ok(richieste[0].host === '8.8.8.8' && richieste[0].servername === 'formanext.example' && richieste[0].headers.Host === 'formanext.example',
+    'saas: connessione verso l’IP risolto, con SNI (servername) e Host del dominio originale');
+  ok(saas.WEBHOOK_NON_RITENTABILI.includes('host'), 'saas: errore host (SSRF) non ritentabile');
 })();
 
 console.log('\n[23] Invio allegati (/api/send): credenziale e anti-abuso');
