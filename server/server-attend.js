@@ -126,8 +126,10 @@ const store = attend.createSessioniStore({
 
 const engine = attend.createAttendEngine({
   store,
-  salvaFoto(sessioneId, corsistaId, n, bytes) {
-    persist.salvaBufferAtomicoCifrato('v6-attend-foto-' + sessioneId + '-' + corsistaId + '-' + n + '.bin', bytes);
+  origine: (process.env.V6_ATTEND_ORIGIN || '').trim(),
+  salvaFoto(sessioneId, corsistaId, n, bytes, frame) {
+    const suffisso = Number.isInteger(frame) ? '-' + frame : '';
+    persist.salvaBufferAtomicoCifrato('v6-attend-foto-' + sessioneId + '-' + corsistaId + '-' + n + suffisso + '.bin', bytes);
   }
 });
 
@@ -320,18 +322,25 @@ async function route(req, res) {
   }
 
   /* ---------- Endpoint corsista (token PWA) ---------- */
-  const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza)?$/.exec(percorso);
+  const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza|\/credenziale)?$/.exec(percorso);
   if (mCorsista) {
     const token = mCorsista[1];
     if (req.method === 'GET' && !mCorsista[2]) {
       const r = engine.statoCorsista(token);
       return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
     }
-    if (req.method === 'POST' && mCorsista[2]) {
+    if (req.method === 'POST' && mCorsista[2] === '/evidenza') {
       let corpo;
       try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
       catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
-      const r = engine.registraEvidenza(token, corpo.checkpoint, corpo.foto);
+      const r = engine.registraEvidenza(token, { checkpoint: corpo.checkpoint, foto: corpo.foto, frames: corpo.frames, webauthn: corpo.webauthn });
+      return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
+    }
+    if (req.method === 'POST' && mCorsista[2] === '/credenziale') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
+      const r = engine.registraCredenziale(token, corpo);
       return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
     }
   }

@@ -10,7 +10,8 @@ casuali con evidenza fotografica opzionale.
 | Nome ed email corsista | identificare il partecipante | vita della sessione + archivio esiti |
 | Token corsista (solo hash) | autenticare le risposte | vita della sessione |
 | Evidenze (esito + orario) | calcolare il punteggio di continuità | vita della sessione + esiti firmati |
-| Foto dal camera (opzionale) | prova di presenza a un checkpoint | **file cifrato su disco**, eliminabile; nel record resta solo lo SHA-256 |
+| Foto / frame dalla camera (opzionali) | prova di presenza a un checkpoint | **file cifrati su disco**, eliminabili; nel record restano solo gli SHA-256 |
+| Chiave pubblica passkey + credId (WebAuthn) | legare il token al dispositivo del corsista | vita della sessione |
 | Segreto di sessione | firmare gli esiti HMAC | vita della sessione |
 
 Non si trattano dati biometrici: la foto non è confrontata con template
@@ -32,9 +33,22 @@ Non si trattano posizioni GPS né dati sanitari.
 
 - Chiavi piattaforma `v6at_` conservate solo come hash; i token corsista
   `v6atc_` solo come hash (il valore in chiaro è mostrato una volta).
-- Sessioni, esiti e foto cifrati a riposo (AES-256-GCM del modulo dati V6).
-- Catena di hash a prova di manomissione: ogni evidenza è legata alla
-  precedente; l'integrità è verificabile con `GET …/verifica`.
+- **Fase 2 — verifica identità** (`verificaIdentita: true`): il token viene
+  **legato al dispositivo** con una passkey WebAuthn; ogni checkpoint richiede
+  l'asserzione firmata con `userVerification: required` (Face ID, impronta o
+  PIN). **Nessun dato biometrico lascia mai il telefono**: il sensore sblocca
+  una chiave privata hardware e il server verifica solo una firma ES256 —
+  nessuna immagine del volto o template biometrico viene trattato dal
+  servizio. Contatore firma monotono contro cloni; sfide single-use contro il
+  replay; `origin` vincolata al dominio della PWA.
+- **Liveness multi-frame**: nei checkpoint con verifica identità servono da 2
+  a 5 scatti distinti (hash diversi) inviati insieme all'asserzione firmata —
+  una singola foto pre-scatto non è sufficiente.
+- Sessioni, esiti, foto e credenziali cifrati a riposo (AES-256-GCM del
+  modulo dati V6).
+- Catena di hash a prova di manomissione: ogni evidenza (e la registrazione
+  della credenziale) è legata alla precedente; l'integrità è verificabile con
+  `GET …/verifica`.
 - Esiti firmati HMAC-SHA256 con segreto per sessione.
 - Webhook verso la piattaforma firmati (`X-V6-Signature`) con anti-SSRF
   (solo https verso host pubblici; loopback http solo in test).
@@ -54,8 +68,17 @@ Non si trattano posizioni GPS né dati sanitari.
 
 ## Rischio residuo
 
-Un corsista può far scattare la foto mostrando un'altra persona (assenza di
-riconoscimento): è una scelta deliberata dell'MVP — la garanzia è il
-checkpoint casuale + catena + firma, non l'identificazione biometrica.
-Eventuale evoluzione (riconoscimento facciale) richiederebbe una DPIA completa
-e una base giuridica dedicata: **non prevista** in questo modulo.
+- **Sessioni senza `verificaIdentita`**: il token è trasferibile e la foto è
+  una prova documentale senza riconoscimento — vale la continuità di
+  partecipazione, non l'identità (comportamento MVP, dichiarato alla
+  piattaforma in fase di creazione della sessione).
+- **Con `verificaIdentita`**: chi risponde è in possesso del telefono del
+  corsista ed è stato sbloccato con la sua biometria/PIN. Un'impostore dovrebbe
+  avere il telefono sbloccato e superare la liveness multi-frame ad ogni
+  checkpoint casuale. Resta teoricamente possibile un presente fisicamente
+  accanto al corsista che usa il suo telefono sbloccato: mitigato dal
+  checkpoint casuale e dalla liveness, non eliminabile senza riconoscimento
+  facciale server-side.
+- Eventuale evoluzione (riconoscimento facciale) richiederebbe una DPIA
+  completa, una base giuridica dedicata e il consenso esplicito (art. 9
+  GDPR): **non prevista** in questo modulo.

@@ -15,6 +15,7 @@ const PORT = 4160;
 const HOOK_PORT = 4161;
 process.env.PORT = String(PORT);
 process.env.V6_ATTEND_WEBHOOK_LOOPBACK = '1';
+process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT;
 process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6attend-'));
 process.env.V6_ATTEND_PARTNERS = [
   'lmsuno:v6at_' + 'a'.repeat(48) + ':v6wh_' + 's'.repeat(32),
@@ -23,9 +24,92 @@ process.env.V6_ATTEND_PARTNERS = [
 process.env.APP_TOKEN_SECRET = 'segreto-e2e-attend';
 
 const http = require('http');
-const assert = require('assert');
+const crypto = require('crypto');
 const attend = require('../server/app-attend.js');
 const srv = require('../server/server-attend.js');
+
+/* ---------- Helper WebAuthn (simula passkey del telefono) ---------- */
+const RP_ID = '127.0.0.1';
+const ORIGINE = 'http://127.0.0.1:' + PORT;
+
+function cborCodifica(valore) {
+  if (Buffer.isBuffer(valore)) {
+    const testa = valore.length < 24 ? Buffer.from([0x40 + valore.length])
+      : valore.length < 256 ? Buffer.from([0x58, valore.length])
+      : Buffer.from([0x59, valore.length >> 8, valore.length & 255]);
+    return Buffer.concat([testa, valore]);
+  }
+  if (typeof valore === 'string') {
+    const corpo = Buffer.from(valore, 'utf8');
+    const testa = corpo.length < 24 ? Buffer.from([0x60 + corpo.length]) : Buffer.from([0x78, corpo.length]);
+    return Buffer.concat([testa, corpo]);
+  }
+  if (typeof valore === 'number') {
+    if (valore >= 0) return valore < 24 ? Buffer.from([valore]) : Buffer.from([0x18, valore]);
+    const n = -1 - valore;
+    return n < 24 ? Buffer.from([0x20 + n]) : Buffer.from([0x38, n]);
+  }
+  if (Array.isArray(valore)) {
+    const parti = valore.length < 24 ? [Buffer.from([0x80 + valore.length])] : [Buffer.from([0x98, valore.length])];
+    for (const v of valore) parti.push(cborCodifica(v));
+    return Buffer.concat(parti);
+  }
+  if (valore && typeof valore === 'object') {
+    const chiavi = Object.keys(valore);
+    const parti = chiavi.length < 24 ? [Buffer.from([0xa0 + chiavi.length])] : [Buffer.from([0xb8, chiavi.length])];
+    for (const k of chiavi) { parti.push(cborCodifica(k)); parti.push(cborCodifica(valore[k])); }
+    return Buffer.concat(parti);
+  }
+  throw new Error('cborCodifica: tipo non supportato');
+}
+
+function chiaveWebauthn() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  return { publicKey, privateKey, jwk };
+}
+
+function coseKeyDa(jwk) {
+  return cborCodifica({ 1: 2, 3: -7, '-1': 1, '-2': Buffer.from(jwk.x, 'base64url'), '-3': Buffer.from(jwk.y, 'base64url') });
+}
+
+function clientData(tipo, challenge) {
+  return Buffer.from(JSON.stringify({ type: tipo, challenge, origin: ORIGINE })).toString('base64url');
+}
+
+function attestazione(jwk, credId) {
+  const rpIdHash = crypto.createHash('sha256').update(RP_ID).digest();
+  const aaguid = Buffer.alloc(16);
+  const authData = Buffer.concat([
+    rpIdHash,
+    Buffer.from([0x45]),
+    Buffer.from([0, 0, 0, 0]),
+    aaguid,
+    (() => { const l = Buffer.alloc(2); l.writeUInt16BE(credId.length); return l; })(),
+    credId,
+    coseKeyDa(jwk)
+  ]);
+  return cborCodifica({ fmt: 'none', attStmt: {}, authData }).toString('base64url');
+}
+
+function asserzione(privateKey, credIdB64u, challenge, flags, signCount, manomessa) {
+  const rpIdHash = crypto.createHash('sha256').update(RP_ID).digest();
+  const authData = Buffer.concat([rpIdHash, Buffer.from([flags]), (() => { const c = Buffer.alloc(4); c.writeUInt32BE(signCount); return c; })()]);
+  const cd = clientData('webauthn.get', challenge);
+  const daFirmare = Buffer.concat([authData, crypto.createHash('sha256').update(Buffer.from(cd, 'base64url')).digest()]);
+  let sig = crypto.sign('sha256', daFirmare, privateKey);
+  if (manomessa) sig[sig.length - 1] ^= 0xff;
+  return {
+    id: credIdB64u,
+    clientDataJSON: cd,
+    authenticatorData: authData.toString('base64url'),
+    signature: sig.toString('base64url')
+  };
+}
+
+function frameDataUrl(sem) {
+  return 'data:image/jpeg;base64,' + Buffer.from('frame-liveness-' + sem).toString('base64');
+}
 
 let passed = 0, failures = 0;
 function ok(cond, msg) {
@@ -171,21 +255,24 @@ function aspetta(cond, timeoutMs, passoMs) {
   const tollMs = 60000;
   const cp1 = cps[0];
   const oraRisposta = Date.now();
-  const attesoEsito = oraRisposta <= cp1.ts + tollMs ? 'presente'
-    : (oraRisposta <= cp1.ts + tollMs * 2 ? 'in_ritardo' : null);
+  const atteso = oraRisposta < cp1.ts - tollMs ? 'presto'
+    : oraRisposta <= cp1.ts + tollMs ? 'presente'
+    : oraRisposta <= cp1.ts + tollMs * 2 ? 'in_ritardo' : 'tardi';
   const foto = 'data:image/jpeg;base64,' + Buffer.from('foto-e2e-mario').toString('base64');
   const ev1 = await richiesta('POST', '/api/v1/attend/corsista/' + tokMario + '/evidenza', { checkpoint: cp1.n, foto });
-  if (attesoEsito) {
-    ok(ev1.status === 200 && ev1.json.esito.esito === attesoEsito, 'evidenza cp1 → ' + attesoEsito);
+  if (atteso === 'presto') {
+    ok(ev1.status === 409 && ev1.json.codice === 'checkpoint_non_aperto', 'evidenza troppo presto → 409 checkpoint_non_aperto');
+  } else if (atteso === 'tardi') {
+    ok(ev1.status === 410 && ev1.json.codice === 'finestra_chiusa', 'evidenza cp1 troppo tarda → 410 finestra_chiusa');
+  } else {
+    ok(ev1.status === 200 && ev1.json.esito.esito === atteso, 'evidenza cp1 → ' + atteso);
     ok(ev1.json.esito.fotoSha256 && ev1.json.esito.fotoSha256.length === 64, 'hash foto registrato');
     const doppio = await richiesta('POST', '/api/v1/attend/corsista/' + tokMario + '/evidenza', { checkpoint: cp1.n, foto: '' });
     ok(doppio.status === 409 && doppio.json.codice === 'gia_risposto', 'seconda evidenza stesso checkpoint → 409 gia_risposto');
-  } else {
-    ok(ev1.status === 410 && ev1.json.codice === 'finestra_chiusa', 'evidenza cp1 troppo tarda → 410 finestra_chiusa');
   }
   const fotoGrossa = 'data:image/jpeg;base64,' + Buffer.from('x'.repeat(attend.FOTO_MAX_BYTES + 10)).toString('base64');
   const evGrossa = await richiesta('POST', '/api/v1/attend/corsista/' + tokLuigi + '/evidenza', { checkpoint: cps[1].n, foto: fotoGrossa });
-  ok([413, 410].includes(evGrossa.status), 'foto oltre limite → 413 (o 410 se finestra gia\u2019 chiusa)');
+  ok([409, 413, 410].includes(evGrossa.status), 'foto oltre limite → 413 (o 409/410 se finestra non aperta/gia\u2019 chiusa)');
   const cpSbagliato = await richiesta('POST', '/api/v1/attend/corsista/' + tokLuigi + '/evidenza', { checkpoint: 99, foto: '' });
   ok(cpSbagliato.status === 404 && cpSbagliato.json.codice === 'checkpoint_sconosciuto', 'checkpoint inesistente → 404');
   const tokenBad = await richiesta('GET', '/api/v1/attend/corsista/v6atc_' + 'f'.repeat(48));
@@ -244,6 +331,88 @@ function aspetta(cond, timeoutMs, passoMs) {
   vo.dettaglio = copia;
   const ripristinata = await richiesta('GET', '/api/v1/attend/sessioni/' + id + '/verifica', undefined, KEY_UNO);
   ok(ripristinata.json.verifica.integra === true, 'catena ripristinata → integra');
+
+  console.log('\n[12] verifica identita: WebAuthn + liveness');
+  const oraId = Date.now();
+  const creaId = await richiesta('POST', '/api/v1/attend/sessioni', {
+    corso: 'Corso con verifica di identita\u2019',
+    inizioAt: oraId + 1000, fineAt: oraId + 120000,
+    tolleranzaMin: 1, checkpointCount: 2, verificaIdentita: true,
+    corsisti: [{ nome: 'Antonio Esposito', email: 'antonio@esempio.it' }]
+  }, KEY_UNO);
+  ok(creaId.status === 201 && creaId.json.sessione.verificaIdentita === true, 'sessione con verificaIdentita creata');
+  const idId = creaId.json.sessione.id;
+  const tokAntonio = creaId.json.tokens[0].token;
+  const { privateKey, jwk } = chiaveWebauthn();
+  const credIdAntonio = crypto.randomBytes(32);
+  const credIdB64u = credIdAntonio.toString('base64url');
+
+  const stId = await richiesta('GET', '/api/v1/attend/corsista/' + tokAntonio);
+  ok(stId.json.ok && stId.json.identita && stId.json.identita.richiesta === true && stId.json.identita.registrata === false, 'stato: identita richiesta, non registrata');
+  ok(!!stId.json.sfida && stId.json.sfida.valore, 'sfida di registrazione emessa');
+  const sfReg = stId.json.sfida.valore;
+
+  const regSfidaSbagliata = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
+    clientDataJSON: clientData('webauthn.create', sfReg + 'x'),
+    attestationObject: attestazione(jwk, credIdAntonio)
+  });
+  ok(regSfidaSbagliata.status === 400 && regSfidaSbagliata.json.codice === 'sfida_non_valida', 'registrazione con sfida sbagliata → 400');
+
+  const reg = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
+    clientDataJSON: clientData('webauthn.create', sfReg),
+    attestationObject: attestazione(jwk, credIdAntonio)
+  });
+  ok(reg.status === 200 && reg.json.ok && reg.json.credId === credIdB64u, 'passkey registrata e legata al dispositivo');
+  const regBis = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
+    clientDataJSON: clientData('webauthn.create', sfReg),
+    attestationObject: attestazione(jwk, credIdAntonio)
+  });
+  ok(regBis.status === 409 && regBis.json.codice === 'gia_registrato', 'seconda registrazione → 409 gia_registrato');
+  const credSenza = await richiesta('POST', '/api/v1/attend/corsista/' + tokLuigi + '/credenziale', { clientDataJSON: 'e30', attestationObject: 'oQ' });
+  ok(credSenza.status === 400 && credSenza.json.codice === 'verifica_non_richiesta', 'credenziale su sessione senza verificaIdentita → 400');
+
+  await aspetta(() => Date.now() >= oraId + 1000, 5000, 100);
+  srv.scrutaEInvia();
+  let aperto = null;
+  const attesaMax = Date.now() + 60000;
+  while (Date.now() < attesaMax && !aperto) {
+    const r = await richiesta('GET', '/api/v1/attend/corsista/' + tokAntonio);
+    if (r.json.ok && r.json.prossimo && r.json.prossimo.apertoDa <= Date.now()) aperto = r.json;
+    else await sleep(300);
+  }
+  ok(!!aperto && !!aperto.sfida, 'checkpoint aperto con sfida di asserzione');
+  const sfidaCp = aperto.sfida.valore;
+  const cpAperto = aperto.prossimo.n;
+
+  const evSenzaWa = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(1), frameDataUrl(2)] });
+  ok(evSenzaWa.status === 403 && evSenzaWa.json.codice === 'credenziale_non_corrispondente', 'evidenza senza WebAuthn rifiutata (' + evSenzaWa.status + ' ' + evSenzaWa.json.codice + ')');
+
+  const waUvOff = asserzione(privateKey, credIdB64u, sfidaCp, 0x01, 1, false);
+  const evUvOff = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(1), frameDataUrl(2)], webauthn: waUvOff });
+  ok(evUvOff.status === 403 && evUvOff.json.codice === 'utente_non_verificato', 'asserzione senza UV (no biometria) → 403');
+
+  const waFalsa = asserzione(privateKey, credIdB64u, sfidaCp, 0x05, 1, true);
+  const evFalsa = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(1), frameDataUrl(2)], webauthn: waFalsa });
+  ok(evFalsa.status === 403 && evFalsa.json.codice === 'firma_non_valida', 'firma WebAuthn manomessa → 403');
+
+  const waOk = asserzione(privateKey, credIdB64u, sfidaCp, 0x05, 1, false);
+  const evDuplicata = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(1), frameDataUrl(1)], webauthn: waOk });
+  ok(evDuplicata.status === 400 && evDuplicata.json.codice === 'frame_duplicato', 'frame identici (liveness falsa) → 400 frame_duplicato');
+
+  const evUnFrame = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(1)], webauthn: waOk });
+  ok(evUnFrame.status === 400 && evUnFrame.json.codice === 'liveness_mancante', 'un solo frame → 400 liveness_mancante');
+
+  const waRiuso = asserzione(privateKey, credIdB64u, sfidaCp, 0x05, 2, false);
+  const evOk = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(1), frameDataUrl(2), frameDataUrl(3)], webauthn: waRiuso });
+  ok(evOk.status === 200 && evOk.json.ok, 'evidenza con passkey + 3 frame distinta accettata');
+  ok(evOk.json.ok && evOk.json.esito && evOk.json.esito.esito, 'esito restituito: ' + (evOk.json.esito && evOk.json.esito.esito));
+
+  const waReplay = asserzione(privateKey, credIdB64u, sfidaCp, 0x05, 3, false);
+  const evReplay = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/evidenza', { checkpoint: cpAperto, frames: [frameDataUrl(4), frameDataUrl(5)], webauthn: waReplay });
+  ok([409, 400].includes(evReplay.status), 'replay della stessa sfida rifiutato (' + evReplay.status + ' ' + evReplay.json.codice + ')');
+
+  const verificaId = await richiesta('GET', '/api/v1/attend/sessioni/' + idId + '/verifica', undefined, KEY_UNO);
+  ok(verificaId.json.ok && verificaId.json.verifica.integra, 'catena integra anche con credenziale + evidenze firmate');
 
   hook.close();
   srv.server.close();

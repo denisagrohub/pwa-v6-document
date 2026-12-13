@@ -30,6 +30,138 @@ const STATI = ['programmata', 'attiva', 'chiusa'];
  * dopo il checkpoint e' mancato e parte l'allarme verso la piattaforma. */
 const RITARDO_MOLTIPLICATORE = 2;
 const WEBHOOK_EVENTI = ['sessione.creata', 'checkpoint.mancato', 'sessione.chiusa'];
+/* Verifica identita' (fase 2): credenziale WebAuthn (passkey con Face ID /
+ * impronta / PIN, userVerification required) legata al dispositivo + liveness
+ * multi-frame (piu' scatti distinti nello stesso checkpoint). La biometria non
+ * lascia mai il telefono: il server verifica solo la firma della passkey. */
+const SFIDA_TTL_MS = 5 * 60000;
+const FRAMES_MIN = 2;
+const FRAMES_MAX = 5;
+const FLAG_UP = 0x01;
+const FLAG_UV = 0x04;
+const FLAG_AT = 0x40;
+
+function b64uDecode(s) { return Buffer.from(String(s || ''), 'base64url'); }
+function b64uEncode(buf) { return Buffer.from(buf).toString('base64url'); }
+
+/* Decodificatore CBOR minimale (RFC 8949): basta per COSE key e
+ * attestationObject dei passkey. Lunghezze definite; tag e float gestiti. */
+function cborDecodifica(buf) {
+  const stato = { p: 0 };
+  const valore = cborValore(buf, stato);
+  return valore;
+}
+
+function cborValore(buf, stato) {
+  if (stato.p >= buf.length) throw new Error('cbor: fine buffer');
+  const primo = buf[stato.p++];
+  const tipo = primo >> 5;
+  const info = primo & 0x1f;
+  let lunghezza = info;
+  if (info >= 24) {
+    const nBytes = info === 24 ? 1 : info === 25 ? 2 : info === 26 ? 4 : info === 27 ? 8 : -1;
+    if (nBytes < 0 || stato.p + nBytes > buf.length) throw new Error('cbor: lunghezza non valida');
+    lunghezza = 0;
+    for (let i = 0; i < nBytes; i++) lunghezza = lunghezza * 256 + buf[stato.p++];
+  }
+  if (tipo === 0) return lunghezza;
+  if (tipo === 1) return -1 - lunghezza;
+  if (tipo === 2) {
+    if (stato.p + lunghezza > buf.length) throw new Error('cbor: byte string troncata');
+    const out = buf.subarray(stato.p, stato.p + lunghezza);
+    stato.p += lunghezza;
+    return Buffer.from(out);
+  }
+  if (tipo === 3) {
+    if (stato.p + lunghezza > buf.length) throw new Error('cbor: text string troncata');
+    const out = buf.subarray(stato.p, stato.p + lunghezza).toString('utf8');
+    stato.p += lunghezza;
+    return out;
+  }
+  if (tipo === 4) {
+    const arr = [];
+    for (let i = 0; i < lunghezza; i++) arr.push(cborValore(buf, stato));
+    return arr;
+  }
+  if (tipo === 5) {
+    const mappa = {};
+    for (let i = 0; i < lunghezza; i++) {
+      const chiave = cborValore(buf, stato);
+      mappa[typeof chiave === 'object' ? Buffer.from(chiave).toString('hex') : String(chiave)] = cborValore(buf, stato);
+    }
+    return mappa;
+  }
+  if (tipo === 6) return cborValore(buf, stato);
+  if (tipo === 7) {
+    if (info === 20) return false;
+    if (info === 21) return true;
+    if (info === 22 || info === 23) return null;
+    if (info === 25) return mezzaPrecisione(lunghezza);
+    if (info === 26) {
+      const parti = new Uint8Array(4);
+      parti[0] = (lunghezza >>> 24) & 255; parti[1] = (lunghezza >>> 16) & 255;
+      parti[2] = (lunghezza >>> 8) & 255; parti[3] = lunghezza & 255;
+      return new DataView(parti.buffer).getFloat32(0);
+    }
+    if (info === 27) {
+      const parti = new Uint8Array(8);
+      for (let i = 0; i < 8; i++) parti[i] = Number((BigInt(lunghezza) >> BigInt((7 - i) * 8)) & BigInt(255));
+      return new DataView(parti.buffer).getFloat64(0);
+    }
+    throw new Error('cbor: tipo semplice non supportato');
+  }
+  throw new Error('cbor: tipo non supportato');
+}
+
+function mezzaPrecisione(h) {
+  const esp = (h >> 10) & 0x1f;
+  const mant = h & 0x3ff;
+  const segno = h & 0x8000 ? -1 : 1;
+  if (esp === 0) return segno * Math.pow(2, -14) * (mant / 1024);
+  if (esp === 31) return mant ? NaN : (segno * Infinity);
+  return segno * Math.pow(2, esp - 15) * (1 + mant / 1024);
+}
+
+/* COSE key ES256 (P-256) → JWK per crypto.createPublicKey. */
+function cosePerJwk(cose) {
+  if (!cose || cose[1] !== 2 || cose['3'] !== -7) return null;
+  const x = cose['-2'];
+  const y = cose['-3'];
+  if (!Buffer.isBuffer(x) || !Buffer.isBuffer(y) || x.length !== 32 || y.length !== 32) return null;
+  return { kty: 'EC', crv: 'P-256', x: b64uEncode(x), y: b64uEncode(y) };
+}
+
+function chiaveDaJwk(jwk) {
+  try { return crypto.createPublicKey({ key: jwk, format: 'jwk' }); } catch (_) { return null; }
+}
+
+/* authData: rpIdHash(32) + flags(1) + signCount(4) [+ attestedCredentialData]. */
+function leggiAuthData(authData) {
+  if (!Buffer.isBuffer(authData) || authData.length < 37) return null;
+  const flags = authData[32];
+  const signCount = authData.readUInt32BE(33);
+  return { flags, signCount };
+}
+
+function leggiAttestedCredentialData(authData) {
+  if (!(authData[32] & FLAG_AT)) return null;
+  const lunghezza = authData.readUInt16BE(37 + 16);
+  const credId = authData.subarray(55, 55 + lunghezza);
+  if (credId.length !== lunghezza) return null;
+  let cose;
+  try { cose = cborDecodifica(authData.subarray(55 + lunghezza)); } catch (_) { return null; }
+  const jwk = cosePerJwk(cose);
+  if (!jwk) return null;
+  return { credId: b64uEncode(credId), jwk };
+}
+
+function leggiClientData(clientDataB64u) {
+  try {
+    const dati = JSON.parse(b64uDecode(clientDataB64u).toString('utf8'));
+    if (!dati || typeof dati !== 'object') return null;
+    return dati;
+  } catch (_) { return null; }
+}
 
 function now() { return Date.now(); }
 function sha256hex(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
@@ -112,7 +244,7 @@ function validateSessioneInput(input) {
   }
   return {
     ok: true,
-    valore: { corso, inizioAt, fineAt, corsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl }
+    valore: { corso, inizioAt, fineAt, corsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true }
   };
 }
 
@@ -131,7 +263,8 @@ function createSessioniStore(opts) {
       sogliaPercentuale: s.sogliaPercentuale, webhookUrl: s.webhookUrl, status: s.status,
       createdAt: s.createdAt, segreto: s.segreto, checkpoints: s.checkpoints,
       catena: s.catena, evidenze: s.evidenze, esiti: s.esiti, chiusaAt: s.chiusaAt || null,
-      tokensHash: s.tokensHash || [], firmeUltimo: s.firmeUltimo || [], allarmiN: s.allarmiN || []
+      tokensHash: s.tokensHash || [], firmeUltimo: s.firmeUltimo || [], allarmiN: s.allarmiN || [],
+      credenziali: s.credenziali || [], sfide: s.sfide || []
     };
   }
 
@@ -171,7 +304,9 @@ function createSessioniStore(opts) {
         chiusaAt: Number(r.chiusaAt) || null,
         tokensHash: Array.isArray(r.tokensHash) ? r.tokensHash : [],
         firmeUltimo: Array.isArray(r.firmeUltimo) ? r.firmeUltimo : [],
-        allarmiN: Array.isArray(r.allarmiN) ? r.allarmiN : []
+        allarmiN: Array.isArray(r.allarmiN) ? r.allarmiN : [],
+        credenziali: Array.isArray(r.credenziali) ? r.credenziali : [],
+        sfide: Array.isArray(r.sfide) ? r.sfide : []
       });
       n++;
     }
@@ -215,6 +350,39 @@ function createAttendEngine(opts) {
   const store = opts && opts.store;
   const nowFn = (opts && typeof opts.clock === 'function' && opts.clock) || now;
   const salvaFoto = (opts && typeof opts.salvaFoto === 'function' && opts.salvaFoto) || null;
+  const origineAttesa = (opts && String(opts.origine || '').trim()) || null;
+
+  /* Sfida single-use legata a (corsista, tipo, checkpoint): la PWA la firma
+   * con la passkey; la verifica consuma la sfida (niente replay). */
+  function sfidaCorrente(s, corsistaId, tipo, n) {
+    const t = nowFn();
+    s.sfide = (s.sfide || []).filter((f) => !f.usata && f.scadenza > t);
+    let f = s.sfide.find((x) => x.corsistaId === corsistaId && x.tipo === tipo && x.n === n);
+    if (!f) {
+      f = { corsistaId, tipo, n, valore: randomHex(32), scadenza: t + SFIDA_TTL_MS };
+      s.sfide.push(f);
+      store.persist();
+    }
+    return { valore: f.valore, scadenza: f.scadenza };
+  }
+
+  function consumaSfida(s, corsistaId, tipo, n, valore) {
+    const t = nowFn();
+    s.sfide = (s.sfide || []).filter((f) => !f.usata && f.scadenza > t);
+    const f = s.sfide.find((x) => x.corsistaId === corsistaId && x.tipo === tipo && x.n === n);
+    if (!f || f.valore !== String(valore || '')) return false;
+    f.usata = true;
+    return true;
+  }
+
+  function verificaClientData(s, clientDataB64u, tipoAtteso, sfidaValore) {
+    const dati = leggiClientData(clientDataB64u);
+    if (!dati) return { ok: false, stato: 400, codice: 'client_data_non_valido', error: 'clientDataJSON non decodificabile' };
+    if (dati.type !== tipoAtteso) return { ok: false, stato: 400, codice: 'tipo_webauthn_errato', error: 'Tipo WebAuthn non atteso (' + tipoAtteso + ')' };
+    if (dati.challenge !== sfidaValore) return { ok: false, stato: 400, codice: 'sfida_non_valida', error: 'Sfida non valida o gia\u2019 usata' };
+    if (!origineAttesa || dati.origin !== origineAttesa) return { ok: false, stato: 403, codice: 'origine_non_valida', error: 'Origine non corrispondente a quella configurata' };
+    return { ok: true };
+  }
 
   function pushVoce(s, tipo, dettaglio, ts) {
     const t = Number.isFinite(ts) ? ts : nowFn();
@@ -270,6 +438,7 @@ function createAttendEngine(opts) {
       checkpointCount: s.checkpointCount,
       tolleranzaMin: s.tolleranzaMin,
       sogliaPercentuale: s.sogliaPercentuale,
+      verificaIdentita: s.verificaIdentita === true,
       checkpoints: s.checkpoints.map((c) => ({ n: c.n, ts: c.ts, catenaN: c.catenaN, catenaTs: c.catenaTs })),
       corsisti: s.corsisti.map((c) => vistaCorsista(s, c)),
       catenaLunghezza: s.catena.length,
@@ -306,6 +475,7 @@ function createAttendEngine(opts) {
       tolleranzaMin: v.valore.tolleranzaMin,
       sogliaPercentuale: v.valore.sogliaPercentuale,
       webhookUrl: v.valore.webhookUrl,
+      verificaIdentita: v.valore.verificaIdentita,
       status: 'programmata',
       createdAt: nowFn(),
       segreto: randomHex(32),
@@ -345,30 +515,114 @@ function createAttendEngine(opts) {
     const prossimo = s.status === 'attiva'
       ? (s.checkpoints.find((cp) => !s.evidenze.some((e) => e.corsistaId === a.corsistaId && e.n === cp.n)) || null)
       : null;
+    const registrata = !!(s.credenziali || []).some((cr) => cr.corsistaId === a.corsistaId);
+    let identita = null;
+    let sfida = null;
+    if (s.verificaIdentita) {
+      identita = { richiesta: true, registrata, FRAMES_MIN };
+      if (!registrata && s.status !== 'chiusa') sfida = sfidaCorrente(s, a.corsistaId, 'registrazione', 0);
+      else if (registrata && prossimo) sfida = sfidaCorrente(s, a.corsistaId, 'checkpoint', prossimo.n);
+    }
     return {
       ok: true,
       sessione: {
         id: v.id, corso: v.corso, status: v.status, inizioAt: v.inizioAt, fineAt: v.fineAt,
         tolleranzaMin: v.tolleranzaMin, sogliaPercentuale: v.sogliaPercentuale,
+        verificaIdentita: v.verificaIdentita,
         checkpoints: v.checkpoints
       },
       io: vistaCorsista(s, c),
+      identita,
+      sfida,
       prossimo: prossimo ? { n: prossimo.n, ts: prossimo.ts, scadenzaTs: prossimo.ts + s.tolleranzaMin * 60000 * RITARDO_MOLTIPLICATORE, apertoDa: prossimo.ts - s.tolleranzaMin * 60000 } : null,
       serverTs: ora
     };
   }
 
+  /* Registrazione passkey: prima risposta del corsista crea la credenziale e
+   * LEGA il token al dispositivo. La biometria (Face ID / impronta / PIN) non
+   * lascia mai il telefono: qui arrivano solo chiave pubblica e firma. */
+  function registraCredenziale(tokenRaw, credenziale, tsArrivo) {
+    const a = autenticaToken(tokenRaw);
+    if (!a.ok) return a;
+    const s = a.sessione;
+    if (!s.verificaIdentita) return { ok: false, stato: 400, codice: 'verifica_non_richiesta', error: 'Questa sessione non richiede la verifica di identita\u2019' };
+    if (s.status === 'chiusa') return { ok: false, stato: 409, codice: 'sessione_non_attiva', error: 'La sessione e\u2019 chiusa' };
+    if ((s.credenziali || []).some((cr) => cr.corsistaId === a.corsistaId)) {
+      return { ok: false, stato: 409, codice: 'gia_registrato', error: 'Dispositivo gia\u2019 associato a questo corsista' };
+    }
+    const c = credenziale && typeof credenziale === 'object' ? credenziale : {};
+    const datiClient = leggiClientData(c.clientDataJSON);
+    if (!datiClient) return { ok: false, stato: 400, codice: 'client_data_non_valido', error: 'clientDataJSON non decodificabile' };
+    const sf = sfidaCorrente(s, a.corsistaId, 'registrazione', 0);
+    const vd = verificaClientData(s, c.clientDataJSON, 'webauthn.create', sf.valore);
+    if (!vd.ok) return vd;
+    let attestation;
+    try { attestation = cborDecodifica(b64uDecode(c.attestationObject)); } catch (_) {
+      return { ok: false, stato: 400, codice: 'attestazione_non_valida', error: 'attestationObject non decodificabile' };
+    }
+    const authData = attestation && Buffer.isBuffer(attestation.authData) ? attestation.authData : null;
+    const ad = leggiAuthData(authData);
+    if (!ad) return { ok: false, stato: 400, codice: 'attestazione_non_valida', error: 'authData assente o troppo corto' };
+    if (!(ad.flags & FLAG_UP)) return { ok: false, stato: 403, codice: 'utente_non_presente', error: 'Credenziale senza presenza utente (UP)' };
+    if (!(ad.flags & FLAG_UV)) return { ok: false, stato: 403, codice: 'utente_non_verificato', error: 'Serve la verifica biometrica o PIN (UV): riprova sbloccando il telefono' };
+    const acd = leggiAttestedCredentialData(authData);
+    if (!acd) return { ok: false, stato: 400, codice: 'credenziale_non_valida', error: 'Credenziale pubblica ES256 non trovata nell\u2019attestazione' };
+    const chiave = chiaveDaJwk(acd.jwk);
+    if (!chiave) return { ok: false, stato: 400, codice: 'chiave_non_valida', error: 'Chiave pubblica non valida (serve ES256/P-256)' };
+    s.credenziali = s.credenziali || [];
+    s.credenziali.push({ corsistaId: a.corsistaId, credId: acd.credId, jwk: acd.jwk, signCount: ad.signCount, createdAt: nowFn() });
+    consumaSfida(s, a.corsistaId, 'registrazione', 0, datiClient.challenge);
+    const voce = pushVoce(s, 'credenziale', JSON.stringify({ corsistaId: a.corsistaId, credId: acd.credId }), Number.isFinite(tsArrivo) ? tsArrivo : nowFn());
+    store.persist();
+    return { ok: true, credId: acd.credId, catenaN: voce.n };
+  }
+
   function esitoEvidenza(s, cp, tsArrivo) {
     const tolleranza = s.tolleranzaMin * 60000;
+    if (tsArrivo < cp.ts - tolleranza) return 'presto';
     if (tsArrivo <= cp.ts + tolleranza) return 'presente';
     if (tsArrivo <= cp.ts + tolleranza * RITARDO_MOLTIPLICATORE) return 'in_ritardo';
     return null;
   }
 
-  function registraEvidenza(tokenRaw, checkpointN, fotoBase64, tsArrivo) {
+  /* Verifica asserzione WebAuthn del corsista: credenziale sua, sfida del
+   * checkpoint non ancora usata, UV attivo (biometria/PIN), contatore
+   * monotono (anti-clone), firma su authData || sha256(clientDataJSON). */
+  function verificaAsserzione(s, corsistaId, webauthn, sfidaValore) {
+    const cr = (s.credenziali || []).find((x) => x.corsistaId === corsistaId);
+    if (!cr) return { ok: false, stato: 403, codice: 'credenziale_mancante', error: 'Dispositivo non ancora associato: registra la passkey' };
+    const wa = webauthn && typeof webauthn === 'object' ? webauthn : {};
+    if (String(wa.id || '') !== cr.credId) return { ok: false, stato: 403, codice: 'credenziale_non_corrispondente', error: 'Credenziale diversa da quella associata' };
+    const vd = verificaClientData(s, wa.clientDataJSON, 'webauthn.get', sfidaValore);
+    if (!vd.ok) return vd;
+    const authData = b64uDecode(wa.authenticatorData);
+    const ad = leggiAuthData(authData);
+    if (!ad) return { ok: false, stato: 400, codice: 'asserzione_non_valida', error: 'authenticatorData non valido' };
+    if (!(ad.flags & FLAG_UP)) return { ok: false, stato: 403, codice: 'utente_non_presente', error: 'Asserzione senza presenza utente (UP)' };
+    if (!(ad.flags & FLAG_UV)) return { ok: false, stato: 403, codice: 'utente_non_verificato', error: 'Serve la verifica biometrica o PIN (UV)' };
+    if (ad.signCount < cr.signCount && (ad.signCount > 0 || cr.signCount > 0)) {
+      return { ok: false, stato: 403, codice: 'contatore_credenziale', error: 'Contatore della credenziale regresso: possibile clone' };
+    }
+    const chiave = chiaveDaJwk(cr.jwk);
+    if (!chiave) return { ok: false, stato: 403, codice: 'chiave_non_valida', error: 'Credenziale non piu\u2019 verificabile' };
+    const firma = b64uDecode(wa.signature);
+    const clientHash = crypto.createHash('sha256').update(b64uDecode(wa.clientDataJSON)).digest();
+    const valida = crypto.verify('sha256', Buffer.concat([authData, clientHash]), chiave, firma);
+    if (!valida) return { ok: false, stato: 403, codice: 'firma_non_valida', error: 'Firma WebAuthn non valida' };
+    cr.signCount = ad.signCount;
+    return { ok: true, credId: cr.credId };
+  }
+
+  function registraEvidenza(tokenRaw, input, tsArrivo) {
     const a = autenticaToken(tokenRaw);
     if (!a.ok) return a;
     const s = a.sessione;
+    const rich = input && typeof input === 'object' ? input : {};
+    const checkpointN = rich.checkpoint;
+    const fotoBase64 = rich.foto;
+    const frames = Array.isArray(rich.frames) ? rich.frames : null;
+    const webauthn = rich.webauthn || null;
     const t = Number.isFinite(tsArrivo) ? tsArrivo : nowFn();
     if (s.status !== 'attiva') {
       return { ok: false, stato: 409, codice: 'sessione_non_attiva', error: 'La sessione non e\u2019 attiva (' + s.status + ')' };
@@ -381,8 +635,40 @@ function createAttendEngine(opts) {
       return { ok: false, stato: 409, codice: 'gia_risposto', error: 'Evidenza gia\u2019 registrata per questo checkpoint' };
     }
     const esito = esitoEvidenza(s, cp, t);
+    if (esito === 'presto') {
+      return { ok: false, stato: 409, codice: 'checkpoint_non_aperto', error: 'Il checkpoint non e\u2019 ancora aperto: torna quando si apre la finestra' };
+    }
     if (!esito) {
       return { ok: false, stato: 410, codice: 'finestra_chiusa', error: 'Finestra del checkpoint scaduta' };
+    }
+    let credId = null;
+    let frameSha256 = null;
+    if (s.verificaIdentita) {
+      const sf = sfidaCorrente(s, a.corsistaId, 'checkpoint', cp.n);
+      const va = verificaAsserzione(s, a.corsistaId, webauthn, sf.valore);
+      if (!va.ok) return va;
+      credId = va.credId;
+      if (!frames || frames.length < FRAMES_MIN || frames.length > FRAMES_MAX) {
+        return { ok: false, stato: 400, codice: 'liveness_mancante', error: 'Servono da ' + FRAMES_MIN + ' a ' + FRAMES_MAX + ' scatti distinti (liveness)' };
+      }
+      frameSha256 = [];
+      for (let i = 0; i < frames.length; i++) {
+        const pulitoF = String(frames[i]).replace(/^data:image\/[a-z]+;base64,/, '');
+        let bytesF;
+        try { bytesF = Buffer.from(pulitoF, 'base64'); } catch (_) {
+          return { ok: false, stato: 400, codice: 'foto_non_valida', error: 'Frame ' + (i + 1) + ' non decodificabile' };
+        }
+        if (!bytesF.length || bytesF.length > FOTO_MAX_BYTES) {
+          return { ok: false, stato: 413, codice: 'foto_troppo_grande', error: 'Frame ' + (i + 1) + ' oltre il limite di ' + Math.round(FOTO_MAX_BYTES / 1024) + ' KB' };
+        }
+        const h = sha256hex(bytesF);
+        if (frameSha256.includes(h)) {
+          return { ok: false, stato: 400, codice: 'frame_duplicato', error: 'Due scatti identici: liveness non valida' };
+        }
+        frameSha256.push(h);
+        if (salvaFoto) salvaFoto(s.id, a.corsistaId, cp.n, bytesF, i);
+      }
+      consumaSfida(s, a.corsistaId, 'checkpoint', cp.n, (webauthn && leggiClientData(webauthn.clientDataJSON) || {}).challenge);
     }
     let fotoSha256 = null;
     if (fotoBase64 !== undefined && fotoBase64 !== null && fotoBase64 !== '') {
@@ -397,9 +683,9 @@ function createAttendEngine(opts) {
       fotoSha256 = sha256hex(bytes);
       if (salvaFoto) salvaFoto(s.id, a.corsistaId, cp.n, bytes);
     }
-    const dettaglio = JSON.stringify({ corsistaId: a.corsistaId, n: cp.n, esito, fotoSha256 });
+    const dettaglio = JSON.stringify({ corsistaId: a.corsistaId, n: cp.n, esito, fotoSha256, frameSha256, credId });
     const voce = pushVoce(s, 'evidenza', dettaglio, t);
-    s.evidenze.push({ corsistaId: a.corsistaId, n: cp.n, ts: t, esito, fotoSha256, catenaN: voce.n, catenaTs: voce.ts });
+    s.evidenze.push({ corsistaId: a.corsistaId, n: cp.n, ts: t, esito, fotoSha256, frameSha256, credId, catenaN: voce.n, catenaTs: voce.ts });
     store.persist();
     const prossimo = s.checkpoints.find((c) => c.n > cp.n && !s.evidenze.some((e) => e.corsistaId === a.corsistaId && e.n === c.n)) || null;
     return {
@@ -639,8 +925,10 @@ function createAttendEngine(opts) {
     WEBHOOK_EVENTI,
     COSTANTI: {
       API_KEY_PREFIX, TOKEN_CORSISTA_PREFIX, WEBHOOK_SECRET_PREFIX,
-      SESSIONI_MAX_PER_PIATTAFORMA, CORSISTI_MAX, CHECKPOINT_MAX, FOTO_MAX_BYTES
-    }
+      SESSIONI_MAX_PER_PIATTAFORMA, CORSISTI_MAX, CHECKPOINT_MAX, FOTO_MAX_BYTES,
+      FRAMES_MIN, FRAMES_MAX, SFIDA_TTL_MS
+    },
+    registraCredenziale,
   };
 }
 
@@ -650,6 +938,10 @@ module.exports = {
   WEBHOOK_SECRET_PREFIX,
   WEBHOOK_EVENTI,
   FOTO_MAX_BYTES,
+  FRAMES_MIN,
+  FRAMES_MAX,
+  cborDecodifica,
+  cosePerJwk,
   hashVoce,
   firmaEsito,
   verificaFirmaEsito,

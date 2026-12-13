@@ -46,6 +46,11 @@
         <h2 id="corso-nome">Corso</h2>
         <p class="hint" id="sessione-stato">Sessione in attesa di inizio.</p>
         <div class="att-progress"><div id="att-bar" style="width:0%"></div></div>
+        <div id="att-bind" class="att-check hidden">
+          <strong>🔐 Associa questo dispositivo</strong>
+          <div class="meta">Questa sessione richiede la verifica di identità: registrerai una passkey con Face ID, impronta o PIN. La biometria resta nel telefono: qui arriva solo una firma.</div>
+          <button id="btn-bind" class="btn btn-gold btn-wide">Associa con Face ID / impronta</button>
+        </div>
         <div id="att-prossimo" class="att-check hidden">
           <strong id="prossimo-titolo">Checkpoint</strong>
           <div class="meta" id="prossimo-finestra"></div>
@@ -81,6 +86,19 @@
     var token = '';
     var stato = null;
     var stream = null;
+
+    function b64uToBytes(s) {
+      var b = atob(String(s).replace(/-/g, '+').replace(/_/g, '/'));
+      var u = new Uint8Array(b.length);
+      for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+      return u;
+    }
+    function bytesToB64u(u) {
+      var s = '';
+      for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    function pausa(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
     var $ = function (id) { return document.getElementById(id); };
     var screens = { load: $('screen-load'), sessione: $('screen-sessione'), errore: $('screen-errore') };
@@ -164,26 +182,18 @@
     }
 
     function scattaEInvia() {
-      var v = $('att-video');
-      var canvas = document.createElement('canvas');
-      canvas.width = v.videoWidth || 640;
-      canvas.height = v.videoHeight || 480;
-      canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
-      var foto = '';
-      try { foto = canvas.toDataURL('image/jpeg', 0.72); } catch (_) {}
-      invia(foto);
+      if (stato.identita && stato.identita.registrata) return inviaLiveness();
+      var foto = catturaFrame();
+      invia({ foto: foto }, $('btn-scatto'));
     }
 
-    function invia(foto) {
-      if (!stato || !stato.prossimo) return;
+    function invia(corpo, btn) {
+      if (!stato || !stato.prossimo) return Promise.resolve();
       var n = stato.prossimo.n;
-      var btn = $('btn-scatto');
-      btn.disabled = true;
-      apiPost('/api/v1/attend/corsista/' + encodeURIComponent(token) + '/evidenza', {
-        checkpoint: n,
-        foto: foto
-      }).then(function (r) {
-        btn.disabled = false;
+      corpo.checkpoint = n;
+      if (btn) btn.disabled = true;
+      return apiPost('/api/v1/attend/corsista/' + encodeURIComponent(token) + '/evidenza', corpo).then(function (r) {
+        if (btn) btn.disabled = false;
         chiudiCamera();
         if (!r.body.ok) {
           $('cam-hint').textContent = (r.body && r.body.error) || 'Invio non riuscito.';
@@ -194,11 +204,93 @@
         $('att-badge').className = cls[0];
         $('att-badge').textContent = cls[1] + ' — checkpoint ' + n;
         $('att-badge-wrap').classList.remove('hidden');
-        carica(token);
+        return carica(token);
       }).catch(function () {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
         $('cam-hint').textContent = 'Rete non disponibile: riprova.';
       });
+    }
+
+    function catturaFrame() {
+      var v = $('att-video');
+      var canvas = document.createElement('canvas');
+      canvas.width = v.videoWidth || 640;
+      canvas.height = v.videoHeight || 480;
+      canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+      try { return canvas.toDataURL('image/jpeg', 0.72); } catch (_) { return ''; }
+    }
+
+    async function inviaLiveness() {
+      var btn = $('btn-scatto');
+      btn.disabled = true;
+      try {
+        $('cam-hint').textContent = 'Resta fermo con il volto inquadrato: 3 scatti in pochi secondi…';
+        var frames = [];
+        for (var i = 0; i < 3; i++) {
+          frames.push(catturaFrame());
+          if (i < 2) await pausa(1200);
+        }
+        var ass = await navigator.credentials.get({
+          publicKey: {
+            challenge: b64uToBytes(stato.sfida.valore),
+            rpId: location.hostname,
+            userVerification: 'required',
+            timeout: 60000
+          }
+        });
+        $('cam-hint').textContent = 'Firma acquisita: invio…';
+        await invia({
+          frames: frames,
+          webauthn: {
+            id: ass.id,
+            clientDataJSON: bytesToB64u(new Uint8Array(ass.response.clientDataJSON)),
+            authenticatorData: bytesToB64u(new Uint8Array(ass.response.authenticatorData)),
+            signature: bytesToB64u(new Uint8Array(ass.response.signature))
+          }
+        }, btn);
+      } catch (e) {
+        btn.disabled = false;
+        $('cam-hint').textContent = e && e.name === 'NotAllowedError'
+          ? 'Verifica biometrica annullata: riprova sbloccando il telefono.'
+          : 'Verifica di identità non riuscita: riprova.';
+      }
+    }
+
+    async function registraPasskey() {
+      var btn = $('btn-bind');
+      btn.disabled = true;
+      try {
+        var cred = await navigator.credentials.create({
+          publicKey: {
+            challenge: b64uToBytes(stato.sfida.valore),
+            rp: { id: location.hostname, name: 'V6 Attend' },
+            user: { id: new TextEncoder().encode(stato.io.id), name: stato.io.nome, displayName: stato.io.nome },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            authenticatorSelection: {
+              authenticatorAttachment: 'platform',
+              residentKey: 'discouraged',
+              userVerification: 'required'
+            },
+            timeout: 60000,
+            attestation: 'none'
+          }
+        });
+        var r = await apiPost('/api/v1/attend/corsista/' + encodeURIComponent(token) + '/credenziale', {
+          clientDataJSON: bytesToB64u(new Uint8Array(cred.response.clientDataJSON)),
+          attestationObject: bytesToB64u(new Uint8Array(cred.response.attestationObject))
+        });
+        if (!r.body.ok) {
+          btn.disabled = false;
+          $('load-hint').textContent = (r.body && r.body.error) || 'Registrazione non riuscita.';
+          return;
+        }
+        carica(token);
+      } catch (e) {
+        btn.disabled = false;
+        $('load-hint').textContent = e && e.name === 'NotAllowedError'
+          ? 'Registrazione annullata: riprova sbloccando il telefono.'
+          : 'Passkey non disponibile su questo dispositivo o browser.';
+      }
     }
 
     function render() {
@@ -235,11 +327,17 @@
         lista.appendChild(div);
       });
 
+      var daLegare = stato.identita && !stato.identita.registrata;
+      $('att-bind').classList.toggle('hidden', !daLegare);
       var prossimo = stato.prossimo;
-      if (s.status === 'attiva' && prossimo) {
+      if (s.status === 'attiva' && prossimo && !daLegare) {
         $('att-prossimo').classList.remove('hidden');
         $('prossimo-titolo').textContent = 'Checkpoint ' + prossimo.n + ' — sei nel corso?';
         $('prossimo-finestra').textContent = 'Rispondi entro le ' + fmt(prossimo.scadenzaTs) + ' (tolleranza ' + s.tolleranzaMin + ' min).';
+        if (stato.identita) {
+          $('btn-cam').textContent = '📷 Apri camera';
+          $('btn-scatto').textContent = 'Scatta e verifica (Face ID / impronta)';
+        }
       } else if (io.esito) {
         $('att-prossimo').classList.add('hidden');
         var cls = esBadge(io.esito.esito);
@@ -255,6 +353,7 @@
 
     $('btn-cam').addEventListener('click', apriCamera);
     $('btn-scatto').addEventListener('click', scattaEInvia);
+    $('btn-bind').addEventListener('click', registraPasskey);
     $('btn-token').addEventListener('click', function () {
       var t = $('att-token').value.trim();
       if (t) carica(t);
