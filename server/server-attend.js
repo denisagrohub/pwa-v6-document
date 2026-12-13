@@ -731,7 +731,9 @@ async function route(req, res) {
         sogliaPercentuale: corpo.sogliaPercentuale,
         verificaIdentita: corpo.verificaIdentita === true,
         firmeCorsisti: corpo.firmeCorsisti,
-        webhookUrl: corpo.webhookUrl || '',
+        /* Canale LMS: webhook esplicito nella richiesta; canale azienda
+         * (ICS dalla dashboard): vale quello salvato dall'azienda. */
+        webhookUrl: corpo.webhookUrl || auth.piattaforma.webhookUrl || '',
         docente: orgEv ? { nome: orgEv.nome || orgEv.email.split('@')[0], email: orgEv.email } : (corpo.docente || undefined),
         corsisti: corsistiEv
       });
