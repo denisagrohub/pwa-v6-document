@@ -279,6 +279,19 @@ function assert(cond, msg) {
   const dash = await req('GET', '/dashboard');
   assert(dash.status === 200 && dash.buf.toString('utf8').includes('Dashboard aziendale') && dash.buf.toString('utf8').includes('v6-sign-access-token'), 'dashboard dedicata /dashboard servita (solo V6 Sign, con token guard)');
 
+  /* UI enterprise: onboarding cliccabile, stati vuoti con azione, errori umani. */
+  const dashHtml = dash.buf.toString('utf8');
+  assert(dashHtml.includes('data-onboard-vai') && dashHtml.includes('onboard-invia'), 'onboarding in dashboard: passi cliccabili verso libreria/servizio e invio diretto');
+  assert(dashHtml.includes('vuoto-card') && dashHtml.includes('data-nuovo-doc') && dashHtml.includes('data-scegli-modello') && dashHtml.includes('data-crea-api'), 'stati vuoti con azione (libreria, documenti, chiavi API)');
+  assert(dashHtml.includes('function msgUmano') && dashHtml.includes('msgUmano(err.message)'), 'errori tradotti in azioni (msgUmano) in dashboard');
+  assert(dashHtml.includes('body.menu-aperto') && dashHtml.includes('max-width: 720px'), 'mobile: blocco scroll col menu aperto e regole touch');
+  const myHtml = mypage.buf.toString('utf8');
+  assert(myHtml.includes('function msgUmano') && myHtml.includes('Codice errato o scaduto'), 'errori di accesso tradotti in My V6 Sign');
+  const partnerTema = await req('GET', '/partner.html');
+  assert(partnerTema.status === 200 && partnerTema.buf.toString('utf8').includes('#070d1a'), 'tema enterprise navy/oro anche su /partner.html');
+  const rev = await req('GET', '/revisione.html');
+  assert(rev.status === 200 && rev.buf.toString('utf8').includes('oro-vivo'), 'brand V6 Sign allineato sul portale professionista');
+
   const mie1 = await req('GET', '/api/app/gestione/le-mie-api', null, tok);
   assert(mie1.status === 200 && Array.isArray(mie1.json().mie) && mie1.json().email === 'denis@e2e.it', 'le-mie-api: le API dell\u2019azienda che ha effettuato l\u2019accesso (non il registro generale)');
   const creaApi = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'V6 Impresa E2E' }, tok);
