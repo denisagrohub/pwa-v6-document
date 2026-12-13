@@ -488,7 +488,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
       fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
     } catch (_) { /* best-effort: resta la RAM */ }
   }
-  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)));
+  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale });
   for (const inv of inviti) {
     try {
       const info = await sendEmail({
