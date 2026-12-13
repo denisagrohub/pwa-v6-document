@@ -223,6 +223,43 @@ telefono) finiscono in `nonAbbinate`, presenze fuori roster in
 `videoSenzaCorsista`. Anche qui la catena registra una voce `importazione`
 con hash del CSV.
 
+## Attend as a service: registrazione self-service
+
+Le aziende si registrano da sole, senza attivazione manuale:
+
+```
+POST /api/v1/attend/registrazione   { azienda, email }
+```
+
+`201` → chiave API (`v6at_...`) e webhook secret (`v6wh_...`) **mostrate
+una sola volta** (sul server resta solo l'hash). Piano iniziale `pilota`,
+profilo `entrambi`. Dalla dashboard `/dashboard-attend` (accesso con la
+chiave API) l'azienda gestisce tutto:
+
+- **profilo di lavoro**: `api` (LMS con idempotenza), `meet` (ICS + CSV
+  presenze video) o `entrambi`; i canali non attivi rispondono
+  `403 profilo_non_attivo`;
+- **webhook**: URL https di callback per gli eventi firmati;
+- **quota**: sessioni del mese con barra di consumo e data di reset;
+- **piano**: downgrade immediato; l'upgrade risponde `402
+  upgrade_da_gestore` (checkout/pagamento lato gestore).
+
+I piani limitano quote, corsisti per sessione e verifica identità:
+`402 quota_esaurita`, `403 corsisti_oltre_piano`,
+`403 verifica_identita_non_inclusa`.
+
+### Dashboard del gestore proprietario (/admin-attend)
+
+Il gestore (chi opera V6 Attend) regola il listino a runtime dalle
+impostazioni: piani, quote mensili, corsisti massimi, inclusione verifica
+identità — **nessuna env per piani e quote, nessun riavvio**. Vede le
+aziende registrate con quota e profilo, ne cambia il piano e può revocare
+(la chiave revocata smette subito di autenticare). Le modifiche valgono
+subito per tutti i partner.
+
+I partner legacy dell'env `V6_ATTEND_PARTNERS` restano validi: piano
+`enterprise` implicito, nessuna limitazione di profilo.
+
 ## Configurazione del servizio
 
 | Env | Significato |
@@ -231,6 +268,7 @@ con hash del CSV.
 | `V6_ATTEND_PARTNERS` | `"id:v6at_...:v6wh_...[,altro...]"` |
 | `V6_ATTEND_ORIGIN` | origine esatta della PWA (es. `https://attend.v6impresa.it`): le sfide WebAuthn valgono solo per questa |
 | `V6_ATTEND_WEBHOOK_LOOPBACK` | `1` solo nei test: webhook http su 127.0.0.1 |
+| `V6_ATTEND_ADMIN_KEY` | chiave del gestore proprietario (dashboard admin, listino e partner) |
 | `V6_DATA_DIR` | directory dati persistente (disco Render) |
 | `APP_TOKEN_SECRET` | sorgente della chiave di cifratura dati |
 | `CORS_ORIGINS` | origini ammesse per la PWA corsista |
@@ -254,3 +292,13 @@ E2E dedicato alla Fase 3: idempotenza API (replay, 409), import ICS con fusi
 CEST/CET e scarti motivati, riconciliazione presenze video (404 cross-
 piattaforma, percentuali, fuori roster, righe non abbinate), voci
 `importazione` in catena verificabile.
+
+```bash
+node tests/e2e-attend-saas.js
+```
+
+E2E dedicato ad Attend as a service: registrazione self-service (chiavi
+una sola volta), dashboard azienda (profilo API/Meet/entrambi, webhook,
+piano con upgrade bloccato), quote per piano (402), limiti corsisti e
+verifica identità (403), dashboard del gestore (listino a runtime senza
+env, cambio piano, revoca), integrità dei partner legacy dell'env.

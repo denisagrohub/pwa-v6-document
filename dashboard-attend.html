@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>V6 Attend — dashboard azienda</title>
+  <style>
+    :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #f6f8fb; color: #202124; }
+    .topbar { background: #fff; border-bottom: 1px solid var(--bordo); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .topbar h1 { font-size: 1.1rem; margin: 0; }
+    main { max-width: 960px; margin: 0 auto; padding: 20px 16px 48px; }
+    .card { background: #fff; border: 1px solid var(--bordo); border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .card h2 { font-size: 1rem; margin: 0 0 12px; }
+    label { display: block; font-size: 0.85rem; color: var(--muto); margin: 10px 0 4px; }
+    input[type=text], input[type=email], input[type=password], select { width: 100%; padding: 10px 12px; border: 1px solid var(--bordo); border-radius: 10px; font-size: 0.95rem; }
+    button { background: #1a73e8; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button.secondario { background: #e8eaed; color: #202124; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
+    .errore { background: #fce8e6; color: #c5221f; }
+    .ok { background: #e6f4ea; color: #137333; }
+    .quota-barra { height: 10px; background: rgba(0,0,0,0.08); border-radius: 8px; overflow: hidden; margin: 8px 0 4px; }
+    .quota-barra > div { height: 100%; background: #1a73e8; }
+    .quota-testo { font-size: 0.85rem; color: var(--muto); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--bordo); vertical-align: top; }
+    th { color: var(--muto); font-weight: 600; }
+    .profilo-scelta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+    .profilo-scelta label { display: flex; align-items: center; gap: 6px; border: 1px solid var(--bordo); border-radius: 10px; padding: 10px 14px; margin: 0; cursor: pointer; font-size: 0.9rem; color: #202124; font-weight: 500; }
+    .profilo-scelta input { margin: 0; }
+    .chiavi { background: #fef7e0; border: 1px solid #f9ab00; border-radius: 10px; padding: 12px 14px; font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
+    .muto { color: var(--muto); font-size: 0.83rem; }
+    .nascosto { display: none; }
+    .riga-azioni { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>✅ V6 Attend — dashboard azienda</h1>
+    <button id="esci" class="secondario nascosto">Esci</button>
+  </header>
+
+  <main>
+    <section id="registrazione" class="card">
+      <h2>Registra la tua azienda</h2>
+      <p class="muto">Registrati, scegli come lavorare (API del tuo LMS, Meet/Zoom, o entrambi) e ottieni subito le chiavi. Nessuna attesa: il piano Pilota è attivo immediatamente.</p>
+      <label for="reg-azienda">Nome azienda</label>
+      <input type="text" id="reg-azienda" placeholder="Es. Umana Formazione" maxlength="120">
+      <label for="reg-email">Email di riferimento</label>
+      <input type="email" id="reg-email" placeholder="formazione@azienda.it">
+      <button id="reg-invia">Registrati (piano Pilota gratuito)</button>
+      <div id="reg-chiavi" class="nascosto"></div>
+    </section>
+
+    <section id="login" class="card">
+      <h2>Hai già le chiavi? Accedi</h2>
+      <label for="login-chiave">Chiave API (v6at_...)</label>
+      <input type="password" id="login-chiave" placeholder="v6at_..." autocomplete="off">
+      <button id="login-invia">Entra nella dashboard</button>
+      <div id="login-esito"></div>
+    </section>
+
+    <section id="pannello" class="nascosto">
+      <div class="card" id="card-stato"></div>
+
+      <div class="card">
+        <h2>Profilo di lavoro</h2>
+        <p class="muto">Scegli come creare le sessioni. API = il tuo LMS chiama V6 Attend (es. Formanext). Meet/Zoom = inoltri l'invito .ics ed esporti le presenze video a fine corso. Puoi cambiarlo quando vuoi.</p>
+        <div class="profilo-scelta" id="profilo-scelta">
+          <label><input type="radio" name="profilo" value="api"> API (LMS)</label>
+          <label><input type="radio" name="profilo" value="meet"> Meet / Zoom (ICS + CSV)</label>
+          <label><input type="radio" name="profilo" value="entrambi"> Entrambi</label>
+        </div>
+        <button id="profilo-salva">Salva profilo</button>
+        <div id="profilo-esito"></div>
+      </div>
+
+      <div class="card">
+        <h2>Webhook</h2>
+        <p class="muto">Ricevi gli eventi firmati (sessione.creata, checkpoint.mancato, sessione.chiusa). Firma: header X-V6-Signature.</p>
+        <label for="webhook-url">URL https di callback</label>
+        <input type="text" id="webhook-url" placeholder="https://lms.azienda.it/hooks/attend">
+        <button id="webhook-salva">Salva webhook</button>
+        <div id="webhook-esito"></div>
+      </div>
+
+      <div class="card">
+        <h2>Sessioni</h2>
+        <div class="riga-azioni" style="margin-bottom: 10px;">
+          <label style="margin:0;">Importa invito ICS (Meet/Zoom):</label>
+          <input type="file" id="ics-file" accept=".ics,text/calendar" style="font-size: 0.85rem;">
+        </div>
+        <label style="margin-top:0;"><input type="checkbox" id="ics-identita"> Richiedi verifica identità (passkey) — se inclusa nel piano</label>
+        <div id="ics-esito"></div>
+        <div id="tabella-sessioni"></div>
+      </div>
+
+      <div class="card">
+        <h2>Riconciliazione presenze video</h2>
+        <p class="muto">A fine corso, esporta il CSV presenze da Meet/Zoom e confrontalo con i checkpoint V6.</p>
+        <label for="rec-sessione">Sessione</label>
+        <select id="rec-sessione"></select>
+        <div class="riga-azioni">
+          <input type="file" id="rec-file" accept=".csv,text/csv" style="font-size: 0.85rem;">
+        </div>
+        <div id="rec-esito"></div>
+      </div>
+
+      <div class="card">
+        <h2>Piano</h2>
+        <p class="muto">Il passaggio a un piano superiore richiede il pagamento (checkout del gestore). Il downgrade è immediato.</p>
+        <label for="piano-scelta">Piano</label>
+        <select id="piano-scelta"></select>
+        <button id="piano-salva">Applica piano</button>
+        <div id="piano-esito"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    var CHIAVE = sessionStorage.getItem('v6at-dash') || '';
+    var Stato = null;
+
+    function $(id) { return document.getElementById(id); }
+    function mostra(elt, attivo) { elt.classList.toggle('nascosto', !attivo); }
+    function esito(elt, testo, classe) { elt.innerHTML = '<div class="avviso ' + classe + '">' + testo + '</div>'; }
+
+    function chiama(metodo, percorso, corpo, raw) {
+      var opzioni = { method: metodo, headers: { 'Authorization': 'Bearer ' + CHIAVE } };
+      if (corpo !== undefined && corpo !== null) {
+        opzioni.headers['Content-Type'] = 'application/json';
+        opzioni.body = raw ? corpo : JSON.stringify(corpo);
+      }
+      return fetch('/api/v1/attend' + percorso, opzioni).then(function (r) {
+        return r.json().then(function (j) { return { stato: r.status, json: j }; });
+      });
+    }
+
+    function carica() {
+      chiama('GET', '/dashboard').then(function (r) {
+        if (!r.json || !r.json.ok) {
+          sessionStorage.removeItem('v6at-dash');
+          CHIAVE = '';
+          esito($('login-esito'), 'Chiave non valida.', 'errore');
+          mostra($('pannello'), false);
+          mostra($('esci'), false);
+          return;
+        }
+        Stato = r.json;
+        sessionStorage.setItem('v6at-dash', CHIAVE);
+        disegna();
+      });
+    }
+
+    function disegna() {
+      mostra($('registrazione'), false);
+      mostra($('login'), false);
+      mostra($('pannello'), true);
+      mostra($('esci'), true);
+      var s = Stato;
+      var perc = s.quota.limite === 0 ? 100 : Math.min(100, Math.round(s.quota.usate / s.quota.limite * 100));
+      $('card-stato').innerHTML =
+        '<h2>' + s.azienda + (s.registrata ? '' : ' <span class="muto">(configurata dal gestore)</span>') + '</h2>'
+        + '<div class="quota-testo">Piano <strong>' + s.piano + '</strong> · profilo <strong>' + s.profilo + '</strong></div>'
+        + '<div class="quota-barra"><div style="width:' + perc + '%"></div></div>'
+        + '<div class="quota-testo">Sessioni questo mese: ' + s.quota.usate + (s.quota.limite === 0 ? ' (illimitate)' : ' / ' + s.quota.limite) + ' · reset il ' + new Date(s.quota.resetIl).toLocaleDateString('it-IT') + '</div>';
+
+      var radio = document.querySelector('input[name=profilo][value=' + s.profilo + ']');
+      if (radio) radio.checked = true;
+      $('webhook-url').value = s.webhookUrl || '';
+
+      var righe = s.sessioni.map(function (x) {
+        return '<tr><td><code>' + x.id + '</code></td><td>' + x.corso + '</td><td>' + new Date(x.inizioAt).toLocaleString('it-IT') + '</td><td>' + x.status + '</td><td>' + x.corsisti + '</td></tr>';
+      }).join('');
+      $('tabella-sessioni').innerHTML = s.sessioni.length
+        ? '<table><thead><tr><th>ID</th><th>Corso</th><th>Inizio</th><th>Stato</th><th>Corsisti</th></tr></thead><tbody>' + righe + '</tbody></table>'
+        : '<p class="muto">Nessuna sessione ancora. Importa un ICS o crea sessioni via API.</p>';
+
+      var opzioniSel = s.sessioni.map(function (x) { return '<option value="' + x.id + '">' + x.corso + ' (' + x.id + ')</option>'; }).join('');
+      $('rec-sessione').innerHTML = opzioniSel || '<option value="">—</option>';
+
+      $('piano-scelta').innerHTML = s.pianiDisponibili.map(function (p) {
+        return '<option value="' + p.id + '"' + (p.id === s.piano ? ' selected' : '') + '>' + p.nome + ' — ' + (p.sessioniMese === 0 ? 'sessioni illimitate' : p.sessioniMese + ' sessioni/mese') + '</option>';
+      }).join('');
+    }
+
+    $('reg-invia').onclick = function () {
+      fetch('/api/v1/attend/registrazione', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ azienda: $('reg-azienda').value.trim(), email: $('reg-email').value.trim() })
+      }).then(function (r) { return r.json().then(function (j) { return { stato: r.status, json: j }; }); }).then(function (r) {
+        if (!r.json.ok) { esito($('reg-chiavi'), r.json.error || 'Errore', 'errore'); mostra($('reg-chiavi'), true); return; }
+        $('reg-chiavi').innerHTML = '<div class="avviso ok">Registrazione completata. <strong>Le chiavi sono visibili solo ora:</strong> conservale in un posto sicuro.</div>'
+          + '<div class="chiavi">Chiave API: <strong>' + r.json.apiKey + '</strong><br>Webhook secret: <strong>' + r.json.webhookSecret + '</strong><br>Piano: ' + r.json.piano + ' · profilo: ' + r.json.profilo + '</div>';
+        mostra($('reg-chiavi'), true);
+        CHIAVE = r.json.apiKey;
+        setTimeout(carica, 4000);
+      }).catch(function (e) { esito($('reg-chiavi'), String(e), 'errore'); mostra($('reg-chiavi'), true); });
+    };
+
+    $('login-invia').onclick = function () {
+      CHIAVE = $('login-chiave').value.trim();
+      if (!CHIAVE) { esito($('login-esito'), 'Inserisci la chiave.', 'errore'); return; }
+      carica();
+    };
+
+    $('esci').onclick = function () {
+      sessionStorage.removeItem('v6at-dash');
+      CHIAVE = '';
+      mostra($('pannello'), false);
+      mostra($('esci'), false);
+      mostra($('registrazione'), true);
+      mostra($('login'), true);
+    };
+
+    $('profilo-salva').onclick = function () {
+      var scelto = document.querySelector('input[name=profilo]:checked');
+      if (!scelto) return;
+      chiama('POST', '/dashboard/profilo', { profilo: scelto.value }).then(function (r) {
+        esito($('profilo-esito'), r.json.ok ? 'Profilo aggiornato: ' + r.json.profilo : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
+        if (r.json.ok) carica();
+      });
+    };
+
+    $('webhook-salva').onclick = function () {
+      chiama('POST', '/dashboard/webhook', { webhookUrl: $('webhook-url').value.trim() }).then(function (r) {
+        esito($('webhook-esito'), r.json.ok ? 'Webhook salvato.' : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
+      });
+    };
+
+    $('ics-file').onchange = function () {
+      var file = this.files[0];
+      if (!file) return;
+      var lettore = new FileReader();
+      lettore.onload = function () {
+        chiama('POST', '/import/ics', { ics: String(lettore.result), verificaIdentita: $('ics-identita').checked }).then(function (r) {
+          if (!r.json.ok) { esito($('ics-esito'), r.json.error || 'Errore', 'errore'); return; }
+          esito($('ics-esito'), 'Sessioni create: ' + r.json.create.length + (r.json.scarti.length ? ' · scarti: ' + r.json.scarti.length : ''), 'ok');
+          carica();
+        });
+      };
+      lettore.readAsText(file);
+    };
+
+    $('rec-file').onchange = function () {
+      var file = this.files[0];
+      var id = $('rec-sessione').value;
+      if (!file || !id) return;
+      var lettore = new FileReader();
+      lettore.onload = function () {
+        chiama('POST', '/sessioni/' + id + '/presenze-video?sogliaVideoPercentuale=70', String(lettore.result), true).then(function (r) {
+          if (!r.json.ok) { esito($('rec-esito'), r.json.error || 'Errore', 'errore'); return; }
+          var righe = r.json.righe.map(function (x) {
+            return '<tr><td>' + x.nome + '</td><td>' + x.email + '</td><td>' + x.videoMinuti + ' (' + x.videoPercentuale + '%)</td><td>' + (x.esitoV6 || '—') + '</td><td><strong>' + x.coerenza + '</strong></td></tr>';
+          }).join('');
+          esito($('rec-esito'),
+            '<table><thead><tr><th>Nome</th><th>Email</th><th>Video</th><th>V6</th><th>Coerenza</th></tr></thead><tbody>' + righe + '</tbody></table>'
+            + '<p class="muto">Fuori roster: ' + r.json.riepilogo.videoSenzaCorsista + ' · righe senza email: ' + r.json.nonAbbinate.length + '</p>', 'ok');
+        });
+      };
+      lettore.readAsText(file);
+    };
+
+    $('piano-salva').onclick = function () {
+      chiama('POST', '/dashboard/piano', { piano: $('piano-scelta').value }).then(function (r) {
+        esito($('piano-esito'), r.json.ok ? 'Piano aggiornato: ' + r.json.piano : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
+        if (r.json.ok) carica();
+      });
+    };
+
+    if (CHIAVE) carica();
+  })();
+  </script>
+</body>
+</html>

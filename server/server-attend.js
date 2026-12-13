@@ -18,9 +18,11 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const saas = require('./app-saas.js');
 const attend = require('./app-attend.js');
 const ingress = require('./app-attend-ingress.js');
+const attendSaas = require('./app-attend-saas.js');
 const persist = require('./store-persist.js');
 
 const PORT = Number(process.env.PORT || 8790);
@@ -106,14 +108,83 @@ function parsePiattaformeEnv(raw) {
 
 const piattaforme = parsePiattaformeEnv(process.env.V6_ATTEND_PARTNERS);
 
+/* ---------- Attend as a service ----------
+ * Registrazione self-service: l'azienda si iscrive da sola, riceve le chiavi
+ * e gestisce profilo (API / Meet-Zoom / entrambi), webhook e piano dalla sua
+ * dashboard. Il gestore proprietario regola il listino dalle impostazioni
+ * della sua dashboard amministrativa: niente env per piani e quote. */
+const PARTNER_FILE = 'v6-attend-partner.json';
+const partnerStore = attendSaas.createPartnerStore();
+function salvaPartner() {
+  persist.salvaJsonCifrato(PARTNER_FILE, partnerStore.serialize());
+}
+partnerStore.hydrate(persist.leggiJsonCifrato(PARTNER_FILE) || []);
+
+const IMPOSTAZIONI_FILE = 'v6-attend-impostazioni.json';
+const impostazioni = attendSaas.createImpostazioniStore();
+impostazioni.hydrate(persist.leggiJsonCifrato(IMPOSTAZIONI_FILE) || null);
+function salvaImpostazioni(dati) {
+  persist.salvaJsonCifrato(IMPOSTAZIONI_FILE, dati);
+}
+
+/* Chiave del gestore proprietario (unica env amministrativa): apre le
+ * impostazioni del listino e la vista dei partner. */
+const ADMIN_KEY = (process.env.V6_ATTEND_ADMIN_KEY || '').trim();
+function autenticaAdmin(req) {
+  if (!ADMIN_KEY) return { ok: false, stato: 503, error: 'Amministrazione non configurata (V6_ATTEND_ADMIN_KEY)' };
+  const h = String(req.headers.authorization || '');
+  const key = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  if (!key || !ADMIN_KEY || key.length !== ADMIN_KEY.length || !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_KEY))) {
+    return { ok: false, stato: 401, error: 'Chiave amministratore non valida' };
+  }
+  return { ok: true };
+}
+
+/* Unifica i partner dell'env (enterprise implicito, nessuna limitazione di
+ * profilo) con quelli registrati (piano/profilo/quote dallo store). */
+function piattaformaDaAuth(piattaformaAuth) {
+  const rec = partnerStore.get(piattaformaAuth.id);
+  if (rec) return Object.assign({}, piattaformaAuth, rec, { registrata: true, piano: partnerStore.pianoValido(rec.piano) });
+  return Object.assign({}, piattaformaAuth, { registrata: false, piano: 'enterprise', profilo: 'entrambi', webhookUrl: '' });
+}
+
 function autenticaPiattaforma(req) {
   const h = String(req.headers.authorization || '');
   const key = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
   if (!key.startsWith(attend.API_KEY_PREFIX)) return { ok: false, stato: 401, error: 'Chiave piattaforma mancante o malformata (Bearer v6at_...)' };
+  const keyHash = saas.sha256hex(key);
   for (const p of piattaforme.values()) {
-    if (saas.sha256hex(key) === p.keyHash) return { ok: true, piattaforma: p };
+    if (keyHash === p.keyHash) return { ok: true, piattaforma: piattaformaDaAuth(p) };
   }
+  const rec = partnerStore.perKeyHash(keyHash);
+  if (rec) return { ok: true, piattaforma: Object.assign({}, { id: rec.partnerId, keyHash: rec.keyHash, webhookSecret: rec.webhookSecret }, rec, { registrata: true, piano: partnerStore.pianoValido(rec.piano) }) };
   return { ok: false, stato: 401, error: 'Chiave piattaforma non riconosciuta' };
+}
+
+/* Controlli di piano sulle creazioni: quota mensile, verifica identita',
+ * profilo attivo. Ritorna null se tutto ok, altrimenti la risposta d'errore. */
+function controlloCreazione(auth, opzioni) {
+  const p = auth.piattaforma;
+  if (p.registrata && opzioni.profiloRichiesto && p.profilo !== 'entrambi' && p.profilo !== opzioni.profiloRichiesto) {
+    return { stato: 403, corpo: { ok: false, codice: 'profilo_non_attivo', error: 'Profilo attivo: ' + p.profilo + '. Cambialo dalla tua dashboard per usare questo canale.' } };
+  }
+  if (opzioni.verificaIdentita) {
+    const piano = impostazioni.piani()[p.piano] || attendSaas.PIANI_DEFAULT.pilota;
+    if (!piano.verificaIdentita) {
+      return { stato: 403, corpo: { ok: false, codice: 'verifica_identita_non_inclusa', error: 'Il piano ' + p.piano + ' non include la verifica identita (passkey). Passa a un piano superiore.' } };
+    }
+  }
+  if (opzioni.corsistiCount !== undefined) {
+    const piano = impostazioni.piani()[p.piano] || attendSaas.PIANI_DEFAULT.pilota;
+    if (piano.corsistiMax > 0 && opzioni.corsistiCount > piano.corsistiMax) {
+      return { stato: 403, corpo: { ok: false, codice: 'corsisti_oltre_piano', error: 'Il piano ' + p.piano + ' copre fino a ' + piano.corsistiMax + ' corsisti per sessione.' } };
+    }
+  }
+  const quota = attendSaas.controlloQuota(engine.lista(p.id), p, Date.now(), impostazioni.piani());
+  if (!quota.ok) {
+    return { stato: 402, corpo: { ok: false, codice: 'quota_esaurita', error: 'Quota del piano ' + p.piano + ' esaurita (' + quota.usate + '/' + quota.limite + ' sessioni questo mese). Nuova disponibilita\u2019 il ' + new Date(quota.resetIl).toISOString().slice(0, 10) + '.' } };
+  }
+  return null;
 }
 
 /* ---------- Motore + persistenza cifrata ---------- */
@@ -224,7 +295,7 @@ const codaWebhook = saas.createWebhookQueue({
 
 function inviaWebhook(sessione, evento, extra) {
   if (!sessione.webhookUrl) return;
-  const p = piattaforme.get(sessione.partnerId);
+  const p = piattaforme.get(sessione.partnerId) || (partnerStore.get(sessione.partnerId) ? { webhookSecret: partnerStore.get(sessione.partnerId).webhookSecret } : null);
   if (!p || !p.webhookSecret) return;
   codaWebhook.accoda({
     url: sessione.webhookUrl,
@@ -291,11 +362,176 @@ async function route(req, res) {
     }
   }
 
+  /* ---------- Registrazione self-service ----------
+   * L'azienda si iscrive da sola: chiavi mostrate in chiaro SOLO qui. */
+  if (req.method === 'POST' && percorso === '/api/v1/attend/registrazione') {
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+    const v = attendSaas.validateRegistrazioneInput(corpo);
+    if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error }, cors);
+    const chiavi = attendSaas.generaChiavi();
+    const reg = partnerStore.registra(v, req.socket && req.socket.remoteAddress, chiavi);
+    if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error }, cors);
+    salvaPartner();
+    console.log('Attend: nuova azienda registrata "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+    return sendJson(res, 201, {
+      ok: true,
+      partnerId: reg.partner.partnerId,
+      azienda: reg.partner.azienda,
+      apiKey: chiavi.apiKey,
+      webhookSecret: chiavi.webhookSecret,
+      piano: reg.partner.piano,
+      profilo: reg.partner.profilo,
+      dashboard: '/dashboard-attend'
+    }, cors);
+  }
+
+  /* ---------- Dashboard azienda (autenticata con la chiave API) ---------- */
+  if (percorso === '/api/v1/attend/dashboard' || percorso.startsWith('/api/v1/attend/dashboard/')) {
+    const auth = autenticaPiattaforma(req);
+    if (!auth.ok) return sendJson(res, auth.stato, { ok: false, error: auth.error }, cors);
+    const p = auth.piattaforma;
+    if (req.method === 'GET' && percorso === '/api/v1/attend/dashboard') {
+      const piani = impostazioni.piani();
+      const piano = piani[p.piano] || attendSaas.PIANI_DEFAULT.pilota;
+      const quota = attendSaas.controlloQuota(engine.lista(p.id), p, Date.now(), piani);
+      return sendJson(res, 200, {
+        ok: true,
+        azienda: p.azienda || p.id,
+        email: p.email || null,
+        registrata: !!p.registrata,
+        piano: p.piano,
+        pianiDisponibili: attendSaas.pianiListino(piani),
+        profilo: p.profilo,
+        webhookUrl: p.webhookUrl || '',
+        quota: { usate: quota.usate, limite: quota.limite, resetIl: quota.resetIl },
+        sessioni: engine.lista(p.id).map((s) => ({ id: s.id, corso: s.corso, inizioAt: s.inizioAt, fineAt: s.fineAt, status: s.status, corsisti: s.corsisti.length }))
+      }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/profilo') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      if (!p.registrata) return sendJson(res, 403, { ok: false, codice: 'partner_env', error: 'Questa piattaforma e\u2019 configurata dal gestore: il profilo non si cambia dalla dashboard.' }, cors);
+      const aggiornato = partnerStore.setProfilo(p.id, String(corpo.profilo || ''));
+      if (!aggiornato) return sendJson(res, 400, { ok: false, codice: 'profilo_non_valido', error: 'Profilo non valido: usa api, meet o entrambi.' }, cors);
+      salvaPartner();
+      return sendJson(res, 200, { ok: true, profilo: aggiornato.profilo }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/webhook') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      const url = String(corpo.webhookUrl || '').trim();
+      const schemaOk = process.env.V6_ATTEND_WEBHOOK_LOOPBACK === '1' ? /^https?:\/\//i.test(url) : /^https:\/\//i.test(url);
+      if (url && (!schemaOk || url.length > 500)) return sendJson(res, 400, { ok: false, codice: 'webhook_non_valido', error: 'webhookUrl deve essere un URL https (max 500 caratteri)' }, cors);
+      if (p.registrata) {
+        partnerStore.setWebhookUrl(p.id, url);
+        salvaPartner();
+      } else {
+        const s = piattaforme.get(p.id);
+        if (s) s.webhookUrl = url;
+      }
+      return sendJson(res, 200, { ok: true, webhookUrl: url }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/piano') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      const richiesto = String(corpo.piano || '');
+      if (!p.registrata) return sendJson(res, 403, { ok: false, codice: 'partner_env', error: 'Questa piattaforma e\u2019 configurata dal gestore.' }, cors);
+      const ordine = attendSaas.ORDINE_PIANI;
+      const attuale = ordine.indexOf(p.piano);
+      const nuovo = ordine.indexOf(richiesto);
+      if (nuovo === -1) return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Piano non valido.' }, cors);
+      if (nuovo > attuale && process.env.V6_ATTEND_SELF_PIANO !== '1') {
+        return sendJson(res, 402, { ok: false, codice: 'upgrade_da_gestore', error: 'Per passare a un piano superiore completa il pagamento (checkout Stripe) o contatta il gestore.' }, cors);
+      }
+      const aggiornato = partnerStore.setPiano(p.id, richiesto);
+      if (!aggiornato) return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Piano non valido.' }, cors);
+      salvaPartner();
+      return sendJson(res, 200, { ok: true, piano: aggiornato.piano }, cors);
+    }
+    return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
+  }
+
+  /* ---------- Dashboard del gestore proprietario ----------
+   * Listino (piani, quote, prezzi), partner registrati, revoca. */
+  if (percorso === '/api/v1/attend/admin' || percorso.startsWith('/api/v1/attend/admin/')) {
+    const admin = autenticaAdmin(req);
+    if (!admin.ok) return sendJson(res, admin.stato, { ok: false, error: admin.error }, cors);
+    if (req.method === 'GET' && percorso === '/api/v1/attend/admin') {
+      const piani = impostazioni.piani();
+      const partner = partnerStore.list().map((r) => {
+        const quota = attendSaas.controlloQuota(engine.lista(r.partnerId), r, Date.now(), piani);
+        return { partnerId: r.partnerId, azienda: r.azienda, email: r.email, piano: r.piano, profilo: r.profilo, stato: r.stato, createdAt: r.createdAt, quota: { usate: quota.usate, limite: quota.limite } };
+      });
+      const sessioni = [];
+      for (const pid of new Set(partner.map((x) => x.partnerId))) {
+        for (const s of engine.lista(pid)) sessioni.push({ partnerId: pid, id: s.id, corso: s.corso, inizioAt: s.inizioAt, status: s.status });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        piani: attendSaas.pianiListino(piani),
+        pianiAggiornatiIl: impostazioni.aggiornatoIl(),
+        partner,
+        partnerEnv: [...piattaforme.values()].map((x) => ({ id: x.id, registrata: false })),
+        sessioni: sessioni.sort((a, b) => b.inizioAt - a.inizioAt)
+      }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/admin/impostazioni') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 256 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      const r = impostazioni.aggiornaPiani(corpo.piani || corpo);
+      if (!r.ok) return sendJson(res, 400, { ok: false, error: r.error }, cors);
+      salvaImpostazioni({ piani: r.piani, aggiornatoAt: r.aggiornatoAt });
+      return sendJson(res, 200, { ok: true, piani: attendSaas.pianiListino(r.piani), aggiornatoIl: r.aggiornatoAt }, cors);
+    }
+    const mAdmin = /^\/api\/v1\/attend\/admin\/partner\/([A-Za-z0-9_-]+)\/(piano|revoca)$/.exec(percorso);
+    if (req.method === 'POST' && mAdmin) {
+      let corpo = {};
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { /* corpo vuoto ok per revoca */ }
+      if (mAdmin[2] === 'piano') {
+        const aggiornato = partnerStore.setPiano(mAdmin[1], String(corpo.piano || ''));
+        if (!aggiornato) return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Piano non valido o partner sconosciuto.' }, cors);
+        salvaPartner();
+        return sendJson(res, 200, { ok: true, partnerId: aggiornato.partnerId, piano: aggiornato.piano }, cors);
+      }
+      const revocato = partnerStore.revoca(mAdmin[1]);
+      if (!revocato) return sendJson(res, 404, { ok: false, codice: 'partner_non_trovato', error: 'Partner sconosciuto o gia\u2019 revocato.' }, cors);
+      salvaPartner();
+      return sendJson(res, 200, { ok: true, partnerId: revocato.partnerId, stato: revocato.stato }, cors);
+    }
+    return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
+  }
+
+  /* Pagine dashboard (azienda e gestore). */
+  if (req.method === 'GET' && (percorso === '/dashboard-attend' || percorso === '/dashboard-attend.html')) {
+    try {
+      const bytes = fs.readFileSync(path.join(STATIC_DIR, 'dashboard-attend.html'));
+      res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': bytes.length }, securityHeaders()));
+      return res.end(bytes);
+    } catch (_) {
+      return sendJson(res, 404, { ok: false, error: 'dashboard-attend.html non trovata' }, cors);
+    }
+  }
+  if (req.method === 'GET' && (percorso === '/admin-attend' || percorso === '/admin-attend.html')) {
+    try {
+      const bytes = fs.readFileSync(path.join(STATIC_DIR, 'admin-attend.html'));
+      res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': bytes.length }, securityHeaders()));
+      return res.end(bytes);
+    } catch (_) {
+      return sendJson(res, 404, { ok: false, error: 'admin-attend.html non trovata' }, cors);
+    }
+  }
+
   /* ---------- API piattaforme ---------- */
   if (percorso.startsWith('/api/v1/attend/sessioni')) {
     const auth = autenticaPiattaforma(req);
     if (!auth.ok) return sendJson(res, auth.stato, { ok: false, error: auth.error }, cors);
-    if (!piattaforme.size) return sendJson(res, 503, { ok: false, error: 'Nessuna piattaforma configurata (V6_ATTEND_PARTNERS)' }, cors);
 
     if (req.method === 'POST' && percorso === '/api/v1/attend/sessioni') {
       const chiaveIdem = String(req.headers['idempotency-key'] || '').trim().slice(0, 128);
@@ -311,6 +547,8 @@ async function route(req, res) {
           return sendJson(res, 200, prec.risposta, cors);
         }
       }
+      const blocco = controlloCreazione(auth, { profiloRichiesto: 'api', verificaIdentita: corpo.verificaIdentita === true, corsistiCount: Array.isArray(corpo.corsisti) ? corpo.corsisti.length : undefined });
+      if (blocco) return sendJson(res, blocco.stato, blocco.corpo, cors);
       const r = engine.creaSessione(auth.piattaforma.id, corpo);
       if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
       const s = store.get(r.sessione.id);
@@ -381,16 +619,22 @@ async function route(req, res) {
   if (req.method === 'POST' && percorso === '/api/v1/attend/import/ics') {
     const auth = autenticaPiattaforma(req);
     if (!auth.ok) return sendJson(res, auth.stato, { ok: false, error: auth.error }, cors);
-    if (!piattaforme.size) return sendJson(res, 503, { ok: false, error: 'Nessuna piattaforma configurata (V6_ATTEND_PARTNERS)' }, cors);
     let corpo;
     try { corpo = JSON.parse((await leggiCorpo(req, 5 * 1024 * 1024)).toString('utf8') || '{}'); }
     catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
     const pars = ingress.parseIcs(corpo.ics || '');
     if (!pars.ok) return sendJson(res, 400, { ok: false, codice: 'ics_non_valido', error: 'Nessun evento utilizzabile nell\u2019ICS', errori: pars.errori }, cors);
+    const blocco = controlloCreazione(auth, { profiloRichiesto: 'meet', verificaIdentita: corpo.verificaIdentita === true });
+    if (blocco) return sendJson(res, blocco.stato, blocco.corpo, cors);
+    const pianoImport = impostazioni.piani()[auth.piattaforma.piano] || attendSaas.PIANI_DEFAULT.pilota;
     const create = [];
     const scarti = [...pars.errori];
     for (const ev of pars.eventi) {
       if (ev.fineAt <= Date.now()) { scarti.push({ uid: ev.uid, motivo: 'evento gia\u2019 passato' }); continue; }
+      if (pianoImport.corsistiMax > 0 && ev.partecipanti.length > pianoImport.corsistiMax) {
+        scarti.push({ uid: ev.uid, motivo: 'partecipanti (' + ev.partecipanti.length + ') oltre il piano ' + auth.piattaforma.piano + ' (' + pianoImport.corsistiMax + ' corsisti)' });
+        continue;
+      }
       const r = engine.creaSessione(auth.piattaforma.id, {
         corso: corpo.corsoOverride || ev.titolo,
         inizioAt: ev.inizioAt,
