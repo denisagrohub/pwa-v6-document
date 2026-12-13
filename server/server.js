@@ -609,7 +609,7 @@ async function handleGestioneProfessionistaRimozione(req, res, id) {
 
 async function handleGestioneRevisioni(req, res) {
   if (!accessOk(req, res)) return;
-  return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista() });
+  return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista(), servizi: invite.REVISIONE_PREZZI });
 }
 
 async function handleGestioneModelloSpintaRevisione(req, res, id) {
@@ -622,12 +622,29 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
   }
   const rec = modelStore.get(id);
   if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non trovato' });
-  const prof = professionistiStore.getAttivo(payload && payload.professionistaId);
-  if (!prof) return sendJson(res, 400, { ok: false, error: 'Professionista non trovato o disattivato' });
-  const creata = richiesteRevisione.crea(rec.id, prof);
+  /* L'azienda sceglie solo il tipo di professionista e il pacchetto: il
+   * sistema smista al primo professionista attivo di quel ruolo. */
+  const tipo = String((payload && payload.tipo) || '').trim().toLowerCase();
+  const pacchetto = invite.REVISIONE_PACCHETTI.includes(payload && payload.pacchetto) ? payload.pacchetto : 'giudizio';
+  if (!invite.REVISIONE_RUOLI.includes(tipo) && !(payload && payload.professionistaId)) {
+    return sendJson(res, 400, { ok: false, error: 'Scegli a chi inviarla: commercialista o avvocato' });
+  }
+  const prof = (payload && payload.professionistaId)
+    ? professionistiStore.getAttivo(payload.professionistaId)
+    : professionistiStore.primoAttivo(tipo);
+  if (!prof) {
+    return sendJson(res, (payload && payload.professionistaId) ? 400 : 503,
+      { ok: false, error: (payload && payload.professionistaId)
+        ? 'Professionista non trovato o disattivato'
+        : 'Nessun ' + tipo + ' partner attivo: aggiungilo nella sezione Professionisti' });
+  }
+  const creata = richiesteRevisione.crea(rec.id, prof, null, { pacchetto });
   if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
   salvaRichiesteRevisione();
   const link = baseAppUrl(req) + '/revisione.html?token=' + creata.token;
+  const compito = pacchetto === 'certificata'
+    ? 'legga il documento, lo corregga e restituisca la revisione certificata'
+    : 'legga il documento e lasci il suo parere';
   let emailInviata = false;
   let emailErrore = null;
   try {
@@ -638,15 +655,15 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
       text: 'Buongiorno ' + prof.nome + ',\n\n' +
         'e' + String.fromCharCode(232) + ' stato caricato un documento per la sua revisione su V6 Sign:\n' +
         rec.name + '\n\n' +
-        'Apra qui per leggere il documento e lasciare il suo parere (valido 14 giorni):\n' + link + '\n\n' +
+        'Apra qui per ' + compito + ' (valido 14 giorni):\n' + link + '\n\n' +
         'Grazie.\nV6 Sign',
-      html: '<p>Buongiorno ' + prof.nome + ',</p><p>&#232; stato caricato un documento per la sua revisione su V6 Sign: <strong>' + rec.name + '</strong>.</p><p><a href="' + link + '">Apri il documento e lascia il parere</a> (valido 14 giorni).</p><p>V6 Sign</p>'
+      html: '<p>Buongiorno ' + prof.nome + ',</p><p>&#232; stato caricato un documento per la sua revisione su V6 Sign: <strong>' + rec.name + '</strong>.</p><p><a href="' + link + '">Apri il portale di revisione</a> (valido 14 giorni).</p><p>V6 Sign</p>'
     });
     emailInviata = true;
   } catch (e) {
     emailErrore = e.message;
   }
-  console.log('Gestione V6 Sign: modello "' + rec.name + '" spinto a ' + prof.nome + ' (' + prof.ruolo + ')' + (emailInviata ? ' con notifica email' : ' SENZA email (' + (emailErrore || 'trasporto assente') + ')'));
+  console.log('Gestione V6 Sign: modello "' + rec.name + '" spinto a ' + prof.nome + ' (' + prof.ruolo + ', pacchetto ' + pacchetto + ')' + (emailInviata ? ' con notifica email' : ' SENZA email (' + (emailErrore || 'trasporto assente') + ')'));
   return sendJson(res, 200, { ok: true, richiesta: creata.richiesta, link, emailInviata });
 }
 
@@ -667,6 +684,8 @@ async function handleRevisioneEsternaLeggi(req, res) {
     modello: { id: rec.id, name: rec.name, size: rec.size },
     pdfBase64: rec.bytes.toString('base64'),
     professionista: v.richiesta.professionista,
+    pacchetto: v.richiesta.pacchetto || 'giudizio',
+    prezzo: v.richiesta.prezzo || 0,
     scadeIl: v.richiesta.scadeIl
   });
 }
@@ -694,6 +713,127 @@ async function handleRevisioneEsternaParere(req, res) {
   salvaRichiesteRevisione();
   console.log('Portale professionista: parere ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + aggiornato.revisione.ruolo + ' ' + aggiornato.revisione.nome + ')');
   return sendJson(res, 200, { ok: true, stato: aggiornato.stato });
+}
+
+/* Ricompone il documento revisionato: riempie i campi corretti dal
+ * professionista e aggiunge la pagina di certificazione in calce.
+ * Serve pdf-lib (dipendenza del server). */
+async function ricomponiDocumentoRevisionato({ bytes, nome, professionista, note, campi }) {
+  let pdfLib;
+  try {
+    pdfLib = require('pdf-lib');
+  } catch (_) {
+    return { ok: false, error: 'pdf-lib non installata sul server: ricomposizione non disponibile' };
+  }
+  const { PDFDocument, StandardFonts, rgb, PDFTextField, PDFCheckBox } = pdfLib;
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const corrette = [];
+  if (campi && typeof campi === 'object' && !Array.isArray(campi)) {
+    const form = doc.getForm();
+    for (const [nomeCampo, valore] of Object.entries(campi)) {
+      try {
+        const campo = form.getField(String(nomeCampo).slice(0, 120));
+        const testo = String(valore == null ? '' : valore).slice(0, 500);
+        /* Il form NON va appiattito: il modello resta compilabile in firma. */
+        if (campo instanceof PDFTextField) campo.setText(testo);
+        else if (campo instanceof PDFCheckBox) (testo && testo !== 'false') ? campo.check() : campo.uncheck();
+        else continue;
+        corrette.push(nomeCampo);
+      } catch (_) { /* campo sconosciuto o non compilabile: si prosegue */ }
+    }
+  }
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const pagina = doc.addPage([595.28, 841.89]);
+  const margine = 56;
+  let y = 780;
+  pagina.drawText('Certificazione di revisione', { x: margine, y, size: 16, font, color: rgb(0.1, 0.1, 0.29) });
+  y -= 28;
+  const righe = [
+    'Il documento "' + String(nome || '').slice(0, 80) + '" e" stato revisionato e ricomposto da:',
+    professionista.nome + ' (' + (professionista.ruolo === 'avvocato' ? 'Avvocato' : 'Commercialista') + ')',
+    'Esito: revisione certificata',
+    'Data: ' + new Date().toISOString().slice(0, 10)
+  ];
+  for (const riga of righe) {
+    pagina.drawText(riga.slice(0, 95), { x: margine, y, size: 11, font, color: rgb(0.15, 0.15, 0.15) });
+    y -= 18;
+  }
+  if (corrette.length) {
+    pagina.drawText('Campi corretti: ' + corrette.join(', ').slice(0, 95), { x: margine, y, size: 10, font, color: rgb(0.3, 0.3, 0.3) });
+    y -= 18;
+  }
+  if (note) {
+    y -= 6;
+    pagina.drawText('Nota di revisione:', { x: margine, y, size: 11, font, color: rgb(0.15, 0.15, 0.15) });
+    y -= 16;
+    let parola = '';
+    const righeNota = [];
+    for (const p of String(note).split(/\s+/)) {
+      if ((parola + ' ' + p).trim().length > 88) { righeNota.push(parola.trim()); parola = p; }
+      else parola = (parola + ' ' + p).trim();
+    }
+    if (parola) righeNota.push(parola);
+    for (const riga of righeNota.slice(0, 24)) {
+      pagina.drawText(riga, { x: margine, y, size: 10, font, color: rgb(0.15, 0.15, 0.15) });
+      y -= 14;
+    }
+  }
+  pagina.drawText('Documento verificato con V6 Sign - sign-as-a-service', { x: margine, y: 56, size: 8, font, color: rgb(0.45, 0.45, 0.45) });
+  return { ok: true, bytes: Buffer.from(await doc.save()) };
+}
+
+/* Revisione certificata: il professionista (pacchetto 'certificata') invia le
+ * correzioni dei campi e la nota; il server ricompone il PDF con la pagina di
+ * certificazione e sostituisce il byte del modello in libreria. */
+async function handleRevisioneEsternaCertificata(req, res) {
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = richiesteRevisione.valida(payload && payload.token);
+  if (!v.ok) return sendJson(res, 410, { ok: false, error: 'Richiesta di revisione ' + v.motivo });
+  if (v.richiesta.pacchetto !== 'certificata') {
+    return sendJson(res, 403, { ok: false, error: 'Questa revisione e" a pacchetto "giudizio": ammette solo il parere' });
+  }
+  const rec = modelStore.get(v.richiesta.modelloId);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Modello non piu" presente nella libreria' });
+  const note = String((payload && payload.note) || '').trim().slice(0, 800);
+  const campi = payload && payload.campi && typeof payload.campi === 'object' && !Array.isArray(payload.campi)
+    ? payload.campi : null;
+  if (!note && !campi) {
+    return sendJson(res, 400, { ok: false, error: 'Servono le correzioni dei campi o la nota di revisione' });
+  }
+  const esito = await ricomponiDocumentoRevisionato({
+    bytes: rec.bytes,
+    nome: rec.name,
+    professionista: v.richiesta.professionista,
+    note,
+    campi
+  });
+  if (!esito.ok) return sendJson(res, 503, { ok: false, error: esito.error });
+  const aggiornato = modelStore.aggiornaBytes(rec.id, esito.bytes);
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Documento ricomposto non valido' });
+  modelStore.setRevisione(rec.id, {
+    esito: 'approvato',
+    ruolo: v.richiesta.professionista.ruolo,
+    nome: v.richiesta.professionista.nome,
+    note: 'Revisione certificata' + (note ? ': ' + note : ''),
+    pacchetto: 'certificata'
+  });
+  salvaIndiceModelli();
+  richiesteRevisione.segnaEseguita(v.richiesta.id);
+  salvaRichiesteRevisione();
+  chatMod.scriviAudit(process.env, 'documenti', 'revisione-certificata', 'Revisione certificata di "' + aggiornato.name + '" da ' + v.richiesta.professionista.nome + ' (' + v.richiesta.professionista.ruolo + ')').catch(() => null);
+  console.log('Portale professionista: revisione certificata di "' + aggiornato.name + '" (' + v.richiesta.professionista.nome + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    stato: 'approvato',
+    certificata: true,
+    modello: aggiornato,
+    pdfBase64: esito.bytes.toString('base64')
+  });
 }
 
 /* Webhook Stripe: firma sul corpo RAW (t in secondi), poi aggiorna il piano. */
@@ -3317,6 +3457,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/revisione-esterna/parere') {
     return handleRevisioneEsternaParere(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/revisione-esterna/revisione-certificata') {
+    return handleRevisioneEsternaCertificata(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/saas/v1/stripe/webhook') {
     return handleStripeWebhook(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
