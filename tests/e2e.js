@@ -140,6 +140,16 @@ function assert(cond, msg) {
   const profList = await req('GET', '/api/app/gestione/professionisti', null, tok);
   assert(profList.status === 200 && profList.json().professionisti.length === 1, 'lista professionisti');
 
+  /* Servizio di revisione: parte non attivo, la spinta e bloccata (403). */
+  const servLeggi = await req('GET', '/api/app/gestione/servizio-revisione', null, tok);
+  assert(servLeggi.status === 200 && servLeggi.json().attivo === false && servLeggi.json().prezzi
+    && servLeggi.json().prezzi.certificata.commercialista === 90,
+    'servizio revisione: parte non attivo con prezzi dei pacchetti');
+  const spintaChiusa = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione-richiesta', { professionistaId: profId }, tok);
+  assert(spintaChiusa.status === 403, 'spinta col servizio revisione non attivo -> 403');
+  const servAttiva = await req('POST', '/api/app/gestione/servizio-revisione', { attivo: true }, tok);
+  assert(servAttiva.status === 200 && servAttiva.json().attivo === true, 'attivazione servizio revisione');
+
   const spintaNoProf = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione-richiesta', { professionistaId: 'inventato' }, tok);
   assert(spintaNoProf.status === 400, 'spinta con professionista inesistente -> 400');
   const spinta = await req('POST', '/api/app/gestione/modelli/' + reUp.json().modello.id + '/revisione-richiesta', { professionistaId: profId }, tok);
@@ -204,6 +214,15 @@ function assert(cond, msg) {
   assert(docAgg.status === 200 && docAgg.buf.length > Buffer.from(pdfReale, 'base64').length, 'il modello ricomposto si scarica con la pagina di certificazione in piu');
   const riusoCert = await req('POST', '/api/revisione-esterna/leggi', { token: tokenCert });
   assert(riusoCert.status === 410, 'portale: dopo la revisione certificata il token non vale piu (monouso)');
+
+  /* Servizio di revisione: disattivazione, la spinta torna bloccata. */
+  const servSpegni = await req('POST', '/api/app/gestione/servizio-revisione', { attivo: false }, tok);
+  assert(servSpegni.status === 200 && servSpegni.json().attivo === false, 'disattivazione servizio revisione');
+  const servRileggi = await req('GET', '/api/app/gestione/servizio-revisione', null, tok);
+  assert(servRileggi.status === 200 && servRileggi.json().attivo === false, 'stato del servizio persiste dopo la disattivazione');
+  const spintaSpenta = await req('POST', '/api/app/gestione/modelli/' + modCert.json().modello.id + '/revisione-richiesta',
+    { tipo: 'commercialista', pacchetto: 'giudizio' }, tok);
+  assert(spintaSpenta.status === 403, 'spinta dopo disattivazione del servizio -> 403');
 
   /* [C] SaaS: envelope con partner da ambiente */
   const noKey = await req('POST', '/api/saas/v1/envelopes', {});

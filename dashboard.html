@@ -201,7 +201,7 @@
     <button class="voce-laterale" data-vai="sec-libreria" type="button"><span class="ico">📥</span><span class="voce-testo">Libreria modelli</span></button>
     <button class="voce-laterale" data-vai="sec-documenti" type="button"><span class="ico">✍️</span><span class="voce-testo">Documenti firmati</span></button>
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
-    <button class="voce-laterale" data-vai="sec-professionisti" type="button"><span class="ico">🧑‍⚖️</span><span class="voce-testo">Professionisti</span></button>
+    <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
     <hr class="laterale-separatore">
     <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
@@ -229,6 +229,7 @@
     <h1>Benvenuta in V6 Sign</h1>
     <p class="sotto">Tutte le operazioni V6 Sign in un'unica pagina: documenti in firma, libreria modelli, revisioni professionali e piattaforme API.</p>
     <p class="stato" id="stato"></p>
+    <button class="btn ghost" id="btn-indietro" type="button" style="display:none">← Torna alla panoramica</button>
 
     <section id="sec-panoramica">
       <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
@@ -256,18 +257,10 @@
       <div id="lista-revisioni"></div>
     </section>
 
-    <section class="sezione" id="sec-professionisti">
-      <div class="intestazione"><h2>🧑‍⚖️ Professionisti partner</h2></div>
-      <form class="modulo" id="form-professionista">
-        <label>Nome e cognome <input id="prof-nome" type="text" maxlength="80" placeholder="Es. Rossi Maria" required></label>
-        <label>Ruolo
-          <select id="prof-ruolo"><option value="avvocato">Avvocato</option><option value="commercialista">Commercialista</option></select>
-        </label>
-        <label>Email <input id="prof-email" type="email" placeholder="maria.rossi@studio.it" required></label>
-        <label>Categorie (opz.) <input id="prof-categorie" type="text" placeholder="contratti, bilancio"></label>
-        <button class="btn" type="submit">➕ Aggiungi</button>
-      </form>
-      <div id="lista-professionisti"></div>
+    <section class="sezione" id="sec-servizio">
+      <div class="intestazione"><h2>💼 Servizio revisione professionale</h2></div>
+      <p class="vuoto">Gli avvocati e i commercialisti partner sono gestiti da V6 Impresa nella console di amministrazione del software: da qui attivi il servizio e, una volta attivo, scegli a chi inviare dalla libreria. Senza servizio attivo resta disponibile il parere interno gratuito.</p>
+      <div id="box-servizio"></div>
     </section>
 
     <section class="sezione" id="sec-api">
@@ -306,11 +299,11 @@
 (function () {
   'use strict';
   var TOKEN_KEY = 'v6-sign-access-token';
-  var RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
-  var modelli = [], documenti = [], professionisti = [], mieApi = [], richieste = [];
+  var modelli = [], documenti = [], mieApi = [], richieste = [];
   var mieQuota = null;
+  var servizioOn = false;
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -416,14 +409,12 @@
         '<button class="btn mini ghost" type="button" data-azione="modifiche">✏️ Richiedi modifiche</button>';
       var spinta = document.createElement('div');
       spinta.className = 'sottoform nascosto';
-      var attivi = professionisti.filter(function (p) { return p.attivo !== false; });
-      spinta.innerHTML = attivi.length
-        ? '<label>A chi <select class="spinta-tipo">' +
-          '<option value="commercialista">🧮 Commercialista</option>' +
-          '<option value="avvocato">⚖️ Avvocato</option></select></label>' +
-          '<label>Servizio (a pagamento) <select class="spinta-pacchetto"></select></label>' +
-          '<button class="btn mini" type="button" data-azione="spinta">📧 Spedisci con notifica email</button>'
-        : '<p class="vuoto">Nessun professionista nel registro: aggiungilo nella sezione "Professionisti partner" qui sotto, poi invia la revisione.</p>';
+      spinta.innerHTML =
+        '<label>A chi <select class="spinta-tipo">' +
+        '<option value="commercialista">🧮 Commercialista</option>' +
+        '<option value="avvocato">⚖️ Avvocato</option></select></label>' +
+        '<label>Servizio (a pagamento) <select class="spinta-pacchetto"></select></label>' +
+        '<button class="btn mini" type="button" data-azione="spinta">📧 Spedisci con notifica email</button>';
       riga.appendChild(parere);
       riga.appendChild(spinta);
       riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
@@ -478,28 +469,8 @@
     });
   }
 
-  function renderProfessionisti() {
-    var wrap = $('lista-professionisti');
-    if (!professionisti.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessun professionista: aggiungi avvocati e commercialisti partner — ricevono il link del portale di revisione via email.</p>';
-      return;
-    }
-    wrap.innerHTML = '';
-    professionisti.forEach(function (p) {
-      var riga = document.createElement('div');
-      riga.className = 'riga';
-      riga.innerHTML =
-        '<div class="principale"><strong>' + esc(p.nome) + '</strong>' +
-        '<span class="dettaglio">' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + ' · ' + esc(p.email) +
-        (p.categorie && p.categorie.length ? ' · ' + esc(p.categorie.join(', ')) : '') + '</span></div>' +
-        '<div class="azioni"><button class="btn mini pericolo" type="button">🗑 Rimuovi</button></div>';
-      riga.querySelector('button').addEventListener('click', function () { rimuoviProfessionista(p.id, p.nome); });
-      wrap.appendChild(riga);
-    });
-  }
-
-  function barraUso(usate, limite) {
-    if (!limite) return '<span class="badge oro">Illimitate</span>';
+  function barraUso(usate, limite, illimitato) {
+    if (illimitato) return '<span class="badge oro">Illimitate</span>';
     var pct = Math.min(100, Math.round((usate / limite) * 100));
     var esaurite = usate >= limite;
     return '<div class="dettaglio" style="width:100%">' + usate + ' / ' + limite + ' envelope' +
@@ -512,11 +483,16 @@
     if (!uso) return '';
     var settimana = uso.settimana || { usate: 0, limite: 0 };
     var mese = uso.mese || { usate: 0, limite: 0 };
-    var rimasteSett = settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null;
+    /* "Illimitate" solo quando nessuna delle due finestre ha un tetto
+     * (Enterprise): un limite a 0 da solo significa "non incluso". */
+    var illimitato = !settimana.limite && !mese.limite;
+    var rimasteSett = illimitato ? null : (settimana.limite ? Math.max(0, settimana.limite - settimana.usate) : null);
     return '<div class="dettaglio">Firmatari per envelope: max ' + esc(uso.firmatariMax || 1) + ' · ' +
-      (rimasteSett === null ? 'envelope illimitate' : 'mancano ' + rimasteSett + ' envelope questa settimana') + '</div>' +
-      '<div class="dettaglio" style="margin-top:6px">Questa settimana (chiavi API + menu):</div>' + barraUso(settimana.usate, settimana.limite) +
-      '<div class="dettaglio" style="margin-top:6px">Questo mese (chiavi API + menu):</div>' + barraUso(mese.usate, mese.limite);
+      (illimitato ? 'envelope illimitate (piano Enterprise)'
+        : (rimasteSett === null ? 'nessuna envelope a settimana inclusa' : 'mancano ' + rimasteSett + ' envelope questa settimana')) + '</div>' +
+      '<div class="dettaglio" style="margin-top:6px">Questa settimana (chiavi API + menu):</div>' + barraUso(settimana.usate, settimana.limite, illimitato) +
+      '<div class="dettaglio" style="margin-top:6px">Questo mese (chiavi API + menu):</div>' + barraUso(mese.usate, mese.limite, illimitato) +
+      (!illimitato && !mese.limite ? '<div class="dettaglio" style="margin-top:4px">Il tuo piano si conta a settimana: il conteggio mensile non è incluso.</div>' : '');
   }
 
   function renderMieApi() {
@@ -952,7 +928,7 @@
     renderModelli();
     renderDocumenti();
     renderRevisioni();
-    renderProfessionisti();
+    renderServizio();
     renderMieApi();
   }
 
@@ -963,11 +939,11 @@
     Promise.all([
       richiedi('/api/app/gestione/modelli').then(leggiJson).then(function (r) { return r.modelli || []; }),
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
-      richiedi('/api/app/gestione/professionisti').then(leggiJson).then(function (r) { return r.professionisti || []; }),
+      richiedi('/api/app/gestione/servizio-revisione').then(leggiJson).then(function (r) { servizioOn = !!r.attivo; serviziRevisione = r.prezzi || SERVIZI_REVISIONE_DEFAULT; return null; }).catch(function () { return null; }),
       richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { mieQuota = r.quota || null; return r.mie || []; }).catch(function () { mieQuota = null; return []; }),
       richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; })
     ]).then(function (esiti) {
-      modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; mieApi = esiti[3]; richieste = esiti[4];
+      modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[2]; richieste = esiti[3];
       renderTutto();
       stato('');
     }).catch(function (err) {
@@ -1019,6 +995,14 @@
       spinta.classList.toggle('nascosto');
       parere.classList.add('nascosto');
       aggiornaPrezziSpinta(spinta);
+      var vecchioAvviso = spinta.querySelector('.spinta-avviso');
+      if (vecchioAvviso) vecchioAvviso.remove();
+      if (!servizioOn) {
+        var avviso = document.createElement('p');
+        avviso.className = 'vuoto spinta-avviso';
+        avviso.innerHTML = '🔒 Servizio di revisione non attivo: attivalo nella sezione <a href="#servizio">Servizio revisione</a>, oppure usa il parere interno.';
+        spinta.insertBefore(avviso, spinta.firstChild);
+      }
     } else if (azione === 'approva' || azione === 'modifiche') {
       revisiona(m, azione === 'approva' ? 'approvato' : 'modifiche', parere);
     } else if (azione === 'spinta') {
@@ -1089,32 +1073,33 @@
       .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
   }
 
-  function salvaProfessionista(evento) {
-    evento.preventDefault();
-    var dati = {
-      nome: $('prof-nome').value.trim(),
-      ruolo: $('prof-ruolo').value,
-      email: $('prof-email').value.trim(),
-      categorie: $('prof-categorie').value.split(',').map(function (c) { return c.trim(); }).filter(Boolean)
-    };
-    if (dati.nome.length < 2 || !dati.email) { stato('❌ Servono nome (min 2 caratteri) ed email valide.', true); return; }
-    richiedi('/api/app/gestione/professionisti', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(dati)
-    }).then(function (res) { return leggiJson(res).then(function (data) {
-      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
-      $('prof-nome').value = ''; $('prof-email').value = ''; $('prof-categorie').value = '';
-      stato('✅ Professionista "' + data.professionista.nome + '" nel registro.');
-      carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  function renderServizio() {
+    var el = $('box-servizio');
+    var tab = serviziRevisione || SERVIZI_REVISIONE_DEFAULT;
+    var prezzi = '<span class="dettaglio">Parere semplice: commercialista €' + esc(tab.giudizio.commercialista) + ' · avvocato €' + esc(tab.giudizio.avvocato) +
+      ' — Revisione certificata: commercialista €' + esc(tab.certificata.commercialista) + ' · avvocato €' + esc(tab.certificata.avvocato) + '</span>';
+    el.innerHTML =
+      '<div class="riga"><div class="principale"><strong>' + (servizioOn ? '✅ Servizio attivo' : '⛔ Servizio non attivo') + '</strong>' +
+      '<span class="dettaglio">' + (servizioOn
+        ? 'Dalla libreria puoi inviare i modelli a un commercialista o avvocato partner V6 (il sistema li smista da solo).'
+        : 'Attiva il servizio per inviare i documenti ai partner V6; nel frattempo puoi usare il parere interno.') + '</span>' +
+      prezzi + '</div>' +
+      '<div class="azioni"><button class="btn mini" id="btn-servizio-toggle" type="button">' + (servizioOn ? '⛔ Disattiva' : '✅ Attiva il servizio') + '</button></div></div>';
+    $('btn-servizio-toggle').addEventListener('click', toggleServizio);
   }
 
-  function rimuoviProfessionista(id, nome) {
-    if (!window.confirm('Rimuovere "' + nome + '" dal registro? Le richieste già inviate restano valide fino a scadenza.')) return;
-    richiedi('/api/app/gestione/professionisti/' + encodeURIComponent(id), { method: 'DELETE' })
-      .then(function (res) { if (!res.ok) throw new Error('Rimozione non riuscita'); stato('🗑 Professionista rimosso.'); carica(); })
-      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  function toggleServizio() {
+    stato(servizioOn ? '⏳ Disattivo il servizio…' : '⏳ Attivo il servizio…');
+    richiedi('/api/app/gestione/servizio-revisione', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attivo: !servizioOn })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Operazione non riuscita');
+      servizioOn = !!data.attivo;
+      stato(servizioOn ? '✅ Servizio di revisione attivo: puoi inviare i modelli ai partner V6.' : '⛔ Servizio disattivato: resta il parere interno.');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
   }
 
   function cambioPiano(partnerId, piano) {
@@ -1137,7 +1122,6 @@
   $('btn-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   $('btn-aggiorna').addEventListener('click', carica);
   $('file-modello').addEventListener('change', function (e) { uploadModello(e.target.files[0]); e.target.value = ''; });
-  $('form-professionista').addEventListener('submit', salvaProfessionista);
   $('btn-crea-api').addEventListener('click', creaChiaveApi);
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
@@ -1160,7 +1144,7 @@
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
-  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-professionisti', 'sec-api'];
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api'];
   function vaiAPagina() {
     var richiesto = (location.hash || '#panoramica').replace(/^#/, '');
     var id = PAGINE.indexOf('sec-' + richiesto) >= 0 ? 'sec-' + richiesto : 'sec-panoramica';
@@ -1171,9 +1155,14 @@
     document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (v) {
       v.classList.toggle('attiva', v.getAttribute('data-vai') === id);
     });
+    $('btn-indietro').style.display = (id && id !== 'sec-panoramica') ? 'inline-flex' : 'none';
     if ($('laterale').classList.contains('aperta')) chiudiMenu();
     window.scrollTo(0, 0);
   }
+  $('btn-indietro').addEventListener('click', function () {
+    if (location.hash === '#panoramica') vaiAPagina();
+    else location.hash = 'panoramica';
+  });
   document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (voce) {
     voce.addEventListener('click', function () {
       var id = voce.getAttribute('data-vai').replace(/^sec-/, '');
