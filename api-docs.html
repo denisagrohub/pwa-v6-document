@@ -254,13 +254,84 @@
 
   <p><strong>4. Mappatura ovunque</strong> &mdash; la risposta create, <code>GET /envelopes/:id</code> e i webhook riportano per ogni firmatario i suoi <code>campi</code>: la tua piattaforma mappa sempre firmatario &harr; parte con l&rsquo;email (chiave stabile della envelope) senza decodificare nulla.</p>
 
+  <h2 id="revisione">Revisione professionale via API</h2>
+  <p>Le aziende con piano <strong>Business</strong> o <strong>Enterprise</strong> possono mandare i propri modelli a revisione da un professionista partner V6 (avvocato o commercialista) <strong>senza passare dalla dashboard</strong>. Due pacchetti: <code>giudizio</code> (solo parere) e <code>certificata</code> (il professionista corregge il documento e il server lo ricompone con la pagina di certificazione).</p>
+
+  <h3>Flusso azienda (chiave <code>v6sk_&hellip;</code>)</h3>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/saas/v1/revisioni</code></p>
+    <p class="soft">Richiede la revisione e il sistema la smista al primo professionista attivo del tipo scelto. Il prezzo dipende da pacchetto e ruolo (giudizio: 25&ndash;35 &euro;; certificata: 90&ndash;120 &euro;).</p>
+    <pre>{
+  "name": "Contratto formazione 2025.pdf",
+  "pdfBase64": "JVBERi0xLj...",
+  "tipo": "avvocato",
+  "pacchetto": "certificata",
+  "callbackUrl": "https://platform.example.com/webhook/v6sign",
+  "idempotencyKey": "revisione-ordine-77"
+}</pre>
+    <table>
+      <tr><th>Campo</th><th>Obbligatorio</th><th>Note</th></tr>
+      <tr><td><code>pdfBase64</code></td><td>s&igrave;</td><td>PDF del modello (max 15&nbsp;MB); viene salvato nella libreria dell&rsquo;azienda</td></tr>
+      <tr><td><code>tipo</code></td><td>s&igrave;</td><td><code>avvocato</code> oppure <code>commercialista</code></td></tr>
+      <tr><td><code>pacchetto</code></td><td>no</td><td><code>giudizio</code> (default) oppure <code>certificata</code></td></tr>
+      <tr><td><code>callbackUrl</code></td><td>no</td><td>override del callback della registrazione per il webhook <code>revisione.eseguita</code></td></tr>
+      <tr><td><code>idempotencyKey</code></td><td>no</td><td>stessa chiave + stessa azienda = stessa richiesta, nessun doppio incarico</td></tr>
+    </table>
+    <p><strong>Risposta 200:</strong></p>
+    <pre>{
+  "ok": true,
+  "richiesta": {
+    "id": "9c1f2e4a5b6c",
+    "modelloId": "a1b2c3d4e5f6",
+    "pacchetto": "certificata",
+    "prezzo": 120,
+    "stato": "in_attesa",
+    "professionista": { "nome": "Studio Legale Rossi", "ruolo": "avvocato" },
+    "scadeIl": 1732500000000
+  }
+}</pre>
+    <p class="soft">Piano gratuita o starter &rarr; <strong>403</strong>: il servizio di revisione &egrave; a pagamento e richiede Business o Enterprise. Nessun professionista attivo del tipo richiesto &rarr; <strong>503</strong>.</p>
+  </div>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">GET</span><code>/api/saas/v1/revisioni</code> &nbsp;&middot;&nbsp; <span class="metodo">GET</span><code>/api/saas/v1/revisioni/:id</code></p>
+    <p>Lista delle proprie richieste e dettaglio: quando <code>stato</code> &egrave; <code>eseguita</code>, il dettaglio porta <code>esito</code>, il parere (<code>revisione</code>) e, per il pacchetto <code>certificata</code>, anche <code>pdfBase64</code> con il PDF ricomposto e la pagina di certificazione.</p>
+  </div>
+  <p>Quando la revisione &egrave; pronta l&rsquo;azienda riceve il webhook <span class="pill">revisione.eseguita</span> (stessa firma HMAC degli altri eventi, con <code>revisioneId</code>, <code>esito</code>, <code>professionista</code> e, per la certificata, <code>pdfBase64</code>).</p>
+
+  <h3>Flusso professionista (chiave <code>v6pr_&hellip;</code>)</h3>
+  <p>Il professionista partner riceve una chiave API dall&rsquo;amministrazione V6 e lavora via REST invece del portale a token (che resta valido). L&rsquo;autenticazione &egrave; <code>Authorization: Bearer v6pr_&hellip;</code>.</p>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">GET</span><code>/api/pro/v1/revisioni</code></p>
+    <p>Gli incarichi in sospeso (con <code>?tutte=1</code> anche lo storico): <code>id</code>, <code>pacchetto</code>, <code>prezzo</code>, <code>azienda</code>, <code>scadeIl</code>.</p>
+  </div>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">GET</span><code>/api/pro/v1/revisioni/:id/pdf</code></p>
+    <p>Il documento da revisionare (PDF binario, <code>Content-Disposition: attachment</code>). Solo mentre l&rsquo;incarico &egrave; in attesa e dentro la scadenza, altrimenti <strong>410</strong>.</p>
+  </div>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/pro/v1/revisioni/:id/parere</code></p>
+    <pre>{ "esito": "approvato", "note": "Clausole conformi al modello AGLI." }</pre>
+    <p class="soft"><code>esito</code>: <code>approvato</code> oppure <code>modifiche</code>. Disponibile per il pacchetto <code>giudizio</code> e, a scelta, anche per la <code>certificata</code>.</p>
+  </div>
+  <div class="endpoint">
+    <p class="titolo"><span class="metodo">POST</span><code>/api/pro/v1/revisioni/:id/certificata</code></p>
+    <pre>{
+  "note": "Clausola 4 sostituita secondo il modello AGLI.",
+  "campi": { "Ragione sociale": "Formanext S.p.A.", "Importo canone": "1.200,00 EUR" }
+}</pre>
+    <p class="soft">Solo pacchetto <code>certificata</code> (altrimenti <strong>403</strong>). Il server riempie i campi corretti, aggiunge la pagina &ldquo;Certificazione di revisione&rdquo; e restituisce <code>pdfBase64</code>; l&rsquo;azienda riceve <code>revisione.eseguita</code>.</p>
+  </div>
+  <p>A ogni nuovo incarico il professionista riceve il webhook <span class="pill">incarico.creata</span> sul suo <code>callbackUrl</code> (stessa firma HMAC, secret <code>v6wh_&hellip;</code> consegnato con la chiave). L&rsquo;email resta la copia di cortesia.</p>
+
   <h2 id="webhook">Webhook</h2>
   <p>Se la envelope (o la registrazione) ha un <code>callbackUrl</code> https, V6 invia una POST JSON a ogni evento:</p>
   <p>
     <span class="pill">envelope.creata</span>
     <span class="pill">envelope.aggiornata</span>
     <span class="pill">envelope.completa</span>
+    <span class="pill">revisione.eseguita</span>
   </p>
+  <p>Il professionista partner riceve invece, sul proprio callback, <span class="pill">incarico.creata</span>.</p>
   <p><strong>Payload:</strong></p>
   <pre>{
   "event": "envelope.completa",
@@ -321,6 +392,7 @@ app.post('/webhook/v6sign', (req, res) => {
     <tr><td>403</td><td>Piano esaurito su firmatari (es. pi&ugrave; di 1 firmatario sul piano gratuito) o pi&ugrave; di 2 chiavi sul gratuito</td></tr>
     <tr><td>404</td><td>Envelope inesistente o di un&rsquo;altra azienda</td></tr>
     <tr><td>409</td><td>Documento non ancora completo al download, o limite envelope attive per partner</td></tr>
+    <tr><td>410</td><td>Richiesta di revisione gi&agrave; eseguita o scaduta (portale e API professionista)</td></tr>
     <tr><td>429</td><td>Quota envelope del piano esaurita, o rate limit di registrazione</td></tr>
     <tr><td>502</td><td><code>sendInvites: true</code> ma un&rsquo;email di invito non &egrave; partita (l&rsquo;errore indica il destinatario)</td></tr>
     <tr><td>503</td><td><code>sendInvites: true</code> senza SMTP configurato sul server, o motore di firma non configurato</td></tr>
@@ -334,7 +406,8 @@ app.post('/webhook/v6sign', (req, res) => {
      2. <code>POST /envelopes</code> con <code>sendInvites</code> a scelta &rarr; ricevi <code>envelope.id</code> e i link firmatari.<br>
      3. Ricevi i webhook firmati (<code>envelope.creata</code> &rarr; <code>aggiornata</code> &rarr; <code>completa</code>), verificando sempre <code>X-V6-Signature</code>.<br>
      4. A <code>envelope.completa</code>: leggi <code>pdfBase64</code> dal webhook (se attivo) oppure <code>GET /envelopes/:id/document</code>.<br>
-     5. Polling facoltativo con <code>GET /envelopes/:id</code> per rinfrescare la tua UI.</p>
+     5. Polling facoltativo con <code>GET /envelopes/:id</code> per rinfrescare la tua UI.<br>
+     6. (Con piano Business/Enterprise) <code>POST /revisioni</code> per la revisione del professionista partner: ricevi <code>revisione.eseguita</code> e scarichi il PDF certificato con <code>GET /revisioni/:id</code>.</p>
 
   <div class="cima"><a href="#basia">&uarr; Torna all&rsquo;inizio</a></div>
 </div>

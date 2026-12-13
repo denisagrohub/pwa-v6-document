@@ -985,6 +985,44 @@ ok(mRicomposto && mRicomposto.sha === require('crypto').createHash('sha256').upd
 ok(mStore.aggiornaBytes('inesistente', nuovoByte) === null && mStore.aggiornaBytes(mSaved.modello.id, Buffer.alloc(0)) === null,
   'revisione: byte ricomposto su modello assente o vuoto rifiutato');
 
+/* API professionista: chiavi v6pr_ e richieste con owner/idempotenza/esito */
+const chiPro = invite.generaChiaviProfessionista();
+ok(chiPro.apiKey.startsWith('v6pr_') && chiPro.webhookSecret.startsWith('v6wh_'), 'api pro: chiave v6pr_ e webhook secret v6wh_');
+const chiPro2 = invite.generaChiaviProfessionista();
+ok(chiPro.apiKey !== chiPro2.apiKey && chiPro.webhookSecret !== chiPro2.webhookSecret, 'api pro: chiavi sempre nuove');
+const profApi = invite.createProfessionistiStore(() => T0);
+const profSalvato = profApi.salva({ nome: 'Studio Api', ruolo: 'avvocato', email: 'api@studio.it', callbackUrl: 'https://studio.example/hook' });
+ok(profSalvato.ok && profSalvato.professionista.callbackUrl === 'https://studio.example/hook', 'api pro: callbackUrl del professionista salvato');
+const profChiavi = profApi.chiavi(profSalvato.professionista.id, invite.sha256hex(chiPro.apiKey), chiPro.webhookSecret);
+ok(profChiavi && profChiavi.keyHash === undefined && profChiavi.webhookSecret === undefined, 'api pro: la vista non espone mai le chiavi');
+ok(profApi.chiavi('inesistente', 'a'.repeat(64), chiPro.webhookSecret) === null, 'api pro: chiavi su professionista assente -> null');
+ok(profApi.autentica(chiPro.apiKey) && profApi.autentica(chiPro.apiKey).id === profSalvato.professionista.id, 'api pro: chiave valida autenticata');
+ok(profApi.autentica('v6pr_sbagliata') === null && profApi.autentica('v6sk_' + 'x'.repeat(20)) === null && profApi.autentica('') === null, 'api pro: chiave sbagliata, di altro prefisso o vuota rifiutata');
+const profSpenti = invite.createProfessionistiStore(() => T0);
+const righeSpente = profApi.serialize().map((r) => Object.assign({}, r, { attivo: false }));
+profSpenti.hydrate(righeSpente);
+ok(profSpenti.autentica(chiPro.apiKey) === null, 'api pro: professionista disattivato -> chiave non autentica piu');
+const profRi = invite.createProfessionistiStore(() => T0);
+profRi.hydrate(profApi.serialize());
+ok(profRi.autentica(chiPro.apiKey) && profRi.lista()[0].callbackUrl === 'https://studio.example/hook', 'api pro: serialize/hydrate conserva callbackUrl e keyHash (chiave ancora valida)');
+const richApi = invite.createRichiesteRevisioneStore(() => T0);
+const richApiCreata = richApi.crea('mod-api', { id: 'p1', nome: 'Studio Api', ruolo: 'avvocato', email: 'api@studio.it' }, null, {
+  pacchetto: 'certificata', prezzo: 120, owner: 'Formanext@Esempio.IT', fonte: 'api',
+  idempotencyKey: 'ordine-77', callbackUrl: 'https://formanext.example/hook'
+});
+ok(richApiCreata.ok && richApiCreata.richiesta.owner === 'formanext@esempio.it' && richApiCreata.richiesta.fonte === 'api', 'api pro: richiesta con owner normalizzato e fonte api');
+ok(richApi.perOwnerKey('formanext@esempio.it', 'ordine-77').id === richApiCreata.richiesta.id, 'api pro: idempotenza ritorna la richiesta esistente');
+ok(richApi.perOwnerKey('altra@esempio.it', 'ordine-77') === null && richApi.perOwnerKey('formanext@esempio.it', 'altro') === null, 'api pro: idempotenza legata a owner e chiave');
+ok(richApi.get(richApiCreata.richiesta.id).callbackUrl === 'https://formanext.example/hook', 'api pro: get per id con callbackUrl');
+ok(richApi.perProfessionista('p1').length === 1 && richApi.perProfessionista('p2').length === 0, 'api pro: incarichi per professionista');
+richApi.setEsito(richApiCreata.richiesta.id, 'approvato');
+richApi.segnaEseguita(richApiCreata.richiesta.id);
+ok(richApi.get(richApiCreata.richiesta.id).esito === 'approvato' && richApi.get(richApiCreata.richiesta.id).stato === 'eseguita', 'api pro: esito registrato prima di segnare eseguita');
+const richRi = invite.createRichiesteRevisioneStore(() => T0);
+richRi.hydrate(richApi.serialize());
+ok(richRi.get(richApiCreata.richiesta.id).owner === 'formanext@esempio.it' && richRi.get(richApiCreata.richiesta.id).esito === 'approvato'
+  && richRi.get(richApiCreata.richiesta.id).idempotencyKey === 'ordine-77', 'api pro: serialize/hydrate conserva owner, esito e idempotenza');
+
 /* Archivio documenti firmati con meta (nome e numero firmatari) */
 let gClock = T0;
 const gStore = invite.createSignedStore(() => gClock);

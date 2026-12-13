@@ -941,6 +941,21 @@ async function handleGestioneProfessionistaRimozione(req, res, id) {
   return sendJson(res, 200, { ok: true });
 }
 
+/* Chiavi API del professionista (v6pr_): le emette l'amministrazione V6 e
+ * aprono le API REST di revisione. La chiave in chiaro esiste solo in questa
+ * risposta: sul server resta l'hash (l'eventuale rinnovo invalida la vecchia). */
+async function handleGestioneProfessionistaChiave(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const chiavi = invite.generaChiaviProfessionista();
+  const prof = professionistiStore.chiavi(id, invite.sha256hex(chiavi.apiKey), chiavi.webhookSecret);
+  if (!prof) return sendJson(res, 404, { ok: false, error: 'Professionista non trovato' });
+  salvaProfessionisti();
+  console.log('Gestione V6 Sign: chiave API professionista emessa per ' + prof.nome + ' (' + prof.ruolo + ')');
+  audit.append('operatore', 'chiave-professionista', { professionista: prof.nome, ruolo: prof.ruolo });
+  return sendJson(res, 200, { ok: true, professionista: prof, apiKey: chiavi.apiKey, webhookSecret: chiavi.webhookSecret });
+}
+
 async function handleGestioneRevisioni(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -1165,9 +1180,22 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
         : 'Nessun ' + tipo + ' partner attivo: aggiungilo nella sezione Professionisti' });
   }
   const prezziSistema = sistemaPrezzi();
-  const creata = richiesteRevisione.crea(rec.id, prof, null, { pacchetto, prezzo: (prezziSistema[pacchetto] && prezziSistema[pacchetto][prof.ruolo]) });
+  const creata = richiesteRevisione.crea(rec.id, prof, null, {
+    pacchetto,
+    prezzo: (prezziSistema[pacchetto] && prezziSistema[pacchetto][prof.ruolo]),
+    owner: mailSpinta
+  });
   if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
   salvaRichiesteRevisione();
+  /* Se il professionista usa le API (ha callbackUrl e chiave), l'incarico
+     parte anche come webhook firmato; l'email resta la copia di cortesia. */
+  profWebhookDispatch(creata.richiesta, prof, 'incarico.creata', {
+    nome: rec.name,
+    azienda: mailSpinta,
+    prezzo: creata.richiesta.prezzo,
+    scadeIl: creata.richiesta.scadeIl,
+    professionista: { nome: prof.nome, ruolo: prof.ruolo }
+  });
   const link = baseAppUrl(req) + '/revisione.html?token=' + creata.token;
   const compito = pacchetto === 'certificata'
     ? 'legga il documento, lo corregga e restituisca la revisione certificata'
@@ -1237,8 +1265,10 @@ async function handleRevisioneEsternaParere(req, res) {
   });
   if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Parere non valido: serve esito (approvato/modifiche)' });
   salvaIndiceModelli();
+  richiesteRevisione.setEsito(v.richiesta.id, aggiornato.revisione.esito);
   richiesteRevisione.segnaEseguita(v.richiesta.id);
   salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(v.richiesta.id), aggiornato);
   console.log('Portale professionista: parere ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + aggiornato.revisione.ruolo + ' ' + aggiornato.revisione.nome + ')');
   return sendJson(res, 200, { ok: true, stato: aggiornato.stato });
 }
@@ -1351,8 +1381,10 @@ async function handleRevisioneEsternaCertificata(req, res) {
     pacchetto: 'certificata'
   });
   salvaIndiceModelli();
+  richiesteRevisione.setEsito(v.richiesta.id, 'approvato');
   richiesteRevisione.segnaEseguita(v.richiesta.id);
   salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(v.richiesta.id), aggiornato, { pdfBase64: esito.bytes.toString('base64') });
   chatMod.scriviAudit(process.env, 'documenti', 'revisione-certificata', 'Revisione certificata di "' + aggiornato.name + '" da ' + v.richiesta.professionista.nome + ' (' + v.richiesta.professionista.ruolo + ')').catch(() => null);
   console.log('Portale professionista: revisione certificata di "' + aggiornato.name + '" (' + v.richiesta.professionista.nome + ')');
   return sendJson(res, 200, {
@@ -1362,6 +1394,294 @@ async function handleRevisioneEsternaCertificata(req, res) {
     modello: aggiornato,
     pdfBase64: esito.bytes.toString('base64')
   });
+}
+
+/* ─── API professionista (Bearer v6pr_…) ───
+ * Il canale stabile del partner accanto al portale a token: elenco incarichi,
+ * download del documento, parere e revisione certificata via REST. Ogni
+ * azione segue le stesse regole del portale (scadenze, pacchetti, esiti) e
+ * arriva come fonte 'api' nell'audit; l'azienda riceve lo stesso webhook. */
+function proAuthOk(req, res) {
+  const prof = professionistiStore.autentica(bearerToken(req));
+  if (!prof) {
+    sendJson(res, 401, { ok: false, error: 'Chiave API professionista mancante o non valida (Authorization: Bearer v6pr_…)' });
+    return null;
+  }
+  return prof;
+}
+
+function vistaPro(richiesta) {
+  return {
+    id: richiesta.id,
+    modelloId: richiesta.modelloId,
+    pacchetto: richiesta.pacchetto || 'giudizio',
+    prezzo: richiesta.prezzo || 0,
+    stato: richiesta.stato,
+    esito: richiesta.esito || null,
+    creataIl: richiesta.creataIl,
+    scadeIl: richiesta.scadeIl,
+    eseguitaIl: richiesta.eseguitaIl || null,
+    scaduta: richiesta.stato === 'in_attesa' && richiesta.scadeIl < Date.now(),
+    azienda: richiesta.owner || null
+  };
+}
+
+async function handleProRevisioni(req, res) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const tutte = new URL(req.url, 'http://x').searchParams.get('tutte') === '1';
+  const revisioni = richiesteRevisione.perProfessionista(prof.id)
+    .filter((r) => tutte || (r.stato === 'in_attesa' && r.scadeIl >= Date.now()))
+    .map(vistaPro);
+  return sendJson(res, 200, { ok: true, professionista: { nome: prof.nome, ruolo: prof.ruolo }, revisioni });
+}
+
+/* L'incarico del professionista deve esistere, essere suo, in attesa e
+ * dentro la scadenza: le stesse regole del token monouso del portale. */
+function proRichiestaOk(req, res, prof, id) {
+  const r = richiesteRevisione.get(id);
+  if (!r || r.professionistaId !== prof.id) {
+    sendJson(res, 404, { ok: false, error: 'Revisione non trovata tra i tuoi incarichi' });
+    return null;
+  }
+  if (r.stato !== 'in_attesa') {
+    sendJson(res, 410, { ok: false, error: 'Richiesta di revisione ' + (r.stato === 'eseguita' ? 'eseguita' : 'non valida') });
+    return null;
+  }
+  if (r.scadeIl < Date.now()) {
+    sendJson(res, 410, { ok: false, error: 'Richiesta di revisione scaduta' });
+    return null;
+  }
+  return r;
+}
+
+async function handleProRevisionePdf(req, res, id) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const r = proRichiestaOk(req, res, prof, id);
+  if (!r) return;
+  const rec = modelStore.get(r.modelloId);
+  if (!rec || !rec.bytes) return sendJson(res, 404, { ok: false, error: 'Documento non più presente nella libreria' });
+  const nome = invite.safePdfFilename(String(rec.name || 'documento').replace(/\.pdf$/i, '') + '.pdf');
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': rec.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(rec.bytes);
+}
+
+async function handleProRevisioneParere(req, res, id) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const r = proRichiestaOk(req, res, prof, id);
+  if (!r) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const aggiornato = modelStore.setRevisione(r.modelloId, {
+    esito: payload && payload.esito,
+    ruolo: r.professionista.ruolo,
+    nome: r.professionista.nome,
+    note: payload && payload.note
+  });
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Parere non valido: serve esito (approvato/modifiche)' });
+  salvaIndiceModelli();
+  richiesteRevisione.setEsito(r.id, aggiornato.revisione.esito);
+  richiesteRevisione.segnaEseguita(r.id);
+  salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(r.id), aggiornato);
+  audit.append(r.owner || prof.email, 'revisione-parere', { fonte: 'api', professionista: prof.nome, modello: aggiornato.name, esito: aggiornato.revisione.esito });
+  console.log('API professionista: parere ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + prof.nome + ', via API)');
+  return sendJson(res, 200, { ok: true, stato: aggiornato.stato });
+}
+
+async function handleProRevisioneCertificata(req, res, id) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const r = proRichiestaOk(req, res, prof, id);
+  if (!r) return;
+  if (r.pacchetto !== 'certificata') {
+    return sendJson(res, 403, { ok: false, error: 'Questa revisione e" a pacchetto "giudizio": ammette solo il parere' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const note = String((payload && payload.note) || '').trim().slice(0, 800);
+  const campi = payload && payload.campi && typeof payload.campi === 'object' && !Array.isArray(payload.campi)
+    ? payload.campi : null;
+  if (!note && !campi) {
+    return sendJson(res, 400, { ok: false, error: 'Servono le correzioni dei campi o la nota di revisione' });
+  }
+  const rec = modelStore.get(r.modelloId);
+  if (!rec || !rec.bytes) return sendJson(res, 404, { ok: false, error: 'Documento non più presente nella libreria' });
+  const esito = await ricomponiDocumentoRevisionato({ bytes: rec.bytes, nome: rec.name, professionista: r.professionista, note, campi });
+  if (!esito.ok) return sendJson(res, 503, { ok: false, error: esito.error });
+  const aggiornato = modelStore.aggiornaBytes(rec.id, esito.bytes);
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Documento ricomposto non valido' });
+  modelStore.setRevisione(rec.id, {
+    esito: 'approvato',
+    ruolo: r.professionista.ruolo,
+    nome: r.professionista.nome,
+    note: 'Revisione certificata' + (note ? ': ' + note : ''),
+    pacchetto: 'certificata'
+  });
+  salvaIndiceModelli();
+  richiesteRevisione.setEsito(r.id, 'approvato');
+  richiesteRevisione.segnaEseguita(r.id);
+  salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(r.id), aggiornato, { pdfBase64: esito.bytes.toString('base64') });
+  audit.append(r.owner || prof.email, 'revisione-certificata', { fonte: 'api', professionista: prof.nome, modello: aggiornato.name });
+  console.log('API professionista: revisione certificata di "' + aggiornato.name + '" (' + prof.nome + ', via API)');
+  return sendJson(res, 200, {
+    ok: true,
+    stato: 'approvato',
+    certificata: true,
+    modello: aggiornato,
+    pdfBase64: esito.bytes.toString('base64')
+  });
+}
+
+/* ─── Revisione professionale via API SaaS (aziende con piano adeguato) ───
+ * Come Formanext: manda il suo modello a revisione senza passare dalla
+ * dashboard. Gate sul piano (business/enterprise), smistamento al primo
+ * professionista attivo del tipo scelto, modello creato in libreria a nome
+ * dell'azienda, webhook firmati in entrata e in uscita. */
+const REVISIONE_PIANI_OK = ['business', 'enterprise'];
+
+function validateRevisioneApiInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Corpo della richiesta non valido' };
+  }
+  const tipo = String(raw.tipo || '').trim().toLowerCase();
+  if (!invite.REVISIONE_RUOLI.includes(tipo)) {
+    return { ok: false, error: 'Scegli a chi inviarla: tipo "avvocato" o "commercialista"' };
+  }
+  const pacchetto = invite.REVISIONE_PACCHETTI.includes(raw.pacchetto) ? raw.pacchetto : 'giudizio';
+  const bytes = invite.decodePdfBase64(raw.pdfBase64);
+  if (!bytes) {
+    return { ok: false, error: 'pdfBase64 mancante o non è un PDF valido (max ' + Math.round(invite.PDF_MAX_BYTES / 1048576) + ' MB)' };
+  }
+  const name = String(raw.name || '').trim().slice(0, 120) || 'documento.pdf';
+  let callbackUrl = null;
+  const cb = String(raw.callbackUrl || '').trim();
+  if (cb) {
+    if (!/^https?:\/\/.+/.test(cb) || cb.length > saas.CALLBACK_MAX) {
+      return { ok: false, error: 'callbackUrl non valido (http/https, max ' + saas.CALLBACK_MAX + ' caratteri)' };
+    }
+    callbackUrl = cb;
+  }
+  const idempotencyKey = String(raw.idempotencyKey || '').trim().slice(0, 128) || null;
+  return { ok: true, tipo, pacchetto, bytes, name, callbackUrl, idempotencyKey };
+}
+
+function ownerPartner(auth) {
+  const reg = saasRegistrazioni.get(auth.partnerId);
+  return reg && reg.email ? String(reg.email).trim().toLowerCase() : ('partner:' + auth.partnerId);
+}
+
+function vistaAzienda(r, modello) {
+  const out = {
+    id: r.id,
+    modelloId: r.modelloId,
+    nome: modello ? modello.name : null,
+    pacchetto: r.pacchetto || 'giudizio',
+    prezzo: r.prezzo || 0,
+    stato: r.stato,
+    esito: r.esito || null,
+    professionista: r.professionista ? { nome: r.professionista.nome, ruolo: r.professionista.ruolo } : null,
+    creataIl: r.creataIl,
+    scadeIl: r.scadeIl,
+    eseguitaIl: r.eseguitaIl || null
+  };
+  return out;
+}
+
+async function handleSaasRevisioni(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  if (req.method === 'GET') {
+    const owner = ownerPartner(auth);
+    const revisioni = richiesteRevisione.perOwner(owner).map((r) => vistaAzienda(r, modelStore.get(r.modelloId)));
+    return sendJson(res, 200, { ok: true, revisioni });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = validateRevisioneApiInput(payload);
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const owner = ownerPartner(auth);
+  /* Idempotenza prima di ogni regola: un retry con la stessa chiave deve
+   * restituire la richiesta originale, non duplicare un incarico pagato. */
+  if (v.idempotencyKey) {
+    const gia = richiesteRevisione.perOwnerKey(owner, v.idempotencyKey);
+    if (gia) return sendJson(res, 200, { ok: true, idempotente: true, richiesta: vistaAzienda(gia, modelStore.get(gia.modelloId)) });
+  }
+  const pianoNome = saasRegistrazioni.piano(auth.partnerId) || 'gratuita';
+  if (!REVISIONE_PIANI_OK.includes(pianoNome)) {
+    return sendJson(res, 403, { ok: false, error: 'Servizio a pagamento: la revisione professionale richiede il piano business o enterprise (piano attuale: ' + pianoNome + ')' });
+  }
+  const prof = professionistiStore.primoAttivo(v.tipo);
+  if (!prof) {
+    return sendJson(res, 503, { ok: false, error: 'Nessun ' + v.tipo + ' partner attivo: riprova più tardi' });
+  }
+  const salvato = modelStore.save(v.name, v.bytes, null, owner);
+  if (!salvato.ok) return sendJson(res, 409, { ok: false, error: salvato.error });
+  salvaIndiceModelli();
+  const prezzi = sistemaPrezzi();
+  const creata = richiesteRevisione.crea(salvato.modello.id, prof, null, {
+    pacchetto: v.pacchetto,
+    prezzo: (prezzi[v.pacchetto] && prezzi[v.pacchetto][prof.ruolo]) || 0,
+    owner,
+    callbackUrl: v.callbackUrl,
+    idempotencyKey: v.idempotencyKey,
+    fonte: 'api'
+  });
+  if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
+  salvaRichiesteRevisione();
+  profWebhookDispatch(creata.richiesta, prof, 'incarico.creata', {
+    nome: salvato.modello.name,
+    azienda: owner,
+    prezzo: creata.richiesta.prezzo,
+    scadeIl: creata.richiesta.scadeIl,
+    professionista: { nome: prof.nome, ruolo: prof.ruolo }
+  });
+  audit.append(owner, 'revisione-richiesta-api', { modello: salvato.modello.name, tipo: v.tipo, pacchetto: v.pacchetto, professionista: prof.nome });
+  console.log('SaaS: revisione ' + v.pacchetto + ' richiesta via API da ' + owner + ' (' + salvato.modello.name + ' -> ' + prof.nome + ' ' + prof.ruolo + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    richiesta: vistaAzienda(creata.richiesta, salvato.modello),
+    professionista: { ruolo: prof.ruolo }
+  });
+}
+
+async function handleSaasRevisioneDettaglio(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const owner = ownerPartner(auth);
+  const r = richiesteRevisione.get(id);
+  if (!r || r.owner !== owner) return sendJson(res, 404, { ok: false, error: 'Revisione non trovata' });
+  const rec = modelStore.get(r.modelloId);
+  const out = vistaAzienda(r, rec);
+  if (r.stato === 'eseguita' && rec) {
+    if (rec.revisione) {
+      out.revisione = { esito: rec.revisione.esito, ruolo: rec.revisione.ruolo, nome: rec.revisione.nome, note: rec.revisione.note || null };
+    }
+    if ((r.pacchetto || 'giudizio') === 'certificata' && rec.bytes) {
+      out.pdfBase64 = rec.bytes.toString('base64');
+    }
+  }
+  return sendJson(res, 200, { ok: true, richiesta: out });
 }
 
 /* Webhook Stripe: firma sul corpo RAW (t in secondi), poi aggiorna il piano. */
@@ -2965,6 +3285,57 @@ function saasWebhookDispatch(envelope, event, extra) {
   });
 }
 
+/* Webhook delle revisioni professionali (stesso schema HMAC della coda
+ * SaaS): 'incarico.creata' al professionista quando gli arriva un documento,
+ * 'revisione.eseguita' all'azienda quando il parere o la revisione
+ * certificata sono pronti. La coda di consegna e i retry sono gli stessi. */
+function revisioneWebhookBody(richiesta, event, extra) {
+  return JSON.stringify(Object.assign({
+    event: String(event || ''),
+    revisioneId: richiesta.id,
+    modelloId: richiesta.modelloId,
+    pacchetto: richiesta.pacchetto || 'giudizio',
+    timestamp: new Date().toISOString()
+  }, extra && typeof extra === 'object' ? extra : {}));
+}
+
+function profWebhookDispatch(richiesta, prof, event, extra) {
+  if (!richiesta || !prof || !prof.callbackUrl || !prof.webhookSecret) return;
+  saasWebhookQueue.accoda({
+    url: prof.callbackUrl,
+    body: revisioneWebhookBody(richiesta, event, extra),
+    secret: prof.webhookSecret,
+    evento: event,
+    envelopeId: richiesta.id
+  });
+}
+
+/* Il callback dell'azienda: quello della richiesta (override API) oppure
+ * quello della sua registrazione SaaS; il secret e' quello del partner. */
+function revisioneWebhookAzienda(richiesta, modello, extra) {
+  if (!richiesta || !richiesta.owner) return;
+  const mail = String(richiesta.owner).trim().toLowerCase();
+  let reg = null;
+  for (const r of saasRegistrazioni.list()) {
+    if (String(r.email || '').trim().toLowerCase() === mail && r.stato === 'attiva') { reg = r; break; }
+  }
+  const partner = reg ? saasPartners.get(reg.partnerId) : null;
+  const url = richiesta.callbackUrl || (reg && reg.callbackUrl) || null;
+  if (!url || !partner || !partner.webhookSecret) return;
+  saasWebhookQueue.accoda({
+    url,
+    body: revisioneWebhookBody(richiesta, 'revisione.eseguita', Object.assign({
+      nome: modello ? modello.name : (richiesta.modelloId || ''),
+      esito: richiesta.esito || 'approvato',
+      professionista: richiesta.professionista ? { nome: richiesta.professionista.nome, ruolo: richiesta.professionista.ruolo } : null,
+      certificata: (richiesta.pacchetto || 'giudizio') === 'certificata'
+    }, extra && typeof extra === 'object' ? extra : {})),
+    secret: partner.webhookSecret,
+    evento: 'revisione.eseguita',
+    envelopeId: richiesta.id
+  });
+}
+
 /* Libreria modelli: persistenza durabile via store-persist (indice JSON + un
  * file PDF per modello, con fallback di lettura sul vecchio /tmp). */
 const MODELLI_INDEX_FILE = 'v6-sign-modelli.json';
@@ -4424,6 +4795,10 @@ const server = http.createServer((req, res) => {
   if (gestProf && req.method === 'DELETE') {
     return handleGestioneProfessionistaRimozione(req, res, gestProf[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  const gestProfChiave = /^\/api\/app\/gestione\/professionisti\/([a-f0-9]{6,32})\/chiave$/.exec(pathname);
+  if (gestProfChiave && req.method === 'POST') {
+    return handleGestioneProfessionistaChiave(req, res, gestProfChiave[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'GET' && pathname === '/api/app/gestione/revisioni') {
     return handleGestioneRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -4459,6 +4834,36 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/saas/v1/stripe/webhook') {
     return handleStripeWebhook(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* Revisione professionale via API: le aziende con piano adeguato mandano
+   * i modelli al partner (avvocato/commercialista) senza passare dalla UI. */
+  if (pathname === '/api/saas/v1/revisioni' && (req.method === 'POST' || req.method === 'GET')) {
+    return handleSaasRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasRev = /^\/api\/saas\/v1\/revisioni\/([a-f0-9]{6,32})$/.exec(pathname);
+  if (saasRev && req.method === 'GET') {
+    return handleSaasRevisioneDettaglio(req, res, saasRev[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* API professionista: il partner accede ai suoi incarichi con la chiave
+   * v6pr_ (elenco, PDF, parere, revisione certificata). */
+  if (req.method === 'GET' && pathname === '/api/pro/v1/revisioni') {
+    return handleProRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const proRev = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})$/.exec(pathname);
+  if (proRev && (req.method === 'GET' || req.method === 'POST')) {
+    return sendJson(res, 405, { ok: false, error: 'Usa /pdf (GET), /parere (POST) o /certificata (POST)' });
+  }
+  const proRevPdf = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})\/pdf$/.exec(pathname);
+  if (proRevPdf && req.method === 'GET') {
+    return handleProRevisionePdf(req, res, proRevPdf[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const proRevParere = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})\/parere$/.exec(pathname);
+  if (proRevParere && req.method === 'POST') {
+    return handleProRevisioneParere(req, res, proRevParere[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const proRevCert = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})\/certificata$/.exec(pathname);
+  if (proRevCert && req.method === 'POST') {
+    return handleProRevisioneCertificata(req, res, proRevCert[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
