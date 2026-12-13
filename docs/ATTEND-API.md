@@ -19,10 +19,15 @@ servizio con le quattro aree: registrazione azienda (`/attend-registrazione`),
 dashboard azienda (`/dashboard-attend`), dashboard gestore (`/admin-attend`) e
 PWA corsista (`/attend`). Le pagine sono HTML statici inline (zero dipendenze)
 e nessuna richiede autenticazione: i dati sensibili restano sempre dietro le
-API con chiave. La PWA corsista canonica pero' vive sul frontend V6 Impresa
-(`www.v6impresa.it/attend`, repo impresa `apps/impresa/public/attend/`): questa
-copia sull'API resta come fallback diretto al servizio; entrambe le origini
-sono ammesse dalla verifica WebAuthn tramite `V6_ATTEND_ORIGIN`.
+API con chiave. Le quattro porte canoniche pero' vivono sul frontend V6
+Impresa (repo impresa `apps/impresa/public/attend/`): PWA corsista
+(`www.v6impresa.it/attend`), registrazione (`/attend-registrazione`), dashboard
+azienda (`/attend-gestione`) e dashboard gestore (`/attend-admin`) — con URL
+puliti e fuori dal login Odoo. Le copie sull'API restano come fallback diretto
+del servizio; la landing linka le pagine canoniche su Impresa. Le chiamate API
+dalle pagine Impresa sono cross-origin: `CORS_ORIGINS` include di default le
+origini `v6impresa.it` (come server.js) e la verifica WebAuthn ammette piu'
+origini tramite `V6_ATTEND_ORIGIN`.
 
 ## Convenzioni
 

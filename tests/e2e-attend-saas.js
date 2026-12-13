@@ -78,7 +78,7 @@ function icsSemplice() {
   console.log('\n[0] pagine di servizio');
   const root = await richiesta('GET', '/');
   ok(root.status === 200 && root.testo.includes('Benvenuto in V6 Attend'), 'la root / serve la pagina di ingresso del servizio');
-  ok(root.testo.includes('href="/attend-registrazione"') && root.testo.includes('href="/dashboard-attend"') && root.testo.includes('href="/admin-attend"') && root.testo.includes('href="/attend"'), 'la pagina di ingresso linka le quattro aree (registrazione, azienda, gestore, PWA)');
+  ok(root.testo.includes('href="https://www.v6impresa.it/attend-registrazione"') && root.testo.includes('href="https://www.v6impresa.it/attend-gestione"') && root.testo.includes('href="https://www.v6impresa.it/attend-admin"') && root.testo.includes('href="https://www.v6impresa.it/attend"'), 'la pagina di ingresso linka le quattro aree canoniche su V6 Impresa (registrazione, azienda, gestore, PWA)');
   const landing = await richiesta('GET', '/attend-landing');
   ok(landing.status === 200 && landing.testo === root.testo, '/attend-landing serve la stessa pagina della root');
   const pwa = await richiesta('GET', '/attend');
