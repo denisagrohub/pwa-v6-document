@@ -12,6 +12,12 @@
  *   V6_DATA_DIR                   directory dati persistente
  *   CORS_ORIGINS                  origini ammesse per la PWA corsista
  *   APP_TOKEN_SECRET              segreto della chiave di cifratura dati
+ *   STRIPE_SECRET_KEY             chiave del checkout (billing spento senza)
+ *   STRIPE_PRICE_STARTER|BUSINESS|ENTERPRISE   price ID dei piani vendibili
+ *   STRIPE_WEBHOOK_SECRET         segreto della firma del webhook Stripe
+ *   V6_ATTEND_STRIPE_MOCK_URL     solo nei test: Stripe finto locale
+ * Il modulo billing e' sottile apposta: quando i pagamenti passeranno
+ * tramite Odoo si sostituisce creaCheckout e il webhook, le rotte restano.
  * Uso: node server-attend.js */
 'use strict';
 
@@ -126,6 +132,22 @@ impostazioni.hydrate(persist.leggiJsonCifrato(IMPOSTAZIONI_FILE) || null);
 function salvaImpostazioni(dati) {
   persist.salvaJsonCifrato(IMPOSTAZIONI_FILE, dati);
 }
+
+/* ---------- Billing (Stripe Checkout, sostituibile con Odoo) ----------
+ * I prezzi live sono i price ID Stripe in env; senza chiave o prezzi il
+ * billing e' spento e il checkout risponde 503 con istruzioni. Il mock URL
+ * e' solo un gancio di test: reindirizza le chiamate a un server locale. */
+const stripeBilling = saas.createStripeBilling({
+  chiave: process.env.STRIPE_SECRET_KEY,
+  prezzi: {
+    starter: process.env.STRIPE_PRICE_STARTER,
+    business: process.env.STRIPE_PRICE_BUSINESS,
+    enterprise: process.env.STRIPE_PRICE_ENTERPRISE
+  },
+  fetchImpl: process.env.V6_ATTEND_STRIPE_MOCK_URL
+    ? (url, opts) => fetch(process.env.V6_ATTEND_STRIPE_MOCK_URL, opts)
+    : undefined
+});
 
 /* Chiave del gestore proprietario (unica env amministrativa): apre le
  * impostazioni del listino e la vista dei partner. */
@@ -406,6 +428,7 @@ async function route(req, res) {
         profilo: p.profilo,
         webhookUrl: p.webhookUrl || '',
         quota: { usate: quota.usate, limite: quota.limite, resetIl: quota.resetIl },
+        billing: { configurato: stripeBilling.configurato() },
         sessioni: engine.lista(p.id).map((s) => ({ id: s.id, corso: s.corso, inizioAt: s.inizioAt, fineAt: s.fineAt, status: s.status, corsisti: s.corsisti.length }))
       }, cors);
     }
@@ -452,6 +475,28 @@ async function route(req, res) {
       if (!aggiornato) return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Piano non valido.' }, cors);
       salvaPartner();
       return sendJson(res, 200, { ok: true, piano: aggiornato.piano }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/checkout') {
+      if (!p.registrata) return sendJson(res, 403, { ok: false, codice: 'partner_env', error: 'Questa piattaforma e\u2019 configurata dal gestore.' }, cors);
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      const richiesto = String((corpo && corpo.piano) || '');
+      const ordine = attendSaas.ORDINE_PIANI;
+      if (!ordine.includes(richiesto) || ordine.indexOf(richiesto) <= ordine.indexOf(p.piano)) {
+        return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Il checkout e\u2019 solo per un upgrade: serve un piano superiore a ' + p.piano + '.' }, cors);
+      }
+      const origine = (process.env.V6_ATTEND_ORIGIN || ('http://127.0.0.1:' + PORT)).replace(/\/$/, '');
+      const esito = await stripeBilling.creaCheckout({
+        piano: richiesto,
+        partnerId: p.id,
+        email: p.email,
+        successoUrl: origine + '/dashboard-attend.html',
+        cancelUrl: origine + '/dashboard-attend.html'
+      });
+      if (!esito.ok) return sendJson(res, esito.stato || 502, { ok: false, codice: 'checkout_non_disponibile', error: esito.error }, cors);
+      console.log('Attend: checkout ' + richiesto + ' aperto per ' + p.id);
+      return sendJson(res, 200, { ok: true, url: esito.url, piano: richiesto }, cors);
     }
     return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
   }
@@ -720,6 +765,42 @@ async function route(req, res) {
     }
   }
 
+  /* ---------- Webhook Stripe (firma sul corpo RAW) ----------
+   * checkout.session.completed attiva il piano pagato; l'annullamento
+   * dell'abbonamento riporta l'azienda sul piano pilota. */
+  if (req.method === 'POST' && percorso === '/api/v1/attend/webhook/stripe') {
+    const segreto = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!segreto) return sendJson(res, 503, { ok: false, error: 'Stripe non configurato (manca STRIPE_WEBHOOK_SECRET)' });
+    const corpoRaw = (await leggiCorpo(req, MAX_BODY)).toString('utf8');
+    const check = saas.verificaFirmaStripe(segreto, corpoRaw, req.headers['stripe-signature']);
+    if (!check.ok) return sendJson(res, 400, { ok: false, error: 'Firma webhook non valida (' + check.reason + ')' });
+    let evt;
+    try { evt = JSON.parse(corpoRaw); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'Evento non leggibile' }); }
+    const obj = (evt && evt.data && evt.data.object) || {};
+    if (evt.type === 'checkout.session.completed') {
+      const partnerId = String(obj.client_reference_id || (obj.metadata && obj.metadata.partnerId) || '');
+      const piano = obj.metadata && obj.metadata.piano;
+      const aggiornato = partnerId && piano ? partnerStore.setPiano(partnerId, piano) : null;
+      if (aggiornato) {
+        salvaPartner();
+        console.log('Attend: piano di ' + partnerId + ' -> ' + aggiornato.piano + ' (Stripe)');
+      } else {
+        console.log('Attend: checkout completato senza partner/piano riconosciuto');
+      }
+      return sendJson(res, 200, { ok: true, ricevuto: true });
+    }
+    if (evt.type === 'customer.subscription.deleted') {
+      const partnerId = String((obj.metadata && obj.metadata.partnerId) || '');
+      if (partnerId && partnerStore.setPiano(partnerId, 'pilota')) {
+        salvaPartner();
+        console.log('Attend: abbonamento annullato su Stripe, piano di ' + partnerId + ' -> pilota');
+      }
+      return sendJson(res, 200, { ok: true, ricevuto: true });
+    }
+    return sendJson(res, 200, { ok: true, ricevuto: true });
+  }
+
   return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' });
 }
 
@@ -736,4 +817,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia };
+module.exports = { server, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling };

@@ -296,6 +296,25 @@ I partner legacy dell'env `V6_ATTEND_PARTNERS` restano validi: piano
 | `V6_DATA_DIR` | directory dati persistente (disco Render) |
 | `APP_TOKEN_SECRET` | sorgente della chiave di cifratura dati |
 | `CORS_ORIGINS` | origini ammesse per la PWA corsista |
+| `STRIPE_SECRET_KEY` | chiave del checkout: senza, il billing resta spento (503) |
+| `STRIPE_PRICE_STARTER` / `STRIPE_PRICE_BUSINESS` / `STRIPE_PRICE_ENTERPRISE` | price ID Stripe dei piani vendibili online |
+| `STRIPE_WEBHOOK_SECRET` | segreto della firma del webhook Stripe |
+
+## Billing: upgrade self-service (Stripe)
+
+L'azienda passa a un piano superiore dalla sua dashboard senza toccare il
+gestore:
+
+- `POST /api/v1/attend/dashboard/checkout` — corpo `{ piano }` (solo upgrade):
+  apre una sessione Stripe Checkout in abbonamento e ritorna `{ url }`; senza
+  Stripe configurato risponde 503, se Stripe fallisce 502;
+- `POST /api/v1/attend/webhook/stripe` — webhook firmato
+  (`Stripe-Signature: t=...,v1=...`, replay respinto): `checkout.session.completed`
+  attiva il piano, `customer.subscription.deleted` riporta l'azienda sul pilota.
+
+Il downgrade resta gratuito dalla dashboard (`/dashboard/piano`). Il modulo
+billing è sottile apposta: quando i pagamenti passeranno tramite Odoo si
+sostituisce il connettore, le rotte restano le stesse.
 
 ## Test
 

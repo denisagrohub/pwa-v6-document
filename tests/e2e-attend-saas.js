@@ -17,8 +17,18 @@ process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require
 process.env.V6_ATTEND_PARTNERS = 'legacy:v6at_' + 'l'.repeat(48) + ':v6wh_' + 'l'.repeat(32);
 process.env.V6_ATTEND_ADMIN_KEY = 'admin-chiave-test';
 process.env.APP_TOKEN_SECRET = 'segreto-e2e-saas';
+/* Billing: Stripe finto locale (V6_ATTEND_STRIPE_MOCK_URL reindirizza le
+ * chiamate checkout) + webhook segreto per la firma. */
+const MOCK_PORT = 4196;
+process.env.STRIPE_SECRET_KEY = 'sk_test_e2e';
+process.env.STRIPE_PRICE_STARTER = 'price_starter';
+process.env.STRIPE_PRICE_BUSINESS = 'price_business';
+process.env.STRIPE_PRICE_ENTERPRISE = 'price_fail';
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_e2e';
+process.env.V6_ATTEND_STRIPE_MOCK_URL = 'http://127.0.0.1:' + MOCK_PORT + '/v1/checkout/sessions';
 
 const http = require('http');
+const crypto = require('crypto');
 const srv = require('../server/server-attend.js');
 
 let passed = 0, failures = 0;
@@ -162,6 +172,82 @@ function icsSemplice() {
   const legacy = await richiesta('GET', B + '/dashboard', undefined, KEY_LEGACY);
   ok(legacy.status === 200 && legacy.json.piano === 'enterprise' && legacy.json.registrata === false, 'partner env (legacy) intatto: enterprise, nessuna limitazione');
 
+  console.log('\n[10] checkout Stripe self-service (upgrade) e webhook firmato');
+  const mockStripe = http.createServer((req, res) => {
+    let corpo = '';
+    req.on('data', (c) => { corpo += c; });
+    req.on('end', () => {
+      if (corpo.includes('price_fail')) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'price_fail non attivo' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'cs_test_' + Date.now(), url: 'https://checkout.stripe.com/c/pay/cs_test_e2e', customer: 'cus_test' }));
+    });
+  });
+  await new Promise((r) => mockStripe.listen(MOCK_PORT, r));
+
+  const regCo = await richiesta('POST', B + '/registrazione', { azienda: 'Checkout SpA', email: 'pagamenti@checkout.it' });
+  ok(regCo.status === 201, 'azienda Checkout SpA registrata (pilota)');
+  const KEY_CO = regCo.json.apiKey, ID_CO = regCo.json.partnerId;
+  const dashCo = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashCo.json.billing && dashCo.json.billing.configurato === true, 'dashboard segnala billing configurato');
+
+  const checkoutOk = await richiesta('POST', B + '/dashboard/checkout', { piano: 'starter' }, KEY_CO);
+  ok(checkoutOk.status === 200 && checkoutOk.json.url && checkoutOk.json.url.includes('checkout.stripe.com'), 'checkout starter (pilota \u2192 upgrade) \u2192 200 con URL Stripe');
+  const checkoutPiano = await richiesta('POST', B + '/dashboard/checkout', { piano: 'pilota' }, KEY_CO);
+  ok(checkoutPiano.status === 400 && checkoutPiano.json.codice === 'piano_non_valido', 'checkout verso il piano attuale \u2192 400 (solo upgrade)');
+  const checkoutFail = await richiesta('POST', B + '/dashboard/checkout', { piano: 'enterprise' }, KEY_CO);
+  ok(checkoutFail.status === 502 && checkoutFail.json.codice === 'checkout_non_disponibile', 'Stripe in errore \u2192 502 checkout_non_disponibile');
+  const checkoutEnv = await richiesta('POST', B + '/dashboard/checkout', { piano: 'enterprise' }, KEY_LEGACY);
+  ok(checkoutEnv.status === 403 && checkoutEnv.json.codice === 'partner_env', 'checkout dal partner env \u2192 403 (configurato dal gestore)');
+
+  function firmaStripe(tsSec, corpo) {
+    const atteso = crypto.createHmac('sha256', 'whsec_e2e').update(tsSec + '.' + corpo).digest('hex');
+    return 't=' + tsSec + ',v1=' + atteso;
+  }
+  function eventoStripe(tipo, partnerId, piano, tsSec) {
+    return JSON.stringify({
+      id: 'evt_' + Date.now(), type: tipo,
+      data: { object: { client_reference_id: partnerId, metadata: { partnerId, piano } } }
+    });
+  }
+  async function webhookStripe(corpo, header) {
+    return richiesta('POST', B + '/webhook/stripe', corpo, undefined, { 'Stripe-Signature': header });
+  }
+  const tsNow = Math.floor(Date.now() / 1000);
+  const evOk = eventoStripe('checkout.session.completed', ID_CO, 'starter', tsNow);
+  const whOk = await webhookStripe(evOk, firmaStripe(tsNow, evOk));
+  ok(whOk.status === 200, 'webhook con firma valida \u2192 200');
+  const dashStarter = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashStarter.json.piano === 'starter', 'piano attivato dal pagamento: pilota \u2192 starter');
+
+  const evFirma = eventoStripe('checkout.session.completed', ID_CO, 'business', tsNow);
+  const whFirma = await webhookStripe(evFirma, firmaStripe(tsNow, evFirma) + 'x');
+  ok(whFirma.status === 400, 'webhook con firma manomessa \u2192 400');
+  const tsVecchio = tsNow - 3600;
+  const evReplay = eventoStripe('checkout.session.completed', ID_CO, 'business', tsVecchio);
+  const whReplay = await webhookStripe(evReplay, firmaStripe(tsVecchio, evReplay));
+  ok(whReplay.status === 400, 'webhook con timestamp vecchio (replay) \u2192 400');
+
+  const checkoutBiz = await richiesta('POST', B + '/dashboard/checkout', { piano: 'business' }, KEY_CO);
+  ok(checkoutBiz.status === 200, 'checkout business da starter \u2192 200');
+  const tsBiz = Math.floor(Date.now() / 1000);
+  const evBiz = eventoStripe('checkout.session.completed', ID_CO, 'business', tsBiz);
+  await webhookStripe(evBiz, firmaStripe(tsBiz, evBiz));
+  const dashBiz = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashBiz.json.piano === 'business', 'piano attivato: starter \u2192 business');
+  const checkoutGiu = await richiesta('POST', B + '/dashboard/checkout', { piano: 'starter' }, KEY_CO);
+  ok(checkoutGiu.status === 400, 'checkout di downgrade \u2192 400 (il downgrade resta dalla dashboard)');
+
+  const evDel = eventoStripe('customer.subscription.deleted', ID_CO, 'business', tsBiz);
+  const whDel = await webhookStripe(evDel, firmaStripe(tsBiz, evDel));
+  ok(whDel.status === 200, 'webhook abbonamento annullato \u2192 200');
+  const dashDel = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashDel.json.piano === 'pilota', 'abbonamento annullato: piano \u2192 pilota');
+
+  mockStripe.close();
   srv.server.close();
   console.log('\nRisultato: ' + passed + ' ok, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
