@@ -6,6 +6,11 @@
   <meta name="robots" content="noindex">
   <title>V6 Attend — dashboard azienda</title>
   <style>
+    .v6-offline { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 99; background: #b06000; color: #fff; border-radius: 12px; padding: 11px 14px; font-size: 13.5px; font-weight: 600; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+    .copia-chiave { border: 1px solid rgba(0,0,0,0.2); background: #fff; color: #333; border-radius: 8px; padding: 5px 12px; font-size: .78rem; font-weight: 600; cursor: pointer; margin-left: 8px; }
+    [aria-busy="true"] { opacity: .7; cursor: progress; }
+  </style>
+  <style>
     :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; }
     * { box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #f6f8fb; color: #202124; }
@@ -44,12 +49,15 @@
   </header>
 
   <main>
+    <div id="v6-offline" class="v6-offline" role="status" hidden>⚠️ Sei offline: la dashboard richiede la rete. Riprova quando la connessione torna.</div>
     <section id="login" class="card">
       <h2>Hai già le chiavi? Accedi</h2>
-      <label for="login-chiave">Chiave API (v6at_...)</label>
-      <input type="password" id="login-chiave" placeholder="v6at_..." autocomplete="off">
-      <button id="login-invia">Entra nella dashboard</button>
-      <div id="login-esito"></div>
+      <form id="login-form">
+        <label for="login-chiave">Chiave API (v6at_...)</label>
+        <input type="password" id="login-chiave" placeholder="v6at_..." autocomplete="off" aria-describedby="login-esito">
+        <button id="login-invia" type="submit">Entra nella dashboard</button>
+      </form>
+      <div id="login-esito" role="status" aria-live="polite"></div>
     </section>
 
     <section id="pannello" class="nascosto">
@@ -64,7 +72,7 @@
           <label><input type="radio" name="profilo" value="entrambi"> Entrambi</label>
         </div>
         <button id="profilo-salva">Salva profilo</button>
-        <div id="profilo-esito"></div>
+        <div id="profilo-esito" role="status" aria-live="polite"></div>
       </div>
 
       <div class="card">
@@ -73,14 +81,14 @@
         <label for="webhook-url">URL https di callback</label>
         <input type="text" id="webhook-url" placeholder="https://lms.azienda.it/hooks/attend">
         <button id="webhook-salva">Salva webhook</button>
-        <div id="webhook-esito"></div>
+        <div id="webhook-esito" role="status" aria-live="polite"></div>
       </div>
 
       <div class="card">
         <h2>Consegne webhook</h2>
         <p class="muto">Ultimi tentativi di consegna dei firmati verso il tuo webhook. Se una consegna è fallita, puoi ritentarla quando l'LMS è di nuovo raggiungibile.</p>
         <button id="consegne-aggiorna" class="secondario">Aggiorna consegne</button>
-        <div id="consegne-esito"></div>
+        <div id="consegne-esito" role="status" aria-live="polite"></div>
       </div>
 
       <div class="card">
@@ -90,7 +98,7 @@
           <button id="chiave-rota" class="secondario">Rigenera chiave API</button>
           <button id="foto-elimina" class="secondario">Elimina tutte le foto ora</button>
         </div>
-        <div id="sicurezza-esito"></div>
+        <div id="sicurezza-esito" role="status" aria-live="polite"></div>
       </div>
 
       <div class="card">
@@ -100,7 +108,7 @@
           <input type="file" id="ics-file" accept=".ics,text/calendar" style="font-size: 0.85rem;">
         </div>
         <label style="margin-top:0;"><input type="checkbox" id="ics-identita"> Richiedi verifica identità (passkey) — se inclusa nel piano</label>
-        <div id="ics-esito"></div>
+        <div id="ics-esito" role="status" aria-live="polite"></div>
         <div id="tabella-sessioni"></div>
       </div>
 
@@ -112,7 +120,7 @@
         <div class="riga-azioni">
           <input type="file" id="rec-file" accept=".csv,text/csv" style="font-size: 0.85rem;">
         </div>
-        <div id="rec-esito"></div>
+        <div id="rec-esito" role="status" aria-live="polite"></div>
       </div>
 
       <div class="card">
@@ -121,7 +129,7 @@
         <label for="piano-scelta">Piano</label>
         <select id="piano-scelta"></select>
         <button id="piano-salva">Applica piano</button>
-        <div id="piano-esito"></div>
+        <div id="piano-esito" role="status" aria-live="polite"></div>
       </div>
     </section>
   </main>
@@ -183,7 +191,7 @@
         return '<tr><td><code>' + x.id + '</code></td><td>' + x.corso + '</td><td>' + new Date(x.inizioAt).toLocaleString('it-IT') + '</td><td>' + x.status + '</td><td>' + x.corsisti + '</td></tr>';
       }).join('');
       $('tabella-sessioni').innerHTML = s.sessioni.length
-        ? '<table><thead><tr><th>ID</th><th>Corso</th><th>Inizio</th><th>Stato</th><th>Corsisti</th></tr></thead><tbody>' + righe + '</tbody></table>'
+        ? '<table><thead><tr><th scope="col">ID</th><th scope="col">Corso</th><th scope="col">Inizio</th><th scope="col">Stato</th><th scope="col">Corsisti</th></tr></thead><tbody>' + righe + '</tbody></table>'
         : '<p class="muto">Nessuna sessione ancora. Importa un ICS o crea sessioni via API.</p>';
 
       var opzioniSel = s.sessioni.map(function (x) { return '<option value="' + x.id + '">' + x.corso + ' (' + x.id + ')</option>'; }).join('');
@@ -194,11 +202,12 @@
       }).join('');
     }
 
-    $('login-invia').onclick = function () {
+    $('login-form').addEventListener('submit', function (e) {
+      e.preventDefault();
       CHIAVE = $('login-chiave').value.trim();
       if (!CHIAVE) { esito($('login-esito'), 'Inserisci la chiave.', 'errore'); return; }
       carica();
-    };
+    });
 
     $('esci').onclick = function () {
       sessionStorage.removeItem('v6at-dash');
@@ -237,7 +246,7 @@
           var azione = c.ok ? '' : ' <button class="piccolo secondario" data-ritenta="' + c.sessioneId + '|' + c.evento + '">Ritenta</button>';
           return '<tr><td>' + dataBreve(c.esitoIl) + '</td><td>' + c.evento + '</td><td class="muto">' + c.sessioneId + '</td><td>' + stato + '</td><td>' + azione + '</td></tr>';
         }).join('');
-        esito($('consegne-esito'), '<table><thead><tr><th>Quando</th><th>Evento</th><th>Sessione</th><th>Esito</th><th></th></tr></thead><tbody>' + righe + '</tbody></table>', 'ok');
+        esito($('consegne-esito'), '<table><thead><tr><th scope="col">Quando</th><th scope="col">Evento</th><th scope="col">Sessione</th><th scope="col">Esito</th><th scope="col"></th></tr></thead><tbody>' + righe + '</tbody></table>', 'ok');
       });
     }
 
@@ -245,6 +254,18 @@
 
     document.addEventListener('click', function (e) {
       var t = e.target;
+      if (t && t.dataset && t.dataset.copiaChiave) {
+        var chiave = t.dataset.copiaChiave;
+        var fatto = function () { t.textContent = 'Copiato \u2713'; setTimeout(function () { t.textContent = 'Copia'; }, 1600); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(chiave).then(fatto);
+        } else {
+          var area = document.createElement('textarea');
+          area.value = chiave; document.body.appendChild(area); area.select();
+          try { document.execCommand('copy'); fatto(); } catch (_) {}
+          document.body.removeChild(area);
+        }
+      }
       if (t && t.dataset && t.dataset.ritenta) {
         var parti = t.dataset.ritenta.split('|');
         t.disabled = true;
@@ -260,7 +281,8 @@
       chiama('POST', '/dashboard/chiave/rota', {}).then(function (r) {
         if (!r.json.ok) { esito($('sicurezza-esito'), r.json.error || 'Errore', 'errore'); return; }
         sessionStorage.setItem('v6at-dash', r.json.apiKey);
-        esito($('sicurezza-esito'), 'Nuova chiave (mostrata solo ora, conservala): <code>' + r.json.apiKey + '</code>', 'ok');
+        esito($('sicurezza-esito'), 'Nuova chiave (mostrata solo ora, conservala): <code>' + r.json.apiKey + '</code>'
+          + ' <button type="button" class="copia-chiave" data-copia-chiave="' + r.json.apiKey + '">Copia</button>', 'ok');
       });
     };
 
@@ -297,7 +319,7 @@
             return '<tr><td>' + x.nome + '</td><td>' + x.email + '</td><td>' + x.videoMinuti + ' (' + x.videoPercentuale + '%)</td><td>' + (x.esitoV6 || '—') + '</td><td><strong>' + x.coerenza + '</strong></td></tr>';
           }).join('');
           esito($('rec-esito'),
-            '<table><thead><tr><th>Nome</th><th>Email</th><th>Video</th><th>V6</th><th>Coerenza</th></tr></thead><tbody>' + righe + '</tbody></table>'
+            '<table><thead><tr><th scope="col">Nome</th><th scope="col">Email</th><th scope="col">Video</th><th scope="col">V6</th><th scope="col">Coerenza</th></tr></thead><tbody>' + righe + '</tbody></table>'
             + '<p class="muto">Fuori roster: ' + r.json.riepilogo.videoSenzaCorsista + ' · righe senza email: ' + r.json.nonAbbinate.length + '</p>', 'ok');
         });
       };
@@ -312,6 +334,16 @@
     };
 
     if (CHIAVE) carica();
+  })();
+  </script>
+  <script>
+  /* Stato di rete annunciato subito, non a fine richiesta fallita. */
+  (function () {
+    var b = document.getElementById('v6-offline');
+    function aggiorna() { b.hidden = navigator.onLine; }
+    window.addEventListener('online', aggiorna);
+    window.addEventListener('offline', aggiorna);
+    aggiorna();
   })();
   </script>
 </body>

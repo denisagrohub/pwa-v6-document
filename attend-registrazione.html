@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="V6 Attend as a Service — presenza certificata ai corsi con checkpoint casuali, passkey e catena di hash verificabile. Registra l'azienda e scegli dopo come lavorare: API del tuo LMS o corso su Meet/Zoom.">
   <title>V6 Attend as a Service — registra la tua azienda</title>
+  <meta property="og:title" content="V6 Attend — presenza certificata ai corsi, come servizio">
+  <meta property="og:description" content="Checkpoint casuali con foto e passkey, resoconti firmati e catena di hash verificabile. Piano Pilota gratuito, chiavi immediate.">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="it_IT">
+  <meta property="og:url" content="https://www.v6impresa.it/attend-registrazione">
+  <meta property="og:image" content="https://www.v6impresa.it/attend/icons/icon-512.png">
+  <meta name="twitter:card" content="summary">
   <style>
     :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; --blu: #1a73e8; }
     * { box-sizing: border-box; }
@@ -27,6 +34,8 @@
     button { background: var(--blu); color: #fff; border: 0; border-radius: 10px; padding: 11px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; width: 100%; }
     button:disabled { opacity: 0.5; cursor: default; }
     .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
+    .copia-chiave { border: 1px solid #f9ab00; background: #fff; color: #7a5b00; border-radius: 8px; padding: 6px 14px; font-size: .8rem; font-weight: 600; cursor: pointer; margin-top: 6px; }
+    [aria-busy="true"] { opacity: .7; cursor: progress; }
     .errore { background: #fce8e6; color: #c5221f; }
     .ok { background: #e6f4ea; color: #137333; }
     .chiavi { background: #fef7e0; border: 1px solid #f9ab00; border-radius: 10px; padding: 12px 14px; font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
@@ -64,12 +73,14 @@
     <div class="card" id="modulo">
       <h2>Registra la tua azienda</h2>
       <p class="muto">Il piano Pilota è gratuito e attivo subito. Le chiavi vengono generate ora e mostrate <strong>una sola volta</strong>: conservale nel tuo gestore di segreti. Sul server resta solo un'impronta non reversibile.</p>
-      <label for="azienda">Ragione sociale</label>
-      <input type="text" id="azienda" maxlength="120" placeholder="Es. Umana Formazione" autocomplete="organization">
-      <label for="email">Email di riferimento</label>
-      <input type="email" id="email" inputmode="email" placeholder="formazione@azienda.it" autocomplete="email">
-      <button id="invia">Registra l'azienda (piano Pilota gratuito)</button>
-      <div id="stato"></div>
+      <form id="modulo-registrazione">
+        <label for="azienda">Ragione sociale</label>
+        <input type="text" id="azienda" maxlength="120" placeholder="Es. Umana Formazione" autocomplete="organization" required>
+        <label for="email">Email di riferimento</label>
+        <input type="email" id="email" inputmode="email" placeholder="formazione@azienda.it" autocomplete="email" required>
+        <button id="invia" type="submit">Registra l'azienda (piano Pilota gratuito)</button>
+      </form>
+      <div id="stato" role="status" aria-live="polite"></div>
     </div>
 
     <div class="card nascosto" id="esito">
@@ -77,9 +88,11 @@
       <p class="muto">Credenziali d'accesso. <strong>Questa schermata non verrà più visualizzata.</strong></p>
       <label>Chiave API
         <div class="chiavi" id="out-apikey"></div>
+        <button type="button" class="copia-chiave" id="copia-apikey">Copia la chiave</button>
       </label>
       <label>Webhook secret
         <div class="chiavi" id="out-secret"></div>
+        <button type="button" class="copia-chiave" id="copia-secret">Copia il secret</button>
       </label>
       <div class="avviso ok">Prossimo passo: entra nella dashboard e <strong>scegli come lavorare</strong> — API del tuo LMS, corso su Meet/Zoom, o entrambi. Puoi cambiarlo quando vuoi.</div>
       <div class="scelte">
@@ -102,21 +115,36 @@
       var el = document.getElementById('stato');
       el.innerHTML = '<div class="avviso ' + (tipo || '') + '">' + testo + '</div>';
     };
-    document.getElementById('invia').addEventListener('click', function () {
+    var btnInvia = document.getElementById('invia');
+    function copiaChiave(btn, testo) {
+      var fatto = function () { var vecchio = btn.textContent; btn.textContent = 'Copiato \u2713'; setTimeout(function () { btn.textContent = vecchio; }, 1600); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(testo).then(fatto);
+      } else {
+        var area = document.createElement('textarea');
+        area.value = testo; document.body.appendChild(area); area.select();
+        try { document.execCommand('copy'); fatto(); } catch (_) {}
+        document.body.removeChild(area);
+      }
+    }
+    document.getElementById('copia-apikey').addEventListener('click', function () { copiaChiave(this, document.getElementById('out-apikey').textContent); });
+    document.getElementById('copia-secret').addEventListener('click', function () { copiaChiave(this, document.getElementById('out-secret').textContent); });
+    document.getElementById('modulo-registrazione').addEventListener('submit', function (e) {
+      e.preventDefault();
       var azienda = document.getElementById('azienda').value.trim();
       var email = document.getElementById('email').value.trim();
       if (azienda.length < 2) { stato('Inserisci la ragione sociale.', 'errore'); return; }
       if (!email || email.indexOf('@') === -1) { stato('Inserisci l\u2019email di riferimento.', 'errore'); return; }
       stato('\u23f3 Generazione delle chiavi\u2026');
-      var btn = this;
-      btn.disabled = true;
+      var btn = btnInvia;
+      btn.disabled = true; btn.setAttribute('aria-busy', 'true');
       fetch('/api/v1/attend/registrazione', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ azienda: azienda, email: email })
       }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }).then(function (res) {
         if (!res.ok || !res.d.ok) {
-          btn.disabled = false;
+          btn.disabled = false; btn.removeAttribute('aria-busy');
           stato('\u274c ' + (res.d.error || 'Registrazione non riuscita.'), 'errore');
           return;
         }
@@ -126,7 +154,7 @@
         document.getElementById('esito').classList.remove('nascosto');
         window.scrollTo(0, 0);
       }).catch(function () {
-        btn.disabled = false;
+        btn.disabled = false; btn.removeAttribute('aria-busy');
         stato('\u274c Server non raggiungibile: riprova tra poco.', 'errore');
       });
     });

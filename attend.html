@@ -20,6 +20,8 @@
     .att-progress { height: 8px; border-radius: 8px; background: rgba(0,0,0,0.08); overflow: hidden; margin: 12px 0; }
     .att-progress > div { height: 100%; background: var(--primary, #1a73e8); transition: width 0.3s ease; }
     #att-video { transform: scaleX(-1); }
+    .v6-offline { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 99; background: #b06000; color: #fff; border-radius: 12px; padding: 11px 14px; font-size: 13.5px; font-weight: 600; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+    [aria-busy="true"] { opacity: .7; cursor: progress; }
   </style>
 </head>
 <body>
@@ -28,6 +30,7 @@
   </header>
 
   <main>
+    <div id="v6-offline" class="v6-offline" role="status" hidden>⚠️ Sei offline: la verifica di presenza richiede la rete. Riprova quando la connessione torna.</div>
     <!-- STATO / LOGIN CORSISTA -->
     <section id="screen-load" class="screen">
       <div class="card">
@@ -44,7 +47,7 @@
     <section id="screen-sessione" class="screen hidden">
       <div class="card">
         <h2 id="corso-nome">Corso</h2>
-        <p class="hint" id="sessione-stato">Sessione in attesa di inizio.</p>
+        <p class="hint" id="sessione-stato" role="status" aria-live="polite">Sessione in attesa di inizio.</p>
         <div class="att-progress"><div id="att-bar" style="width:0%"></div></div>
         <div id="att-bind" class="att-check hidden">
           <strong>🔐 Associa questo dispositivo</strong>
@@ -60,7 +63,7 @@
             <button id="btn-cam" class="btn btn-primary">📷 Apri camera</button>
             <button id="btn-scatto" class="btn btn-gold hidden">Scatta e invia</button>
           </div>
-          <p class="hint" id="cam-hint">La foto vale come evidenza di presenza: viene firmata e registrata nella catena.</p>
+          <p class="hint" id="cam-hint" role="status" aria-live="polite">La foto vale come evidenza di presenza: viene firmata e registrata nella catena.</p>
         </div>
         <div id="att-lista"></div>
         <div id="att-registro" class="att-check hidden">
@@ -70,9 +73,9 @@
             <button id="btn-firma-entrata" class="btn btn-primary">Firma entrata</button>
             <button id="btn-firma-uscita" class="btn btn-gold">Firma uscita</button>
           </div>
-          <p class="hint" id="registro-stato"></p>
+          <p class="hint" id="registro-stato" role="status" aria-live="polite"></p>
         </div>
-        <div id="att-badge-wrap" class="hidden">
+        <div id="att-badge-wrap" class="hidden" role="status" aria-live="polite">
           <span class="att-badge" id="att-badge"></span>
         </div>
       </div>
@@ -82,7 +85,7 @@
     <section id="screen-errore" class="screen hidden">
       <div class="card">
         <h2>Impossibile continuare</h2>
-        <p class="hint" id="errore-msg"></p>
+        <p class="hint" id="errore-msg" role="alert" aria-live="assertive"></p>
       </div>
     </section>
   </main>
@@ -418,6 +421,16 @@
     setInterval(function () {
       if (token && stato && stato.sessione && stato.sessione.status === 'attiva') carica(token);
     }, 30000);
+  })();
+  </script>
+  <script>
+  /* Stato di rete annunciato subito, non a fine richiesta fallita. */
+  (function () {
+    var b = document.getElementById('v6-offline');
+    function aggiorna() { b.hidden = navigator.onLine; }
+    window.addEventListener('online', aggiorna);
+    window.addEventListener('offline', aggiorna);
+    aggiorna();
   })();
   </script>
 </body>
