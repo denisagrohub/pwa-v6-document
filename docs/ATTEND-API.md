@@ -368,6 +368,19 @@ ogni firma è voce `firma_registro` in catena, il PDF del registro ha le
 firme e la `catenaHead` (32 verifiche).
 
 ```bash
+node tests/carico-registro.js
+```
+
+Carico del registro con firme simultanee: 6 aule da 50 corsisti + aula di
+stress, 930 firme HTTP reali in ~2 s. Onde simultanee: i 5 momenti del
+docente sparati insieme (i vincitori formano sempre un prefisso della
+sequenza, mai buchi), 50 entrate corsista nello stesso istante, doppii
+invii + uscite insieme (una sola firma per momento per corsista), doppio
+click esatto (1 x 200 + 1 x 409), uscite senza entrata respinte; conteggi
+esatti, catena integra, 7 PDF registro validi, latenze riportate
+(p95 firma ~100 ms).
+
+```bash
 node tests/attestati-pdf.js
 ```
 
