@@ -383,6 +383,15 @@ const MODELLO_NAME_MAX = 120;
  * nell'indice persistito. Ogni nuovo salvataggio del modello resetta la
  * revisione: il byte cambia, il parere precedente non vale piu'. */
 const REVISIONE_RUOLI = ['avvocato', 'commercialista'];
+/* Pacchetti del servizio di revisione (a pagamento, incasso gestito da Odoo):
+ * 'giudizio' = solo parere sul documento; 'certificata' = il professionista
+ * corregge anche il documento, che il server ricompone con la pagina di
+ * certificazione. Il prezzo dipende dal ruolo del professionista. */
+const REVISIONE_PACCHETTI = ['giudizio', 'certificata'];
+const REVISIONE_PREZZI = {
+  giudizio: { commercialista: 25, avvocato: 35 },
+  certificata: { commercialista: 90, avvocato: 120 }
+};
 const REVISIONE_NOME_MAX = 80;
 const REVISIONE_NOTE_MAX = 300;
 
@@ -396,7 +405,8 @@ function sanitizeRevisione(raw) {
     ruolo,
     nome,
     note: String(raw.note || '').trim().slice(0, REVISIONE_NOTE_MAX),
-    esito: raw.esito === 'modifiche' ? 'modifiche' : 'approvato'
+    esito: raw.esito === 'modifiche' ? 'modifiche' : 'approvato',
+    pacchetto: raw.pacchetto === 'certificata' ? 'certificata' : null
   };
 }
 
@@ -455,6 +465,16 @@ function createProfessionistiStore(clock) {
       const rec = elenco.get(String(id || ''));
       return rec && rec.attivo ? rec : null;
     },
+    /* Smistamento automatico: l'azienda sceglie solo il tipo, il sistema
+     * prende il primo professionista attivo di quel ruolo. */
+    primoAttivo(ruolo) {
+      const ruoloCercato = String(ruolo || '').trim().toLowerCase();
+      if (!REVISIONE_RUOLI.includes(ruoloCercato)) return null;
+      for (const rec of [...elenco.values()].sort((a, b) => b.creatoIl - a.creatoIl)) {
+        if (rec.attivo && rec.ruolo === ruoloCercato) return rec;
+      }
+      return null;
+    },
     rimuovi(id) {
       return elenco.delete(String(id || ''));
     },
@@ -491,10 +511,10 @@ function createRichiesteRevisioneStore(clock) {
   const now = typeof clock === 'function' ? clock : Date.now;
   const hash = (token) => crypto.createHash('sha256').update(String(token || '')).digest('hex');
   function view(rec) {
-    return { id: rec.id, modelloId: rec.modelloId, professionistaId: rec.professionistaId, professionista: rec.professionista, stato: rec.stato, creataIl: rec.creataIl, scadeIl: rec.scadeIl, eseguitaIl: rec.eseguitaIl || null };
+    return { id: rec.id, modelloId: rec.modelloId, professionistaId: rec.professionistaId, professionista: rec.professionista, pacchetto: rec.pacchetto || 'giudizio', prezzo: rec.prezzo || 0, stato: rec.stato, creataIl: rec.creataIl, scadeIl: rec.scadeIl, eseguitaIl: rec.eseguitaIl || null };
   }
   return {
-    crea(modelloId, professionista, giorni) {
+    crea(modelloId, professionista, giorni, extra) {
       if (richieste.size >= RICHIESTE_REVISIONE_MAX) {
         for (const [k, r] of richieste) {
           if (r.scadeIl < now() || r.stato !== 'in_attesa') richieste.delete(k);
@@ -507,12 +527,16 @@ function createRichiesteRevisioneStore(clock) {
         }
       }
       const gg = Number(giorni) > 0 ? Number(giorni) : RICHIESTA_REVISIONE_GIORNI;
+      const pacchetto = REVISIONE_PACCHETTI.includes(extra && extra.pacchetto) ? extra.pacchetto : 'giudizio';
+      const prezzo = (REVISIONE_PREZZI[pacchetto] && REVISIONE_PREZZI[pacchetto][professionista.ruolo]) || 0;
       const token = crypto.randomBytes(24).toString('hex');
       const rec = {
         id: crypto.randomBytes(6).toString('hex'),
         modelloId: String(modelloId || ''),
         professionistaId: String(professionista.id || ''),
         professionista: { nome: professionista.nome, ruolo: professionista.ruolo, email: professionista.email },
+        pacchetto,
+        prezzo,
         tokenHash: hash(token),
         stato: 'in_attesa',
         creataIl: now(),
@@ -544,7 +568,7 @@ function createRichiesteRevisioneStore(clock) {
       return view(r);
     },
     serialize() {
-      return [...richieste.values()].map((r) => ({ id: r.id, modelloId: r.modelloId, professionistaId: r.professionistaId, professionista: r.professionista, tokenHash: r.tokenHash, stato: r.stato, creataIl: r.creataIl, scadeIl: r.scadeIl, eseguitaIl: r.eseguitaIl }));
+      return [...richieste.values()].map((r) => ({ id: r.id, modelloId: r.modelloId, professionistaId: r.professionistaId, professionista: r.professionista, pacchetto: r.pacchetto, prezzo: r.prezzo, tokenHash: r.tokenHash, stato: r.stato, creataIl: r.creataIl, scadeIl: r.scadeIl, eseguitaIl: r.eseguitaIl }));
     },
     hydrate(rows) {
       let n = 0;
@@ -556,6 +580,8 @@ function createRichiesteRevisioneStore(clock) {
           modelloId: String(r.modelloId || ''),
           professionistaId: String(r.professionistaId || ''),
           professionista: r.professionista && typeof r.professionista === 'object' ? { nome: String(r.professionista.nome || ''), ruolo: String(r.professionista.ruolo || ''), email: String(r.professionista.email || '') } : null,
+          pacchetto: REVISIONE_PACCHETTI.includes(r.pacchetto) ? r.pacchetto : 'giudizio',
+          prezzo: Number.isFinite(r.prezzo) ? r.prezzo : 0,
           tokenHash: String(r.tokenHash),
           stato: ['in_attesa', 'sostituita', 'eseguita'].includes(r.stato) ? r.stato : 'sostituita',
           creataIl: Number.isFinite(r.creataIl) ? r.creataIl : now(),
@@ -607,7 +633,17 @@ function createModelStore(clock) {
       const rev = sanitizeRevisione(raw);
       if (!rev) return null;
       rec.stato = rev.esito === 'approvato' ? 'approvato' : 'bozza';
-      rec.revisione = { ruolo: rev.ruolo, nome: rev.nome, note: rev.note, esito: rev.esito, il: now() };
+      rec.revisione = { ruolo: rev.ruolo, nome: rev.nome, note: rev.note, esito: rev.esito, pacchetto: rev.pacchetto, il: now() };
+      return meta(rec);
+    },
+    /* Sostituisce il byte del modello con la versione ricomposta dal
+     * professionista (revisione certificata). */
+    aggiornaBytes(id, bytes) {
+      const rec = modelli.get(String(id || ''));
+      if (!rec || !Buffer.isBuffer(bytes) || !bytes.length) return null;
+      rec.bytes = bytes;
+      rec.sha = crypto.createHash('sha256').update(bytes).digest('hex');
+      rec.size = bytes.length;
       return meta(rec);
     },
     list() {
@@ -906,6 +942,8 @@ module.exports = {
   createProfessionistiStore,
   createRichiesteRevisioneStore,
   REVISIONE_RUOLI,
+  REVISIONE_PACCHETTI,
+  REVISIONE_PREZZI,
   sanitizeRevisione,
   emailValida,
   decodePdfBase64,

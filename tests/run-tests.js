@@ -927,6 +927,33 @@ ok(mStore.get(mSaved.modello.id).stato === 'bozza', 'revisione: parere invalido 
 mStore.save('Preventivo.pdf', mPdf, mSaved.modello.id);
 ok(mStore.get(mSaved.modello.id).stato === 'bozza' && mStore.get(mSaved.modello.id).revisione === null, 'revisione: risalvataggio del modello resetta a bozza (nuovo byte, parere non piu\u2019 valido)');
 
+/* Servizio di revisione a pagamento: pacchetti, prezzi e smistamento */
+ok(invite.REVISIONE_PACCHETTI.join(',') === 'giudizio,certificata', 'revisione: pacchetti giudizio e certificata');
+ok(invite.REVISIONE_PREZZI.giudizio.commercialista === 25 && invite.REVISIONE_PREZZI.giudizio.avvocato === 35
+  && invite.REVISIONE_PREZZI.certificata.commercialista === 90 && invite.REVISIONE_PREZZI.certificata.avvocato === 120,
+  'revisione: prezzi per pacchetto e ruolo');
+const profStore2 = invite.createProfessionistiStore(() => T0);
+const pAvv = profStore2.salva({ nome: 'Carla Neri', ruolo: 'avvocato', email: 'carla@studio.it' });
+const pCom = profStore2.salva({ nome: 'Marco Gialli', ruolo: 'commercialista', email: 'marco@studio.it' });
+ok(profStore2.primoAttivo('commercialista').id === pCom.professionista.id, 'revisione: l\u2019azienda sceglie il tipo, il sistema smista al commercialista attivo');
+ok(profStore2.primoAttivo('notaio') === null, 'revisione: ruolo sconosciuto -> smistamento nullo');
+profStore2.rimuovi(pCom.professionista.id);
+ok(profStore2.primoAttivo('commercialista') === null, 'revisione: senza commercialista attivi lo smistamento fallisce');
+const rStore = invite.createRichiesteRevisioneStore(() => T0);
+const rCert = rStore.crea('modello1', pAvv.professionista, null, { pacchetto: 'certificata' });
+ok(rCert.ok && rCert.richiesta.pacchetto === 'certificata' && rCert.richiesta.prezzo === 120, 'revisione: richiesta certificata col prezzo del ruolo');
+const rGiud = rStore.crea('modello2', pAvv.professionista);
+ok(rGiud.richiesta.pacchetto === 'giudizio' && rGiud.richiesta.prezzo === 35, 'revisione: pacchetto di default giudizio col prezzo');
+const rStore2 = invite.createRichiesteRevisioneStore(() => T0);
+rStore2.hydrate(rStore.serialize());
+ok(rStore2.lista()[0].pacchetto === rStore.lista()[0].pacchetto && rStore2.lista()[0].prezzo === rStore.lista()[0].prezzo, 'revisione: serialize/hydrate conserva pacchetto e prezzo');
+const nuovoByte = Buffer.from('%PDF-ricomposto');
+const mRicomposto = mStore.aggiornaBytes(mSaved.modello.id, nuovoByte);
+ok(mRicomposto && mRicomposto.sha === require('crypto').createHash('sha256').update(nuovoByte).digest('hex')
+  && Buffer.compare(mStore.get(mSaved.modello.id).bytes, nuovoByte) === 0, 'revisione: il byte ricomposto sostituisce il modello con nuovo sha');
+ok(mStore.aggiornaBytes('inesistente', nuovoByte) === null && mStore.aggiornaBytes(mSaved.modello.id, Buffer.alloc(0)) === null,
+  'revisione: byte ricomposto su modello assente o vuoto rifiutato');
+
 /* Archivio documenti firmati con meta (nome e numero firmatari) */
 let gClock = T0;
 const gStore = invite.createSignedStore(() => gClock);
