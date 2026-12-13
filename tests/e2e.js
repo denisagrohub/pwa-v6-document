@@ -258,6 +258,15 @@ function assert(cond, msg) {
   const st404 = await req('GET', '/api/saas/v1/envelopes/deadbeefdeadbeef', null, 'v6sk_test123');
   assert(st404.status === 404, 'status di envelope sconosciuta -> 404');
 
+  /* Regressione: i bytes dell'invito devono essere disponibili per OGNI
+   * firmatario (RAM + disco sotto il jti vero), non solo il primo. */
+  for (const s of created.json().signers) {
+    const tokInv = decodeURIComponent((/#invito=([^&]+)/.exec(s.url) || [])[1] || '');
+    const aperto = await req('GET', '/api/app/invite/document?token=' + tokInv);
+    assert(aperto.status === 200 && aperto.buf.slice(0, 5).toString() === '%PDF-',
+      'apertura invito di ' + s.email + ' restituisce il PDF (bytes salvati per ogni firmatario)');
+  }
+
   /* [D] Registrazione self-service, piano gratuito, cambio piano, revoca */
   const page = await req('GET', '/partner.html');
   assert(page.status === 200 && page.buf.toString('utf8').includes('Sign as a Service'), 'pagina /partner.html servita');

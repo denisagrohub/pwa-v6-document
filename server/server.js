@@ -1317,6 +1317,12 @@ async function handleSaasCreate(req, res) {
   }
   const tokens = {};
   const urls = {};
+  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale: v.signers.length });
+  salvaDocFirmato(v.docSha256);
+  /* I bytes dell'invito devono stare in RAM e su disco sotto il jti vero di
+   * OGNI firmatario: il vecchio fallback scriveva solo il primo token, sotto
+   * il segmento base64 del payload (nome file oltre i 255 caratteri, quindi
+   * mai scritto) e ogni apertura firmatario finiva in 404. */
   for (const email of v.signers) {
     const minted = invite.mintInviteToken({
       secret: APP_TOKEN_SECRET,
@@ -1327,14 +1333,10 @@ async function handleSaasCreate(req, res) {
       days: v.days,
       signers: v.signers.length
     });
+    inviteStore.save(minted.jti, v.bytes, minted.exp);
+    persist.salvaBufferAtomico(inviteFileName(minted.jti), v.bytes);
     tokens[email] = minted.token;
     urls[email] = invite.inviteLink(minted.token);
-  }
-  const shaGiaPresente = signedStore.base(v.docSha256);
-  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale: v.signers.length });
-  salvaDocFirmato(v.docSha256);
-  if (!shaGiaPresente) {
-    persist.salvaBufferAtomico(inviteFileName(Object.values(tokens)[0].split('.')[0]), v.bytes);
   }
   const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls });
   if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
@@ -1688,7 +1690,8 @@ async function handleInviteDocument(req, res) {
     if (check.status === 401) recordLoginFailure(ip);
     return sendJson(res, check.status, check.body);
   }
-  const bytes = inviteDocumentBytes(check.payload.jti);
+  let bytes = inviteDocumentBytes(check.payload.jti);
+  if (!bytes) bytes = signedStore.base(check.payload.doc);
   if (!bytes) {
     return sendJson(res, 404, { ok: false, error: 'Documento non piu\u2019 disponibile: chiedi un nuovo invito' });
   }
