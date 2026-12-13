@@ -27,6 +27,10 @@
   .esiti .mod { border-color:#b97a00; color:#8a5b00; }
   .esiti button:hover { background:#f8f9fb; }
   .nota-errore { color:var(--errore); font-size:14px; margin-top:10px; display:none; }
+  .riga-campo { display:flex; align-items:center; gap:10px; margin-top:8px; }
+  .riga-campo label { flex:0 0 45%; font-size:13px; color:#5b6b7c; word-break:break-all; }
+  .riga-campo input[type=text] { flex:1; }
+  .nota-editor { font-size:14px; color:#5b6b7c; margin-top:8px; }
   .stato { text-align:center; padding:32px 20px; }
   .stato .icona { font-size:44px; }
   .stato h2 { margin:12px 0 6px; }
@@ -52,6 +56,7 @@
       <div style="display:flex; gap:28px; flex-wrap:wrap;">
         <div><div class="etichetta">Documento</div><div class="valore" id="nome-modello">—</div></div>
         <div><div class="etichetta">Ruolo richiesto</div><div class="valore" id="ruolo-prof">—</div></div>
+        <div><div class="etichetta">Servizio</div><div class="valore" id="pacchetto">—</div></div>
         <div><div class="etichetta">Scadenza</div><div class="valore" id="scadenza">—</div></div>
       </div>
     </div>
@@ -60,7 +65,7 @@
       <iframe id="pdf-frame" class="pdf" title="Documento PDF"></iframe>
       <a id="pdf-apri" class="apri-pdf" href="#" target="_blank" rel="noopener" hidden>📄 Il PDF non si vede nel riquadro? Apri il documento a schermo intero</a>
     </div>
-    <div class="card">
+    <div class="card" id="card-parere">
       <label for="esito">Esito della revisione</label>
       <select id="esito">
         <option value="approvato">✅ Approvato — pronto per l'uso</option>
@@ -72,6 +77,18 @@
       <div class="esiti">
         <button class="ok" onclick="invia('approvato')">Firma approvato</button>
         <button class="mod" onclick="invia('modifiche')">Invia con modifiche richieste</button>
+      </div>
+    </div>
+    <div class="card" id="card-certificata" hidden>
+      <div class="avviso">Pacchetto <strong>Revisione certificata</strong>: potete correggere direttamente i campi del documento. All'invio il server ricompone il PDF, aggiunge la pagina di certificazione a vostro nome e lo approva in libreria.</div>
+      <div class="etichetta">Correzioni del documento</div>
+      <button class="ok" id="btn-editor" type="button" onclick="apriEditor()">✏️ Apri editor dei campi</button>
+      <div id="editor-campi"></div>
+      <label for="note-cert">Nota di revisione</label>
+      <textarea id="note-cert" maxlength="800" rows="4" placeholder="Cosa avete corretto e perché, riferimenti normativi… (max 800 caratteri)"></textarea>
+      <div class="nota-errore" id="errore-cert"></div>
+      <div class="esiti">
+        <button class="ok" id="btn-certifica" type="button" onclick="inviaCertificata()">✅ Invia revisione certificata</button>
       </div>
     </div>
   </div>
@@ -87,6 +104,8 @@
 <script>
 (function () {
   var token = new URLSearchParams(location.search).get('token') || '';
+  var pacchetto = 'giudizio';
+  var pdfB64 = '';
   var D = function (ms) { return new Date(ms).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' }); };
   function mostraErrore(titolo, testo) {
     document.getElementById('blocco-caricamento').classList.add('nascondi');
@@ -109,11 +128,23 @@
     document.getElementById('nome-modello').textContent = out.j.modello.name;
     document.getElementById('ruolo-prof').textContent = out.j.professionista.ruolo === 'avvocato' ? '⚖️ Avvocato' : '🧮 Commercialista';
     document.getElementById('scadenza').textContent = D(out.j.scadeIl);
+    pacchetto = out.j.pacchetto === 'certificata' ? 'certificata' : 'giudizio';
+    document.getElementById('pacchetto').textContent = pacchetto === 'certificata'
+      ? '🏅 Revisione certificata' + (out.j.prezzo ? ' — €' + out.j.prezzo : '')
+      : 'Parere semplice' + (out.j.prezzo ? ' — €' + out.j.prezzo : '');
+    if (pacchetto === 'certificata') {
+      document.getElementById('card-parere').hidden = true;
+      document.getElementById('card-certificata').hidden = false;
+    }
     /* data: URL nei frame e' bloccato da Chrome e iOS lo mostra come solo
      * pulsante "Apri" senza anteprima: si usa un blob URL e si lascia un
      * link di fallback a schermo intero. */
-    var b64 = String(out.j.pdfBase64 || '');
-    var bin = atob(b64.replace(/[\r\n]/g, ''));
+    pdfB64 = String(out.j.pdfBase64 || '');
+    mostraPdf(pdfB64);
+  }).catch(function () { mostraErrore('Connessione non riuscita', 'Riprova tra poco.'); });
+
+  function mostraPdf(b64) {
+    var bin = atob(String(b64 || '').replace(/[\r\n]/g, ''));
     var u8 = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
     var blobUrl = URL.createObjectURL(new Blob([u8], { type: 'application/pdf' }));
@@ -121,7 +152,117 @@
     var apri = document.getElementById('pdf-apri');
     apri.href = blobUrl;
     apri.hidden = false;
-  }).catch(function () { mostraErrore('Connessione non riuscita', 'Riprova tra poco.'); });
+  }
+
+  var libPromise = null;
+  function caricaLib() {
+    if (window.PDFLib) return Promise.resolve(window.PDFLib);
+    if (!libPromise) {
+      libPromise = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+        s.onload = function () { resolve(window.PDFLib); };
+        s.onerror = function () { reject(new Error('pdf-lib non caricata')); };
+        document.head.appendChild(s);
+      });
+    }
+    return libPromise;
+  }
+
+  window.apriEditor = function () {
+    var box = document.getElementById('editor-campi');
+    var btn = document.getElementById('btn-editor');
+    btn.disabled = true;
+    btn.textContent = '⏳ Leggo i campi del PDF…';
+    caricaLib().then(function (lib) {
+      var bin = atob(pdfB64.replace(/[\r\n]/g, ''));
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return lib.PDFDocument.load(u8, { ignoreEncryption: true });
+    }).then(function (doc) {
+      var campi = doc.getForm().getFields();
+      box.innerHTML = '';
+      var compilabili = 0;
+      campi.forEach(function (f) {
+        var nome = f.getName();
+        var isCheck = f.constructor.name === 'PDFCheckBox';
+        if (!isCheck && f.constructor.name !== 'PDFTextField') return;
+        compilabili++;
+        var riga = document.createElement('div');
+        riga.className = 'riga-campo';
+        var etichetta = document.createElement('label');
+        etichetta.textContent = nome + (isCheck ? ' ☑️' : '');
+        etichetta.title = 'Nome tecnico del campo: ' + nome;
+        var input = document.createElement('input');
+        input.type = isCheck ? 'checkbox' : 'text';
+        input.dataset.campo = nome;
+        input.dataset.tipo = isCheck ? 'check' : 'testo';
+        if (!isCheck) {
+          input.value = f.getText() || '';
+          input.maxLength = 500;
+          input.placeholder = 'Valore corretto';
+        } else {
+          input.checked = !!f.isChecked();
+        }
+        riga.appendChild(etichetta);
+        riga.appendChild(input);
+        box.appendChild(riga);
+      });
+      if (!compilabili) {
+        box.innerHTML = '<p class="nota-editor">Il PDF non ha campi compilabili: la revisione certificata verrà data con la nota e la pagina di certificazione in calce al documento.</p>';
+      }
+      btn.textContent = '✏️ Campi caricati (' + compilabili + ')';
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = '✏️ Riprova: editor non caricato';
+      var errc = document.getElementById('errore-cert');
+      errc.textContent = 'Impossibile leggere i campi del PDF: riprova o invia solo la nota.';
+      errc.style.display = 'block';
+    });
+  };
+
+  window.inviaCertificata = function () {
+    var err = document.getElementById('errore-cert');
+    err.style.display = 'none';
+    var campi = {};
+    document.querySelectorAll('#editor-campi input[data-campo]').forEach(function (input) {
+      campi[input.dataset.campo] = input.dataset.tipo === 'check' ? input.checked : input.value;
+    });
+    var note = document.getElementById('note-cert').value;
+    if (!note.trim() && !Object.keys(campi).length) {
+      err.textContent = 'Servono le correzioni dei campi o la nota di revisione.';
+      err.style.display = 'block';
+      return;
+    }
+    var btn = document.getElementById('btn-certifica');
+    btn.disabled = true;
+    btn.textContent = '⏳ Ricompongo il documento…';
+    fetch('/api/revisione-esterna/revisione-certificata', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token, note: note, campi: campi })
+    }).then(function (r) { return r.json().then(function (j) { return { stato: r.status, j: j }; }); }).then(function (out) {
+      if (out.stato !== 200 || !out.j || !out.j.ok) {
+        btn.disabled = false;
+        btn.textContent = '✅ Invia revisione certificata';
+        err.textContent = (out.j && out.j.error) || 'Invio non riuscito.';
+        err.style.display = 'block';
+        return;
+      }
+      document.getElementById('blocco-parere').classList.add('nascondi');
+      document.getElementById('fine-icona').textContent = '🏅';
+      document.getElementById('fine-titolo').textContent = 'Revisione certificata completata';
+      document.getElementById('fine-testo').textContent = 'Il documento è stato ricomposto con le vostre correzioni, firmato digitalmente con la pagina di certificazione e APPROVATO in libreria V6 Sign.';
+      document.getElementById('blocco-fine').classList.remove('nascondi');
+      if (out.j.pdfBase64) mostraPdf(out.j.pdfBase64);
+      window.scrollTo(0, 0);
+    }).catch(function () {
+      btn.disabled = false;
+      btn.textContent = '✅ Invia revisione certificata';
+      err.textContent = 'Connessione non riuscita: riprova tra poco.';
+      err.style.display = 'block';
+    });
+  };
 
   window.invia = function (esito) {
     var err = document.getElementById('errore-parere');

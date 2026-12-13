@@ -405,10 +405,10 @@
       spinta.className = 'sottoform nascosto';
       var attivi = professionisti.filter(function (p) { return p.attivo !== false; });
       spinta.innerHTML = attivi.length
-        ? '<label>Professionista <select class="spinta-prof">' +
-          attivi.map(function (p) {
-            return '<option value="' + esc(p.id) + '">' + esc(p.nome) + ' (' + esc(RUOLO_LABEL[p.ruolo] || p.ruolo) + ')</option>';
-          }).join('') + '</select></label>' +
+        ? '<label>A chi <select class="spinta-tipo">' +
+          '<option value="commercialista">🧮 Commercialista</option>' +
+          '<option value="avvocato">⚖️ Avvocato</option></select></label>' +
+          '<label>Servizio (a pagamento) <select class="spinta-pacchetto"></select></label>' +
           '<button class="btn mini" type="button" data-azione="spinta">📧 Spedisci con notifica email</button>'
         : '<p class="vuoto">Nessun professionista nel registro: aggiungilo nella sezione "Professionisti partner" qui sotto, poi invia la revisione.</p>';
       riga.appendChild(parere);
@@ -813,7 +813,7 @@
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
       richiedi('/api/app/gestione/professionisti').then(leggiJson).then(function (r) { return r.professionisti || []; }),
       richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { mieQuota = r.quota || null; return r.mie || []; }).catch(function () { mieQuota = null; return []; }),
-      richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { return r.richieste || []; }).catch(function () { return []; })
+      richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; professionisti = esiti[2]; mieApi = esiti[3]; richieste = esiti[4];
       renderTutto();
@@ -866,11 +866,13 @@
     } else if (azione === 'spinta-toggle') {
       spinta.classList.toggle('nascosto');
       parere.classList.add('nascosto');
+      aggiornaPrezziSpinta(spinta);
     } else if (azione === 'approva' || azione === 'modifiche') {
       revisiona(m, azione === 'approva' ? 'approvato' : 'modifiche', parere);
     } else if (azione === 'spinta') {
-      var sel = spinta.querySelector('.spinta-prof');
-      if (sel) spintaRevisione(m, sel.value);
+      var tipo = spinta.querySelector('.spinta-tipo');
+      var pacch = spinta.querySelector('.spinta-pacchetto');
+      if (tipo && pacch) spintaRevisione(m, tipo.value, pacch.value);
     }
   }
 
@@ -890,12 +892,30 @@
     }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
   }
 
-  function spintaRevisione(m, professionistaId) {
+  var serviziRevisione = null;
+  var SERVIZI_REVISIONE_DEFAULT = {
+    giudizio: { commercialista: 25, avvocato: 35 },
+    certificata: { commercialista: 90, avvocato: 120 }
+  };
+  function prezzoRevisione(pacchetto, tipo) {
+    var tab = serviziRevisione || SERVIZI_REVISIONE_DEFAULT;
+    return (tab[pacchetto] && tab[pacchetto][tipo]) || 0;
+  }
+  function aggiornaPrezziSpinta(spinta) {
+    var tipo = spinta.querySelector('.spinta-tipo');
+    var pacch = spinta.querySelector('.spinta-pacchetto');
+    if (!tipo || !pacch) return;
+    pacch.innerHTML =
+      '<option value="giudizio">Parere semplice — €' + prezzoRevisione('giudizio', tipo.value) + '</option>' +
+      '<option value="certificata">🏅 Revisione certificata — €' + prezzoRevisione('certificata', tipo.value) + '</option>';
+  }
+
+  function spintaRevisione(m, tipo, pacchetto) {
     stato('⏳ Spedisco il modello al professionista…');
     richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id) + '/revisione-richiesta', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ professionistaId: professionistaId })
+      body: JSON.stringify({ tipo: tipo, pacchetto: pacchetto })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       if (!res.ok) throw new Error(data.error || 'Spinta non riuscita');
       stato(data.emailInviata

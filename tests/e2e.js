@@ -166,6 +166,45 @@ function assert(cond, msg) {
   const riuso = await req('POST', '/api/revisione-esterna/leggi', { token: tokenPortale });
   assert(riuso.status === 410, 'portale: dopo il parere il token non vale piu (monouso)');
 
+  /* [B3] Revisione a pagamento: smistamento per tipo, pacchetto certificata
+   * con correzioni dei campi e ricomposizione lato server */
+  const profCom = await req('POST', '/api/app/gestione/professionisti',
+    { nome: 'Marco Gialli', ruolo: 'commercialista', email: 'marco@studio.it' }, tok);
+  assert(profCom.status === 200, 'secondo professionista (commercialista) nel registro');
+  const { PDFDocument: PdfLibE2E } = require('../server/node_modules/pdf-lib');
+  const docE2E = await PdfLibE2E.create();
+  const paginaE2E = docE2E.addPage([595.28, 841.89]);
+  docE2E.getForm().createTextField('clausola4').addToPage(paginaE2E);
+  const pdfReale = Buffer.from(await docE2E.save()).toString('base64');
+  const modCert = await req('POST', '/api/app/gestione/modelli', { name: 'Contratto-e2e.pdf', pdfBase64: pdfReale }, tok);
+  assert(modCert.status === 200, 'modello reale con campi compilabili caricato');
+  const spintaCom = await req('POST', '/api/app/gestione/modelli/' + modCert.json().modello.id + '/revisione-richiesta',
+    { tipo: 'commercialista', pacchetto: 'certificata' }, tok);
+  assert(spintaCom.status === 200 && spintaCom.json().richiesta.professionista.nome === 'Marco Gialli'
+    && spintaCom.json().richiesta.pacchetto === 'certificata' && spintaCom.json().richiesta.prezzo === 90,
+    'spinta: l\u2019azienda sceglie solo il tipo, il sistema smista al commercialista col pacchetto certificata (€90)');
+  const spintaNoTipo = await req('POST', '/api/app/gestione/modelli/' + modCert.json().modello.id + '/revisione-richiesta', { pacchetto: 'giudizio' }, tok);
+  assert(spintaNoTipo.status === 400, 'spinta senza tipo -> 400');
+  const tokenCert = /token=([a-f0-9]+)/.exec(spintaCom.json().link)[1];
+  const leggiCert = await req('POST', '/api/revisione-esterna/leggi', { token: tokenCert });
+  assert(leggiCert.status === 200 && leggiCert.json().pacchetto === 'certificata' && leggiCert.json().prezzo === 90,
+    'portale: la richiesta certificata espose pacchetto e prezzo');
+  const certNoBody = await req('POST', '/api/revisione-esterna/revisione-certificata', { token: tokenCert });
+  assert(certNoBody.status === 400, 'revisione certificata senza correzioni ne nota -> 400');
+  const cert = await req('POST', '/api/revisione-esterna/revisione-certificata',
+    { token: tokenCert, note: 'Corretta la clausola 4 secondo art. 1341 c.c.', campi: { clausola4: 'Il terminale di pagamento e ogni 30 giorni' } });
+  assert(cert.status === 200 && cert.json().certificata === true && cert.json().stato === 'approvato'
+    && cert.json().pdfBase64.startsWith('JVBERi') && cert.json().pdfBase64.length > pdfReale.length,
+    'revisione certificata: documento ricomposto con pagina di certificazione e approvato');
+  const listCert = await req('GET', '/api/app/gestione/modelli', null, tok);
+  const certInLista = listCert.json().modelli.find((m) => m.id === modCert.json().modello.id);
+  assert(certInLista && certInLista.stato === 'approvato' && certInLista.revisione.pacchetto === 'certificata'
+    && certInLista.revisione.nome === 'Marco Gialli', 'la revisione certificata arriva in libreria con pacchetto e professionista');
+  const docAgg = await req('GET', '/api/app/gestione/modelli/' + modCert.json().modello.id, null, tok);
+  assert(docAgg.status === 200 && docAgg.buf.length > Buffer.from(pdfReale, 'base64').length, 'il modello ricomposto si scarica con la pagina di certificazione in piu');
+  const riusoCert = await req('POST', '/api/revisione-esterna/leggi', { token: tokenCert });
+  assert(riusoCert.status === 410, 'portale: dopo la revisione certificata il token non vale piu (monouso)');
+
   /* [C] SaaS: envelope con partner da ambiente */
   const noKey = await req('POST', '/api/saas/v1/envelopes', {});
   assert(noKey.status === 401, 'create senza chiave -> 401');
