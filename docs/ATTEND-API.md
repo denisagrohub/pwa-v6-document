@@ -336,3 +336,16 @@ carica i report presenze video e chiude il corso Meet; Formanext (LMS)
 crea 10 corsi via API con media 12 alunni e chiavi di idempotenza, chiude
 i 5 finiti. Il gestore assegna il piano business a entrambe; verifica di
 webhook esatti (13 creata, 6 chiusa), firme per azienda, isolamento, quote.
+
+```bash
+node tests/attestati-pdf.js
+```
+
+Filiera completa degli attestati PDF: due aziende (Umana via ICS con 3
+corsi da 16 corsisti, Formanext via API con 10 corsi da chiudere), tutte
+le 13 sessioni chiuse e OGNI attestato scaricato e validato (168/168:
+200, application/pdf, intestazione %PDF, trailer %%EOF, nome file con
+sessione e corsista); determinismo del doppio scarico (byte identici) e
+PDF distinti tra loro; negativi: chiave valida di un'altra azienda → 404
+sessione_non_trovata, chiave inventata → 401, corsista inesistente → 404,
+sessione ancora aperta → 409.
