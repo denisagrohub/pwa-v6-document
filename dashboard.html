@@ -214,6 +214,8 @@
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
     <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
+    <button class="voce-laterale" data-vai="sec-impostazioni" type="button" id="voce-impostazioni" style="display:none"><span class="ico">⚙️</span><span class="voce-testo">Impostazioni</span></button>
+    <button class="voce-laterale" data-vai="sec-sistema" type="button" id="voce-sistema"><span class="ico">🖥️</span><span class="voce-testo">Sistema</span></button>
     <hr class="laterale-separatore">
     <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
     <button class="voce-laterale" id="menu-aggiorna" type="button"><span class="ico">🔄</span><span class="voce-testo">Aggiorna dati</span></button>
@@ -292,6 +294,18 @@
       <div id="lista-mie-api"></div>
     </section>
 
+    <section class="sezione" id="sec-impostazioni">
+      <div class="intestazione"><h2>⚙️ Impostazioni</h2></div>
+      <p class="vuoto">I dati della tua azienda, il tuo piano e come vuoi ricevere i documenti completati. Le sezioni operative (chiavi API, servizio di revisione) restano nelle loro pagine.</p>
+      <div id="box-impostazioni"></div>
+    </section>
+
+    <section class="sezione" id="sec-sistema">
+      <div class="intestazione"><h2>🖥️ Sistema</h2></div>
+      <p class="vuoto">Configurazione del software V6 Sign: preferenze runtime (notifiche, listini) e fotografia della configurazione strutturale (email, token, Stripe, piani, limiti). Le impostazioni strutturali si cambiano nelle variabili d'ambiente del servizio su Render.</p>
+      <div id="box-sistema"></div>
+    </section>
+
     <section class="sezione">
       <div class="intestazione">
         <h2>📤 Invia documento in firma</h2>
@@ -325,6 +339,8 @@
   var modelli = [], documenti = [], mieApi = [], richieste = [];
   var mieQuota = null;
   var servizioOn = false;
+  var impostazioni = null;
+  var sistema = null;
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -974,6 +990,7 @@
     renderRevisioni();
     renderServizio();
     renderMieApi();
+    if (TENANT) renderImpostazioni(); else renderSistema();
     aggiornaOnboarding();
   }
 
@@ -988,9 +1005,13 @@
       richiedi('/api/app/gestione/documenti').then(leggiJson).then(function (r) { return r.documenti || []; }),
       richiedi('/api/app/gestione/servizio-revisione').then(leggiJson).then(function (r) { servizioOn = !!r.attivo; serviziRevisione = r.prezzi || SERVIZI_REVISIONE_DEFAULT; return null; }).catch(function () { return null; }),
       richiedi('/api/app/gestione/le-mie-api').then(leggiJson).then(function (r) { mieQuota = r.quota || null; return r.mie || []; }).catch(function () { mieQuota = null; return []; }),
-      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; })
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; }),
+      TENANT
+        ? richiedi('/api/app/gestione/impostazioni').then(leggiJson).catch(function () { return null; })
+        : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4];
+      if (TENANT) impostazioni = esiti[5]; else sistema = esiti[5];
       renderTutto();
       stato('');
     }).catch(function (err) {
@@ -1135,6 +1156,129 @@
     $('btn-servizio-toggle').addEventListener('click', toggleServizio);
   }
 
+  /* ── Impostazioni (tenant) e Sistema (operatore) ── */
+
+  function renderImpostazioni() {
+    var el = $('box-impostazioni');
+    if (!el) return;
+    if (!impostazioni) {
+      el.innerHTML = '<p class="vuoto">Impostazioni non disponibili.</p>';
+      return;
+    }
+    var p = impostazioni.piano || {};
+    var n = impostazioni.notifiche || { pdfCompletato: true, copie: [] };
+    var periodo = p.settimana && p.settimana.limite > 0
+      ? esc(p.settimana.usate) + ' / ' + esc(p.settimana.limite) + ' envelope questa settimana'
+      : (p.mese && p.mese.limite > 0 ? esc(p.mese.usate) + ' / ' + esc(p.mese.limite) + ' envelope questo mese' : 'Illimitate');
+    el.innerHTML =
+      '<div class="riga"><div class="principale"><strong>🏢 Dati azienda</strong>' +
+      '<span class="dettaglio">Email dell’account: ' + esc(impostazioni.email) + (impostazioni.registratoIl ? ' · registrata il ' + fmtDate(impostazioni.registratoIl) : '') + '</span>' +
+      '<div style="margin-top:8px"><label>Nome mostrato nei documenti e nelle email<br>' +
+      '<input id="imp-nome" type="text" value="' + esc(impostazioni.nome || '') + '" maxlength="120" style="width:100%;max-width:420px"></label></div></div></div>' +
+      '<div class="riga"><div class="principale"><strong>📈 Piano: ' + esc(PIANO_LABEL[p.piano] || p.piano || '—') + '</strong>' +
+      '<span class="dettaglio">' + periodo + ' · firmatari per envelope: max ' + esc(p.firmatariMax) + '</span>' +
+      '<div style="margin-top:8px"><label>Passa a un piano superiore ' +
+      '<select id="imp-piano" style="max-width:220px"><option value="starter">Starter (20/mese)</option><option value="business">Business (100/mese)</option><option value="enterprise">Enterprise (illimitato)</option></select></label> ' +
+      '<button class="btn mini" id="imp-upgrade" type="button" style="margin-left:6px">💳 Richiedi upgrade</button></div></div></div>' +
+      '<div class="riga"><div class="principale"><strong>📩 Notifiche documento completato</strong>' +
+      '<label style="display:block;margin-top:8px"><input type="checkbox" id="imp-pdf"' + (n.pdfCompletato ? ' checked' : '') + '> Ricevi la tua copia del PDF firmato quando tutte le firme sono apposte</label>' +
+      '<label style="display:block;margin-top:6px">Altri indirizzi in copia (max 5, separati da virgola)<br>' +
+      '<input id="imp-copie" type="text" value="' + esc((n.copie || []).join(', ')) + '" style="width:100%;max-width:420px"></label>' +
+      '<button class="btn mini" id="imp-salva" type="button" style="margin-top:10px">💾 Salva impostazioni</button></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🔐 Sessione</strong>' +
+      '<span class="dettaglio">Il token resta valido fino a 30 giorni su questo dispositivo; per chiudere la sessione usa “Esci”.</span></div></div>';
+    $('imp-salva').addEventListener('click', salvaImpostazioni);
+    $('imp-upgrade').addEventListener('click', upgradePiano);
+  }
+
+  function salvaImpostazioni() {
+    var copie = ($('imp-copie').value || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    stato('⏳ Salvo le impostazioni…');
+    richiedi('/api/app/gestione/impostazioni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie } })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      stato('✅ Impostazioni salvate.');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
+  function upgradePiano() {
+    var piano = $('imp-piano').value;
+    stato('⏳ Preparo la richiesta di upgrade…');
+    richiedi('/api/app/gestione/impostazioni/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piano: piano })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (res.ok && data.url) { location.href = data.url; return; }
+      throw new Error(data.error || 'Upgrade non disponibile');
+    }); }).catch(function (err) {
+      if (err.message === 'sessione scaduta') return;
+      stato('💳 Pagamenti online disattivati: l’upgrade del piano è gestito da V6 Impresa. ' + err.message, true);
+    });
+  }
+
+  function renderSistema() {
+    var el = $('box-sistema');
+    if (!el) return;
+    if (!sistema || !sistema.configurazione) {
+      el.innerHTML = '<p class="vuoto">Configurazione di sistema non disponibile.</p>';
+      return;
+    }
+    var c = sistema.configurazione;
+    var pr = c.prezziRevisione || {};
+    var righeConf = [
+      ['Email amministrazione', c.emailNotifiche || '—'],
+      ['SMTP', (c.smtp && c.smtp.pronto ? '✅ pronto' : '❌ non configurato') + ((c.smtp && c.smtp.host) ? ' (' + esc(c.smtp.host) + ')' : '')],
+      ['Login operatore', (c.login && c.login.email ? esc(c.login.email) + ' · token ' + esc(c.login.tokenGiorni) + ' giorni · codice email ' + esc(c.login.ttlCodiceMin) + ' min' + (c.login.totp ? ' · TOTP attivo' : '') : '—')],
+      ['Stripe', (c.stripe && c.stripe.configurato ? '✅ configurato' : '⛔ spento (pagamenti gestiti fuori dal software)')],
+      ['Partner da ambiente', c.partnerEnv ? '✅ configurato' : '❌ no'],
+      ['Chiavi API gratuite', 'max ' + esc(c.chiaviMaxGratuita)],
+      ['Limiti', esc(c.limiti && c.limiti.modelli) + ' modelli · max ' + esc(c.limiti && c.limiti.firmatariPerEnvelope) + ' firmatari per envelope']
+    ].map(function (r) { return '<span class="dettaglio"><strong>' + r[0] + ':</strong> ' + r[1] + '</span>'; }).join('<br>');
+    var pianiTxt = Object.keys(c.piani || {}).map(function (k) {
+      var p = c.piani[k];
+      return esc(k) + ': ' + (p.envelopeSettimana > 0 ? p.envelopeSettimana + '/sett' : (p.envelopeMese > 0 ? p.envelopeMese + '/mese' : 'illimitato')) + ', ' + p.firmatariMax + ' firmatari';
+    }).join(' · ');
+    el.innerHTML =
+      '<div class="riga"><div class="principale"><strong>⚙️ Preferenze runtime</strong>' +
+      '<label style="display:block;margin-top:8px">Email di amministrazione per le notifiche (vuoto = INVITE_NOTIFY_EMAIL)<br>' +
+      '<input id="sys-email" type="text" value="' + esc(c.emailNotifiche || '') + '" style="width:100%;max-width:420px"></label>' +
+      '<label style="display:block;margin-top:6px"><input type="checkbox" id="sys-copia"' + (c.copiaV6 ? ' checked' : '') + '> Copia V6 sui documenti completati senza azienda tenant</label>' +
+      '<div style="margin-top:8px"><strong class="dettaglio">Listini revisione (€)</strong><br>' +
+      '<label>Giudizio — commercialista <input id="sys-gc" type="number" min="0" value="' + esc(pr.giudizio && pr.giudizio.commercialista) + '" style="width:90px"></label> ' +
+      '<label>avvocato <input id="sys-ga" type="number" min="0" value="' + esc(pr.giudizio && pr.giudizio.avvocato) + '" style="width:90px"></label><br>' +
+      '<label>Certificata — commercialista <input id="sys-cc" type="number" min="0" value="' + esc(pr.certificata && pr.certificata.commercialista) + '" style="width:90px"></label> ' +
+      '<label>avvocato <input id="sys-ca" type="number" min="0" value="' + esc(pr.certificata && pr.certificata.avvocato) + '" style="width:90px"></label></div>' +
+      '<button class="btn mini" id="sys-salva" type="button" style="margin-top:10px">💾 Salva preferenze</button></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🧱 Configurazione strutturale (sola lettura)</strong>' + righeConf +
+      '<span class="dettaglio"><strong>Piani:</strong> ' + pianiTxt + '</span></div></div>';
+    $('sys-salva').addEventListener('click', salvaSistema);
+  }
+
+  function salvaSistema() {
+    stato('⏳ Salvo le preferenze di sistema…');
+    richiedi('/api/app/gestione/sistema', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emailNotifiche: $('sys-email').value.trim(),
+        copiaV6: $('sys-copia').checked,
+        prezziRevisione: {
+          giudizio: { commercialista: Number($('sys-gc').value), avvocato: Number($('sys-ga').value) },
+          certificata: { commercialista: Number($('sys-cc').value), avvocato: Number($('sys-ca').value) }
+        }
+      })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      stato('✅ Preferenze di sistema salvate.');
+      carica();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+
   /* Onboarding: checklist a 3 passi per l'azienda appena registrata, visibile
    * finche' libreria e archivio sono vuoti; ogni passo si spunta da solo. */
   function aggiornaOnboarding() {
@@ -1219,17 +1363,19 @@
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
-  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api'];
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
-    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-servizio', 'sec-api'];
+    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
+    var voceImp = $('voce-impostazioni');
+    if (voceImp) voceImp.style.display = '';
     ['sec-libreria', 'sec-revisioni'].forEach(function (id) {
       var voce = document.querySelector('.voce-laterale[data-vai="' + id + '"]');
       if (voce) voce.style.display = 'none';
       var sec = document.getElementById(id);
       if (sec) sec.style.display = 'none';
     });
-    ['link-classica', 'link-classica-testa'].forEach(function (id) {
+    ['link-classica', 'link-classica-testa', 'voce-sistema'].forEach(function (id) {
       var el = $(id);
       if (el) el.style.display = 'none';
     });

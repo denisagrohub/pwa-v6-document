@@ -23,6 +23,8 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-modelli.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-saas-envelope.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-professionisti.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-richieste-revisione.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
@@ -402,6 +404,33 @@ function assert(cond, msg) {
   assert(chiaveAz.status === 200 && chiaveAz.json().apiKey.startsWith('v6sk_'), 'il tenant crea la sua seconda chiave API (tetto 2 del gratuito)');
   const chiaveAz3 = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l. 3' }, tokAz);
   assert(chiaveAz3.status === 403, 'terza chiave del tenant -> 403 (tetto gratuito vale anche per lui)');
+
+  /* Impostazioni azienda (pagina del tenant) e Sistema (pagina dell'operatore). */
+  const impGet = await req('GET', '/api/app/gestione/impostazioni', null, tokAz);
+  assert(impGet.status === 200 && impGet.json().nome === 'Antonio E2E S.r.l.' && impGet.json().email === 'antonio@azienda-e2e.it'
+    && impGet.json().notifiche.pdfCompletato === true,
+    'impostazioni del tenant: nome dalla registrazione, email e notifica pdf attiva di default');
+  const impPost = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: ['amministrazione@antonio-e2e.it'] } }, tokAz);
+  assert(impPost.status === 200 && impPost.json().nome === 'Antonio srl' && impPost.json().notifiche.copie[0] === 'amministrazione@antonio-e2e.it',
+    'il tenant salva nome e copia email nelle sue impostazioni');
+  const impPostBad = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: ['antonio@azienda-e2e.it'] } }, tokAz);
+  assert(impPostBad.status === 400, 'copia email uguale alla propria -> 400');
+  const checkoutAz = await req('POST', '/api/app/gestione/impostazioni/checkout', { piano: 'starter' }, tokAz);
+  assert(checkoutAz.status === 503, 'upgrade del tenant con Stripe spento -> 503');
+  const impOp = await req('GET', '/api/app/gestione/impostazioni', null, tok);
+  assert(impOp.status === 403, 'pagina impostazioni per l\u2019operatore -> 403 (usa la console classica)');
+  const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);
+  assert(sysGet.status === 200 && sysGet.json().configurazione.smtp.pronto === false
+    && sysGet.json().configurazione.prezziRevisione.certificata.commercialista === 90,
+    'sistema per l\u2019operatore: SMTP spento in e2e e prezzi di default');
+  const sysPost = await req('POST', '/api/app/gestione/sistema', { emailNotifiche: 'ops@v6e2e.it', copiaV6: true, prezziRevisione: { giudizio: { commercialista: 25, avvocato: 35 }, certificata: { commercialista: 100, avvocato: 120 } } }, tok);
+  assert(sysPost.status === 200 && sysPost.json().configurazione.emailNotifiche === 'ops@v6e2e.it',
+    'l\u2019operatore salva email di amministrazione e listino revisione');
+  const revOp = await req('GET', '/api/app/gestione/revisioni', null, tok);
+  assert(revOp.status === 200 && revOp.json().servizi.certificata.commercialista === 100,
+    'il listino runtime si riflette nel registro revisioni (prezzo sovrascritto)');
+  const sysAz = await req('GET', '/api/app/gestione/sistema', null, tokAz);
+  assert(sysAz.status === 403, 'pagina sistema per il tenant -> 403');
 
   console.log('\nE2E OK: ' + passati + ' verifiche superate');
   srv.kill();

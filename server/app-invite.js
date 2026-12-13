@@ -528,7 +528,11 @@ function createRichiesteRevisioneStore(clock) {
       }
       const gg = Number(giorni) > 0 ? Number(giorni) : RICHIESTA_REVISIONE_GIORNI;
       const pacchetto = REVISIONE_PACCHETTI.includes(extra && extra.pacchetto) ? extra.pacchetto : 'giudizio';
-      const prezzo = (REVISIONE_PREZZI[pacchetto] && REVISIONE_PREZZI[pacchetto][professionista.ruolo]) || 0;
+      /* Il prezzo lo passa chi crea la richiesta: cosi' il gestore puo'
+       * aggiornare i listini a runtime senza toccare l'env. */
+      const prezzo = Number.isFinite(extra && extra.prezzo)
+        ? extra.prezzo
+        : ((REVISIONE_PREZZI[pacchetto] && REVISIONE_PREZZI[pacchetto][professionista.ruolo]) || 0);
       const token = crypto.randomBytes(24).toString('hex');
       const rec = {
         id: crypto.randomBytes(6).toString('hex'),

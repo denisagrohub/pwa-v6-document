@@ -564,7 +564,15 @@ function soloOperatore(req, res) {
 function emailRegistrata(email) {
   const mail = String(email || '').trim().toLowerCase();
   if (!mail) return null;
-  return saasRegistrazioni.list().find((r) => String(r.email || '').trim().toLowerCase() === mail && r.stato === 'attiva') || null;
+  /* Se l'azienda ha piu' chiavi API (una registrazione per chiave), quella di
+   * riferimento e' la prima: le successive sono chiavi aggiuntive, non una
+   * nuova azienda. */
+  let prima = null;
+  for (const r of saasRegistrazioni.list()) {
+    if (String(r.email || '').trim().toLowerCase() === mail && r.stato === 'attiva'
+      && (!prima || r.createdAt < prima.createdAt)) prima = r;
+  }
+  return prima;
 }
 
 /* Owner dei modelli per chi chiama: l'azienda tenant vede solo la sua
@@ -762,7 +770,7 @@ async function handleGestioneProfessionistaRimozione(req, res, id) {
 async function handleGestioneRevisioni(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
-  return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista(), servizi: invite.REVISIONE_PREZZI });
+  return sendJson(res, 200, { ok: true, richieste: richiesteRevisione.lista(), servizi: sistemaPrezzi() });
 }
 
 /* Attivazione del servizio di revisione per l'azienda che ha effettuato
@@ -775,7 +783,7 @@ async function handleGestioneServizioRevisione(req, res) {
     return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
   }
   if (req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, attivo: servizioAttivo(mailAzienda), prezzi: invite.REVISIONE_PREZZI });
+    return sendJson(res, 200, { ok: true, attivo: servizioAttivo(mailAzienda), prezzi: sistemaPrezzi() });
   }
   let payload;
   try {
@@ -788,6 +796,161 @@ async function handleGestioneServizioRevisione(req, res) {
   salvaServizioRevisione();
   console.log('Gestione V6 Sign: servizio revisione professionale ' + (attivo ? 'ATTIVATO' : 'disattivato') + ' per ' + mailAzienda);
   return sendJson(res, 200, { ok: true, attivo });
+}
+
+/* Impostazioni della dashboard azienda: pagina del tenant (l'operatore usa la
+ * console classica). Dati azienda, piano attivo con upgrade, notifiche. */
+async function handleGestioneImpostazioni(req, res) {
+  if (!accessOk(req, res)) return;
+  const mailAzienda = emailAzienda(req);
+  if (!isTenant(req) || !mailAzienda) {
+    return sendJson(res, 403, { ok: false, error: 'Pagina riservata alle aziende registrate: l\u2019amministrazione V6 usa la console classica' });
+  }
+  if (req.method === 'GET') {
+    const imp = impostazioniDi(mailAzienda);
+    const reg = emailRegistrata(mailAzienda);
+    return sendJson(res, 200, {
+      ok: true,
+      email: mailAzienda,
+      nome: imp.nome || (reg ? reg.azienda : ''),
+      registratoIl: reg ? reg.createdAt : null,
+      piano: usoQuotaAzienda(mailAzienda),
+      piani: saas.PIANI,
+      notifiche: imp.notifiche
+    });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const imp = impostazioniDi(mailAzienda);
+  const not = (payload && payload.notifiche) || {};
+  const nome = String(payload && payload.nome != null ? payload.nome : imp.nome).trim();
+  if (nome.length > 120) {
+    return sendJson(res, 400, { ok: false, error: 'Nome azienda troppo lungo (max 120 caratteri)' });
+  }
+  const pdfCompletato = typeof not.pdfCompletato === 'boolean' ? not.pdfCompletato : imp.notifiche.pdfCompletato;
+  const grezze = Array.isArray(not.copie) ? not.copie : imp.notifiche.copie;
+  const copie = [...new Set(grezze.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))];
+  if (copie.length > 5) {
+    return sendJson(res, 400, { ok: false, error: 'Massimo 5 indirizzi in copia' });
+  }
+  for (const c of copie) {
+    if (!login.validEmail(c)) {
+      return sendJson(res, 400, { ok: false, error: 'Email in copia non valida: ' + c });
+    }
+    if (c === mailAzienda) {
+      return sendJson(res, 400, { ok: false, error: 'La tua email riceve gia\u2019 il documento: aggiungi solo indirizzi diversi' });
+    }
+  }
+  impostazioniAziende[mailAzienda] = { nome, notifiche: { pdfCompletato, copie }, aggiornatoIl: Date.now() };
+  salvaImpostazioni();
+  console.log('Impostazioni azienda aggiornate per ' + mailAzienda);
+  return sendJson(res, 200, { ok: true, nome, notifiche: { pdfCompletato, copie } });
+}
+
+/* Upgrade di piano dalla dashboard azienda: l'azienda sceglie il piano, il
+ * checkout Stripe parte sulla sua registrazione (senza Stripe resta 503). */
+async function handleGestioneImpostazioniCheckout(req, res) {
+  if (!accessOk(req, res)) return;
+  const mailAzienda = emailAzienda(req);
+  if (!isTenant(req) || !mailAzienda) {
+    return sendJson(res, 403, { ok: false, error: 'Pagina riservata alle aziende registrate' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const piano = String((payload && payload.piano) || '').trim().toLowerCase();
+  if (!saas.PIANI[piano] || piano === 'gratuita') {
+    return sendJson(res, 400, { ok: false, error: 'Scegli un piano a pagamento (starter, business o enterprise)' });
+  }
+  const reg = emailRegistrata(mailAzienda);
+  if (!reg) {
+    return sendJson(res, 404, { ok: false, error: 'Registrazione azienda non trovata' });
+  }
+  const origine = baseAppUrl(req) + '/dashboard';
+  const esito = await stripeBilling.creaCheckout({ piano, partnerId: reg.partnerId, email: mailAzienda, successoUrl: origine, cancelUrl: origine });
+  if (!esito.ok) return sendJson(res, esito.stato || 502, { ok: false, error: esito.error });
+  console.log('Impostazioni: checkout ' + piano + ' aperto per ' + mailAzienda);
+  return sendJson(res, 200, { ok: true, url: esito.url });
+}
+
+/* Impostazioni di sistema (solo operatore): fotografia della configurazione
+ * software del server + preferenze runtime (email di amministrazione, copia
+ * V6, listini revisione). */
+async function handleGestioneSistema(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') {
+    return sendJson(res, 200, {
+      ok: true,
+      configurazione: {
+        emailNotifiche: sistemaNotificaEmail(),
+        copiaV6: sistemaCopiaV6(),
+        prezziRevisione: sistemaPrezzi(),
+        smtp: { pronto: EMAIL_READY, from: SMTP_FROM || '', host: SMTP_HOST || '' },
+        login: { email: APP_LOGIN_EMAIL || '', tokenGiorni: APP_TOKEN_DAYS, ttlCodiceMin: Math.round(emailCodeStore.ttlMs / 60000), totp: !!totpVerifier },
+        stripe: { configurato: stripeBilling.configurato(), piani: stripeBilling.prezziDisponibili() },
+        partnerEnv: saasPartners.configured(),
+        piani: saas.PIANI,
+        chiaviMaxGratuita: saas.CHIAVI_MAX_GRATUITA,
+        limiti: { modelli: modelStore.MAX, firmatariPerEnvelope: invite.SEQ_MAX }
+      },
+      storage: Object.assign(signedStore.sizes(), { modelli: modelStore.list().length, envelope: saasEnvelopes.sizes().envelopes }),
+      webhook: Object.assign({ inCoda: saasWebhookQueue.size() }, webhookStats),
+      email: emailStats
+    });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (payload && payload.emailNotifiche !== undefined) {
+    const e = String(payload.emailNotifiche || '').trim().toLowerCase();
+    if (e && !login.validEmail(e)) {
+      return sendJson(res, 400, { ok: false, error: 'Email di amministrazione non valida: ' + e });
+    }
+    impostazioniSistema.emailNotifiche = e;
+  }
+  if (payload && payload.copiaV6 !== undefined) {
+    impostazioniSistema.copiaV6 = !!payload.copiaV6;
+  }
+  if (payload && payload.prezziRevisione !== undefined) {
+    const o = payload.prezziRevisione;
+    if (typeof o !== 'object' || !o || Array.isArray(o)) {
+      return sendJson(res, 400, { ok: false, error: 'prezziRevisione non valido' });
+    }
+    const base = invite.REVISIONE_PREZZI;
+    const nuovo = {};
+    for (const pk of Object.keys(base)) {
+      nuovo[pk] = {};
+      for (const r of Object.keys(base[pk])) {
+        const v = Number(o[pk] && o[pk][r]);
+        if (!Number.isFinite(v) || v < 0) {
+          return sendJson(res, 400, { ok: false, error: 'Prezzo non valido per ' + pk + '/' + r });
+        }
+        nuovo[pk][r] = v;
+      }
+    }
+    impostazioniSistema.prezziRevisione = nuovo;
+  }
+  salvaImpostazioniSistema();
+  console.log('Impostazioni di sistema aggiornate (operatore V6)');
+  return sendJson(res, 200, {
+    ok: true,
+    configurazione: {
+      emailNotifiche: sistemaNotificaEmail(),
+      copiaV6: sistemaCopiaV6(),
+      prezziRevisione: sistemaPrezzi()
+    }
+  });
 }
 
 async function handleGestioneModelloSpintaRevisione(req, res, id) {
@@ -823,7 +986,8 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
         ? 'Professionista non trovato o disattivato'
         : 'Nessun ' + tipo + ' partner attivo: aggiungilo nella sezione Professionisti' });
   }
-  const creata = richiesteRevisione.crea(rec.id, prof, null, { pacchetto });
+  const prezziSistema = sistemaPrezzi();
+  const creata = richiesteRevisione.crea(rec.id, prof, null, { pacchetto, prezzo: (prezziSistema[pacchetto] && prezziSistema[pacchetto][prof.ruolo]) });
   if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
   salvaRichiesteRevisione();
   const link = baseAppUrl(req) + '/revisione.html?token=' + creata.token;
@@ -1838,6 +2002,7 @@ async function assembleFinal(docSha, docName) {
     if (EMAIL_READY) {
       let emailTenant = null;
       let nomeTenant = null;
+      let copieTenant = [];
       if (saasEnvFinale) {
         const pid = saasEnvFinale.partnerId || '';
         if (pid.startsWith('azienda:')) {
@@ -1851,10 +2016,19 @@ async function assembleFinal(docSha, docName) {
             nomeTenant = reg.azienda;
           }
         }
+        if (emailTenant) {
+          const impTenant = impostazioniDi(emailTenant);
+          if (impTenant.nome) nomeTenant = impTenant.nome;
+          /* La copia all'azienda e' sua: se la spegne, resta solo ai firmatari. */
+          copieTenant = impTenant.notifiche.pdfCompletato
+            ? impTenant.notifiche.copie
+            : [];
+        }
       }
       const dest = [...new Set(signedStore.signers(docSha).map((s) => s.email)
-        .concat(emailTenant ? [emailTenant] : [])
-        .concat(!emailTenant && INVITE_NOTIFY_EMAIL ? [INVITE_NOTIFY_EMAIL] : []))];
+        .concat(emailTenant && saasEnvFinale ? (impostazioniDi(emailTenant).notifiche.pdfCompletato ? [emailTenant] : []) : [])
+        .concat(copieTenant)
+        .concat(!emailTenant && sistemaCopiaV6() && sistemaNotificaEmail() ? [sistemaNotificaEmail()] : []))];
       const perChi = nomeTenant ? ' per ' + nomeTenant : '';
       const safe = invite.safePdfFilename((docName || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
       try {
@@ -2274,6 +2448,21 @@ function servizioAttivo(email) {
   return !!(rec && rec.attivo);
 }
 
+/* Impostazioni della dashboard azienda (per tenant, per email): nome di
+ * esercizio e preferenze di notifica del documento completato. */
+const IMPOSTAZIONI_FILE = 'v6-sign-impostazioni.json';
+let impostazioniAziende = persist.leggiJson(IMPOSTAZIONI_FILE) || {};
+if (typeof impostazioniAziende !== 'object' || Array.isArray(impostazioniAziende) || !impostazioniAziende) impostazioniAziende = {};
+function salvaImpostazioni() { persist.salvaJsonAtomico(IMPOSTAZIONI_FILE, impostazioniAziende); }
+function impostazioniDi(email) {
+  const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
+  const copie = (rec.notifiche && Array.isArray(rec.notifiche.copie)) ? rec.notifiche.copie : [];
+  return {
+    nome: typeof rec.nome === 'string' ? rec.nome : '',
+    notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie }
+  };
+}
+
 /* Billing Stripe (Checkout + webhook): senza env resta spento e l'API
  * risponde 503 con istruzioni. I prezzi live sono i price ID Stripe. */
 const stripeBilling = saas.createStripeBilling({
@@ -2344,6 +2533,32 @@ function salvaIndiceModelli() {
 }
 caricaModelli();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
+
+/* Impostazioni di sistema del gestore (operatore V6): notifiche e listini
+ * revisione modificabili a runtime; la configurazione strutturale (SMTP,
+ * segreti, partner da env, piani) resta via variabili d'ambiente su Render. */
+const SISTEMA_FILE = 'v6-sign-impostazioni-sistema.json';
+let impostazioniSistema = persist.leggiJson(SISTEMA_FILE) || {};
+if (typeof impostazioniSistema !== 'object' || Array.isArray(impostazioniSistema) || !impostazioniSistema) impostazioniSistema = {};
+function salvaImpostazioniSistema() { persist.salvaJsonAtomico(SISTEMA_FILE, impostazioniSistema); }
+function sistemaNotificaEmail() {
+  const e = String(impostazioniSistema.emailNotifiche || '').trim().toLowerCase();
+  return e || INVITE_NOTIFY_EMAIL || '';
+}
+function sistemaCopiaV6() { return impostazioniSistema.copiaV6 !== false; }
+function sistemaPrezzi() {
+  const base = JSON.parse(JSON.stringify(invite.REVISIONE_PREZZI));
+  const o = impostazioniSistema.prezziRevisione || {};
+  for (const pk of Object.keys(base)) {
+    if (o[pk] && typeof o[pk] === 'object') {
+      for (const r of Object.keys(base[pk])) {
+        const v = Number(o[pk][r]);
+        if (Number.isFinite(v) && v >= 0) base[pk][r] = v;
+      }
+    }
+  }
+  return base;
+}
 
 /* V6 Chat (chat agenti): homeserver, bot per il registro dei ruoli e shared
  * secret per creare gli account esterni delle controparti. */
@@ -3733,6 +3948,15 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/servizio-revisione' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneServizioRevisione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/impostazioni' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneImpostazioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/impostazioni/checkout' && req.method === 'POST') {
+    return handleGestioneImpostazioniCheckout(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/sistema' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneSistema(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
