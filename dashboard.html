@@ -228,6 +228,18 @@
     .kpi strong { font-size: 22px; }
     body.menu-aperto { overflow: hidden; }
   }
+  .terminale {
+    background: #070d1a; border: 1px solid rgba(255,255,255,.12); border-radius: 12px;
+    color: #c8d6e5; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 14px; margin-top: 12px; max-height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  }
+  .terminale .riga-log { display: block; }
+  .terminale .ora { color: #5c6f8a; }
+  .terminale .lv-warn { color: #e6b45c; }
+  .terminale .lv-error { color: #ff7b72; }
+  .terminale .lv-log { color: #c8d6e5; }
+  .dev-stato { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; }
+  .dev-filtri { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
   @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } .finestra { padding: 16px 14px 22px; } }
   @supports (padding: max(0px)) { .laterale { padding-bottom: max(18px, env(safe-area-inset-bottom)); } }
 </style>
@@ -243,6 +255,7 @@
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
     <button class="voce-laterale" data-vai="sec-impostazioni" type="button" id="voce-impostazioni" style="display:none"><span class="ico">⚙️</span><span class="voce-testo">Impostazioni</span></button>
     <button class="voce-laterale" data-vai="sec-sistema" type="button" id="voce-sistema"><span class="ico">🖥️</span><span class="voce-testo">Sistema</span></button>
+    <button class="voce-laterale" data-vai="sec-sviluppatore" type="button" id="voce-sviluppatore"><span class="ico">🧑‍💻</span><span class="voce-testo">Sviluppatore</span></button>
     <hr class="laterale-separatore">
     <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
     <button class="voce-laterale" id="menu-aggiorna" type="button"><span class="ico">🔄</span><span class="voce-testo">Aggiorna dati</span></button>
@@ -327,6 +340,23 @@
       <div id="box-impostazioni"></div>
     </section>
 
+    <section class="sezione" id="sec-sviluppatore">
+      <div class="intestazione">
+        <h2>🧑‍💻 Sviluppatore</h2>
+        <div style="display:flex;gap:6px">
+          <button class="btn mini" id="dev-ricarica" type="button">🔄 Ricarica</button>
+          <button class="btn mini ghost" id="dev-pausa" type="button">⏸ Pausa</button>
+        </div>
+      </div>
+      <p class="vuoto">Terminale del server: log in tempo reale, avvisi, errori e stato del processo. Sola lettura — il registro circolare vive in memoria e riparte vuoto a ogni riavvio (il log persistente resta quello della piattaforma).</p>
+      <div class="dev-stato dettaglio" id="dev-stato"></div>
+      <div class="dev-filtri">
+        <button class="btn mini" id="dev-tutti" type="button">Tutto</button>
+        <button class="btn mini ghost" id="dev-errori" type="button">Solo avvisi ed errori</button>
+      </div>
+      <pre class="terminale" id="dev-log" aria-live="polite">⏳ Collego il terminale…</pre>
+    </section>
+
     <section class="sezione" id="sec-sistema">
       <div class="intestazione"><h2>🖥️ Sistema</h2></div>
       <p class="vuoto">Configurazione del software V6 Sign: preferenze runtime (notifiche, listini) e fotografia della configurazione strutturale (email, token, Stripe, piani, limiti). Le impostazioni strutturali si cambiano nelle variabili d'ambiente del servizio su Render.</p>
@@ -356,6 +386,7 @@
     V6 Sign · firme con valore legale · <a href="/myv6sign">My V6 Sign</a> · <a href="/partner.html">Sign as a Service</a>
   </footer>
 
+<script src="/qrcode-generator.js"></script>
 <script>
 (function () {
   'use strict';
@@ -997,7 +1028,7 @@
     richiedi('/api/app/gestione/documenti/invia', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, pdfBase64: wizardPdfBase64, parti: parti })
+      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, pdfBase64: wizardPdfBase64, parti: parti, modelloId: wizardModello ? wizardModello.id : undefined })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       btn.disabled = false;
       if (!res.ok) { $('wz-esito').textContent = '❌ ' + (data.error || 'Invio non riuscito'); return; }
@@ -1226,6 +1257,7 @@
     }
     var p = impostazioni.piano || {};
     var n = impostazioni.notifiche || { pdfCompletato: true, copie: [] };
+    var cs = impostazioni.consegna || { pdfNelWebhook: false };
     var periodo = p.settimana && p.settimana.limite > 0
       ? esc(p.settimana.usate) + ' / ' + esc(p.settimana.limite) + ' envelope questa settimana'
       : (p.mese && p.mese.limite > 0 ? esc(p.mese.usate) + ' / ' + esc(p.mese.limite) + ' envelope questo mese' : 'Illimitate');
@@ -1244,10 +1276,22 @@
       '<label style="display:block;margin-top:6px">Altri indirizzi in copia (max 5, separati da virgola)<br>' +
       '<input id="imp-copie" type="text" value="' + esc((n.copie || []).join(', ')) + '" style="width:100%;max-width:420px"></label>' +
       '<button class="btn mini" id="imp-salva" type="button" style="margin-top:10px">💾 Salva impostazioni</button></div></div>' +
-      '<div class="riga"><div class="principale"><strong>🔐 Sessione</strong>' +
-      '<span class="dettaglio">Il token resta valido fino a 30 giorni su questo dispositivo; per chiudere la sessione usa “Esci”.</span></div></div>';
+'<div class="riga"><div class="principale"><strong>📤 Consegna documento completato (API)</strong>' +
+      '<label style="display:block;margin-top:8px"><input type="checkbox" id="imp-consegna-pdf"' + (cs.pdfNelWebhook ? ' checked' : '') + '> Allega il PDF firmato (base64) al webhook <code>envelope.completa</code></label>' +
+      '<span class="dettaglio">Se disattivato, le piattaforme collegate scaricano il PDF firmato con <code>GET /api/saas/v1/envelopes/:id/document</code>. L\u2019endpoint è sempre attivo: questa opzione aggiunge solo la copia in linea nel webhook.</span>' +
+      '</div></div>' +
+      '<div class="riga"><div class="principale"><strong>🔐 Accesso con authenticator (2FA)</strong>' +
+      '<div id="totp-widget" style="margin-top:8px"><span class="dettaglio">Verifico…</span></div></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🔑 Sessione</strong>' +
+      '<span class="dettaglio">Il token resta valido 7 giorni su questo dispositivo; per chiudere la sessione usa “Esci”.</span></div></div>';
     $('imp-salva').addEventListener('click', salvaImpostazioni);
     $('imp-upgrade').addEventListener('click', upgradePiano);
+    caricaTotp('totp-widget');
+  }
+
+  function impConsegnaPdf() {
+    var cb = document.getElementById('imp-consegna-pdf');
+    return cb ? cb.checked : false;
   }
 
   function salvaImpostazioni() {
@@ -1256,7 +1300,7 @@
     richiedi('/api/app/gestione/impostazioni', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie } })
+      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie }, consegna: { pdfNelWebhook: impConsegnaPdf() } })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
       stato('✅ Impostazioni salvate.');
@@ -1315,11 +1359,90 @@
       '<button class="btn mini" id="sys-salva" type="button" style="margin-top:10px">💾 Salva preferenze</button></div></div>' +
       '<div class="riga"><div class="principale"><strong>🧱 Configurazione strutturale (sola lettura)</strong>' + righeConf +
       '<span class="dettaglio"><strong>Piani:</strong> ' + pianiTxt + '</span></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🛡️ Audit di sistema</strong>' +
+      '<span class="dettaglio" id="audit-stato">Verifico la catena…</span>' +
+      '<span class="dettaglio" id="audit-ultime" style="display:block;margin-top:6px"></span></div></div>' +
       '<div class="riga"><div class="principale"><strong>🚪 Sessioni</strong>' +
       '<span class="dettaglio">Revoca immediata di <strong>tutti</strong> i token attivi (operatore e aziende): dopo la revoca ogni dispositivo deve rifare l\'accesso. Azione di emergenza, ad esempio in caso di furto di un dispositivo.</span>' +
-      '<button class="btn mini" id="sys-revoca" type="button" style="margin-top:10px">🚪 Esci da tutti i dispositivi</button></div></div>';
+      '<button class="btn mini" id="sys-revoca" type="button" style="margin-top:10px">🚪 Esci da tutti i dispositivi</button></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🔐 Accesso con authenticator (2FA)</strong>' +
+      '<div id="totp-widget" style="margin-top:8px"><span class="dettaglio">Verifico…</span></div></div></div>';
     $('sys-salva').addEventListener('click', salvaSistema);
     $('sys-revoca').addEventListener('click', revocaSessioni);
+    caricaTotp('totp-widget');
+    caricaAudit();
+  }
+
+  function caricaAudit() {
+    richiedi('/api/app/gestione/audit/verifica')
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Audit non disponibile');
+        var integrita = data.integrita || {};
+        var stato = $('audit-stato');
+        if (!stato) return;
+        stato.innerHTML = integrita.ok
+          ? '<strong>' + esc(String(integrita.totale)) + ' voci</strong> · catena di hash ✔ integra (append-only, nessuna manomissione rilevata)'
+          : '<strong style="color:#c0392b">⚠ Catena compromessa dalla voce ' + esc(String(integrita.rottaA)) + '</strong>: possibile manomissione del registro';
+        return richiedi('/api/app/gestione/audit?n=5');
+      }); }).then(function (res) { if (!res) return;
+        return leggiJson(res).then(function (data) {
+          var box = $('audit-ultime');
+          if (!box || !data.voci) return;
+          box.innerHTML = 'Ultime voci:<br>' + data.voci.slice().reverse().map(function (v) {
+            var quando = v.ts ? new Date(v.ts).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
+            return '· <strong>' + esc(v.azione) + '</strong> — ' + esc(v.attore) + ' — ' + esc(quando);
+          }).join('<br>');
+        });
+      }).catch(function (err) { if (err.message !== 'sessione scaduta') {
+        var stato = $('audit-stato');
+        if (stato) stato.textContent = 'Audit non disponibile: ' + err.message;
+      } });
+  }
+
+  /* Pagina Sviluppatore: terminale del server (solo amministrazione V6).
+   * Auto-aggiornamento ogni 5 secondi, pausa manuale, filtro problemi. */
+  var devPausa = false, devErrori = false, devTimer = null;
+  function caricaSviluppatore() {
+    richiedi('/api/app/gestione/sviluppatore?n=300' + (devErrori ? '&errori=1' : ''))
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Terminale non disponibile');
+        var st = data.stato || {};
+        var statoBox = $('dev-stato');
+        if (statoBox) {
+          var up = st.uptimeSec >= 86400 ? Math.floor(st.uptimeSec / 86400) + 'g ' + Math.floor((st.uptimeSec % 86400) / 3600) + 'h'
+            : st.uptimeSec >= 3600 ? Math.floor(st.uptimeSec / 3600) + 'h ' + Math.floor((st.uptimeSec % 3600) / 60) + 'm'
+            : Math.floor(st.uptimeSec / 60) + 'm ' + (st.uptimeSec % 60) + 's';
+          statoBox.innerHTML = '<span>\u23F1 Uptime: <strong>' + esc(up) + '</strong></span>' +
+            '<span>\u{1F4BE} Memoria: <strong>' + esc(st.memoriaMb) + ' MB</strong> (heap ' + esc(st.heapMb) + ' MB)</span>' +
+            '<span>\u2699 Node ' + esc(st.nodo) + '</span>' +
+            '<span>\u{1F9EE} ' + esc(st.voci) + ' righe nel registro (tetto ' + esc(st.tetto) + ')</span>';
+        }
+        var box = $('dev-log');
+        if (!box) return;
+        var vicinaAlFondo = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        box.innerHTML = (data.log || []).map(function (v) {
+          var quando = v.ts ? new Date(v.ts).toLocaleTimeString('it-IT', { hour12: false }) : '--:--:--';
+          var lv = v.livello === 'error' ? 'error' : (v.livello === 'warn' ? 'warn' : 'log');
+          var etichetta = lv === 'error' ? 'ERR ' : (lv === 'warn' ? 'WARN' : 'log');
+          return '<span class="riga-log"><span class="ora">[' + esc(quando) + ']</span> <span class="lv-' + lv + '">' + etichetta + ' ' + esc(v.testo) + '</span></span>';
+        }).join('\n') || 'Nessuna riga nel registro.';
+        if (vicinaAlFondo) box.scrollTop = box.scrollHeight;
+      }); }).catch(function (err) {
+        if (err.message === 'sessione scaduta') return;
+        var box = $('dev-log');
+        if (box) box.textContent = 'Terminale non disponibile: ' + err.message;
+      });
+  }
+  function impostaFiltriDev() {
+    var t = $('dev-tutti'), e = $('dev-errori');
+    if (t) t.className = 'btn mini' + (devErrori ? ' ghost' : '');
+    if (e) e.className = 'btn mini' + (devErrori ? '' : ' ghost');
+  }
+  function avviaDevTimer() {
+    if (devTimer) clearInterval(devTimer);
+    devTimer = setInterval(function () {
+      if (!devPausa && location.hash === '#sviluppatore') caricaSviluppatore();
+    }, 5000);
   }
 
   function salvaSistema() {
@@ -1340,6 +1463,77 @@
       stato('✅ Preferenze di sistema salvate.');
       carica();
     }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+  }
+
+  /* 2FA self-service: attiva con QR code (segreto mostrato una volta), poi
+   * conferma con un codice reale dall'app. Il QR e' generato in locale
+   * (libreria venduta, nessun servizio esterno vede il segreto). */
+  function caricaTotp(idWidget) {
+    var box = $(idWidget);
+    if (!box) return;
+    richiedi('/api/app/gestione/totp').then(function (res) {
+      return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Stato 2FA non disponibile');
+        if (data.attivo) {
+          var dal = data.attivatoIl ? ' dal ' + new Date(data.attivatoIl).toLocaleDateString('it-IT') : '';
+          box.innerHTML = '<span class="dettaglio">✅ Attivo' + esc(dal) + '. All’accesso via email viene chiesto anche il codice a 6 cifre.</span>' +
+            '<div style="margin-top:8px"><button class="btn mini" type="button" id="' + idWidget + '-off">Disattiva authenticator</button></div>';
+          $('#' + idWidget + '-off').addEventListener('click', function () {
+            var code = window.prompt('Inserisci il codice a 6 cifre attuale dell’app per confermare la disattivazione:');
+            if (!code) return;
+            disattivaTotp(code);
+          });
+        } else {
+          box.innerHTML = '<span class="dettaglio">Non attivo: attivalo per proteggere l’accesso (codice email + codice authenticator).</span>' +
+            '<div style="margin-top:8px"><button class="btn mini" type="button" id="' + idWidget + '-on">➕ Attiva con QR code</button></div>';
+          $('#' + idWidget + '-on').addEventListener('click', attivaTotp);
+        }
+      });
+    }).catch(function (err) {
+      if (err.message === 'sessione scaduta') return;
+      box.innerHTML = '<span class="dettaglio">2FA non disponibile: ' + esc(err.message) + '</span>';
+    });
+  }
+
+  function attivaTotp() {
+    richiedi('/api/app/gestione/totp/attiva', { method: 'POST' }).then(function (res) {
+      return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Attivazione non riuscita');
+        var qr = window.qrcode(0, 'M');
+        qr.addData(data.otpauth);
+        qr.make();
+        var box = $('totp-widget');
+        if (!box) return;
+        box.innerHTML = '<span class="dettaglio">1) Scansiona il QR con l’app authenticator (Google Authenticator, Authy, 1Password…) oppure inserisci la chiave a mano:</span>' +
+          '<div style="margin:10px 0">' + qr.createSvgTag(4, 8) + '</div>' +
+          '<span class="dettaglio" style="font-family:monospace;user-select:all">' + esc(data.base32) + '</span>' +
+          '<div style="margin-top:8px"><label>2) Inserisci il codice a 6 cifre che vedi nell’app per confermare<br>' +
+          '<input id="totp-conferma-codice" type="text" inputmode="numeric" maxlength="6" placeholder="000000" style="max-width:140px"></label> ' +
+          '<button class="btn mini" type="button" id="totp-conferma-btn">Confermo e attivo</button></div>';
+        $('#totp-conferma-btn').addEventListener('click', confermaTotp);
+        $('#totp-conferma-codice').focus();
+      });
+    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+  }
+
+  function confermaTotp() {
+    var code = ($('totp-conferma-codice').value || '').trim();
+    if (!code) { stato('❌ Inserisci il codice a 6 cifre dell’app.', true); return; }
+    richiedi('/api/app/gestione/totp/conferma', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code }) })
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Conferma non riuscita');
+        stato('✅ Authenticator attivato: dal prossimo accesso al codice email aggiunge il codice dell’app.');
+        caricaTotp('totp-widget');
+      }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+  }
+
+  function disattivaTotp(code) {
+    richiedi('/api/app/gestione/totp/disattiva', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code }) })
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Disattivazione non riuscita');
+        stato('Authenticator disattivato.');
+        caricaTotp('totp-widget');
+      }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   function revocaSessioni() {
@@ -1444,7 +1638,7 @@
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
-  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema'];
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema', 'sec-sviluppatore'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
     PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
@@ -1456,7 +1650,7 @@
       var sec = document.getElementById(id);
       if (sec) sec.style.display = 'none';
     });
-    ['link-classica', 'link-classica-testa', 'voce-sistema'].forEach(function (id) {
+    ['link-classica', 'link-classica-testa', 'voce-sistema', 'voce-sviluppatore'].forEach(function (id) {
       var el = $(id);
       if (el) el.style.display = 'none';
     });
@@ -1474,6 +1668,7 @@
       v.classList.toggle('attiva', v.getAttribute('data-vai') === id);
     });
     $('btn-indietro').style.display = (id && id !== 'sec-panoramica') ? 'inline-flex' : 'none';
+    if (!TENANT && id === 'sec-sviluppatore') caricaSviluppatore();
     if ($('laterale').classList.contains('aperta')) chiudiMenu();
     window.scrollTo(0, 0);
   }
@@ -1490,6 +1685,27 @@
   });
   window.addEventListener('hashchange', vaiAPagina);
   vaiAPagina();
+
+  if (!TENANT) {
+    var devRic = $('dev-ricarica');
+    if (devRic) devRic.addEventListener('click', function () {
+      devPausa = false;
+      var p = $('dev-pausa');
+      if (p) p.textContent = '\u23F8 Pausa';
+      caricaSviluppatore();
+    });
+    var devPa = $('dev-pausa');
+    if (devPa) devPa.addEventListener('click', function () {
+      devPausa = !devPausa;
+      devPa.textContent = devPausa ? '\u25B6 Riprendi' : '\u23F8 Pausa';
+    });
+    var devTu = $('dev-tutti');
+    if (devTu) devTu.addEventListener('click', function () { devErrori = false; impostaFiltriDev(); caricaSviluppatore(); });
+    var devEr = $('dev-errori');
+    if (devEr) devEr.addEventListener('click', function () { devErrori = true; impostaFiltriDev(); caricaSviluppatore(); });
+    impostaFiltriDev();
+    avviaDevTimer();
+  }
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();

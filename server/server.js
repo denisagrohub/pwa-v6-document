@@ -18,6 +18,8 @@ const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
+const tsa = require('./app-tsa.js');
+const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 
 const PORT = process.env.PORT || 8787;
@@ -77,6 +79,33 @@ function revocaTutteLeSessioni() {
   sessionEpoch += 1;
   persist.salvaJsonAtomico(SESSION_EPOCH_FILE, { ep: sessionEpoch, quando: Date.now() });
   return sessionEpoch;
+}
+
+/* Audit amministrativo (P2): append-only con hash-chain, ogni voce incatena
+ * l'hash della precedente. Voci: accessi, revoca sessioni, chiavi API, piani,
+ * registrazione aziende, impostazioni di sistema, revisioni spinte. */
+const AUDIT_FILE = 'v6-sign-audit.json';
+const audit = require('./app-audit.js').createAudit({
+  load: persist.leggiJson(AUDIT_FILE),
+  save: (voci) => persist.salvaJsonAtomico(AUDIT_FILE, voci)
+});
+
+/* 2FA self-service per utente/azienda: ogni account attiva il suo authenticator
+ * (QR code) dal proprio pannello. Il segreto e' per-account (non il
+ * TOTP_SECRET globale dell'operatore) e resta cifrato a riposo. 'in_attesa'
+ * finche' l'utente non conferma un codice valido: un QR fotografato da altri
+ * non basta ad attivare la 2FA. */
+const TOTP_UTENTI_FILE = 'v6-sign-totp.json';
+let totpUtenti = persist.leggiJsonCifrato(TOTP_UTENTI_FILE, null);
+if (!totpUtenti || typeof totpUtenti !== 'object') totpUtenti = {};
+function salvaTotpUtenti() {
+  persist.salvaJsonCifrato(TOTP_UTENTI_FILE, totpUtenti);
+}
+function totpUtente(email) {
+  const k = String(email || '').trim().toLowerCase();
+  const rec = k ? totpUtenti[k] : null;
+  if (!rec || !rec.segreto) return null;
+  return { email: k, segreto: String(rec.segreto), stato: rec.stato === 'attivo' ? 'attivo' : 'in_attesa', attivatoIl: rec.attivatoIl || null };
 }
 
 /* Fase 2 — verifica dell'identita' (SPID/CIE) via proxy OIDC.
@@ -203,6 +232,20 @@ async function handleAppLogin(req, res) {
       recordLoginFailure(ip);
       return sendJson(res, 403, { ok: false, error: 'Email non autorizzata' });
     }
+    /* Il secondo fattore va verificato PRIMA di consumare il codice email
+     * (monouso): se manca il codice authenticator, il codice email resta
+     * valido per il tentativo successivo con entrambi i fattori. */
+    const previsto = !login.emailMatches(APP_LOGIN_EMAIL, emailTarget) ? emailTarget : null;
+    if (previsto) {
+      const recTotp = totpUtente(previsto);
+      if (recTotp && recTotp.stato === 'attivo') {
+        const vTotp = login.createTotpVerifier(recTotp.segreto).verify(payload && payload.totp);
+        if (!vTotp.ok) {
+          recordLoginFailure(ip);
+          return sendJson(res, 401, { ok: false, error: "Inserisci anche il codice dell'app authenticator", totpRichiesto: true });
+        }
+      }
+    }
     if (!emailCodeStore.verify(emailTarget, payload && payload.code)) {
       recordLoginFailure(ip);
       return sendJson(res, 401, { ok: false, error: 'Codice email non valido o scaduto' });
@@ -217,6 +260,7 @@ async function handleAppLogin(req, res) {
   const soggetto = emailTarget && !login.emailMatches(APP_LOGIN_EMAIL, emailTarget) ? emailTarget : null;
   const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS, undefined, soggetto, sessionEpoch);
   console.log(`Accesso app concessa da ${ip} (metodo ${method}${soggetto ? ', azienda ' + soggetto : ''})`);
+  audit.append(soggetto || 'operatore', 'accesso', { metodo: method, ip });
   return sendJson(res, 200, {
     ok: true,
     token,
@@ -300,7 +344,7 @@ function inviteFileName(jti) {
 function inviteDocumentBytes(jti) {
   const rec = inviteStore.get(jti);
   if (rec) return rec.bytes;
-  return persist.leggiBufferSync(inviteFileName(jti), path.join(os.tmpdir(), 'v6-invite-' + String(jti).replace(/[^a-zA-Z0-9_-]/g, '') + '.pdf'), invite.PDF_MAX_BYTES);
+  return persist.leggiBufferCifratoSync(inviteFileName(jti), path.join(os.tmpdir(), 'v6-invite-' + String(jti).replace(/[^a-zA-Z0-9_-]/g, '') + '.pdf'), invite.PDF_MAX_BYTES);
 }
 
 async function handleAppInvite(req, res) {
@@ -343,7 +387,7 @@ async function handleAppInvite(req, res) {
    * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
   signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp, { name: pdfName, totale: v.signers });
   salvaDocFirmato(payload.pdfSha256.toLowerCase());
-  persist.salvaBufferAtomico(inviteFileName(minted.jti), v.bytes);
+  persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), v.bytes);
   const mailOptions = {
     from: SMTP_FROM,
     to: payload.email,
@@ -466,7 +510,7 @@ async function handleChatDocumentiInvia(req, res) {
  * aziendale): un invito per parte in ordine di firma, email con avviso di
  * sequenza, archivio firmati collegato per il gate d'ordine. Parti[0] apre,
  * l'ultima chiude; con una sola parte e' il classico invito singolo. */
-async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, parti }) {
+async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, parti, revisione }) {
   const nome = invite.safePdfFilename(String(nomeRichiesto || 'documento.pdf'));
   const giorni = Math.min(Math.max(Number(giorniRichiesti) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
   const notaSicura = String(nota || '').slice(0, invite.NOTE_MAX);
@@ -503,7 +547,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
       fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
     } catch (_) { /* best-effort: resta la RAM */ }
   }
-  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale });
+  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale, revisione });
   for (const inv of inviti) {
     try {
       const info = await sendEmail({
@@ -556,7 +600,111 @@ async function handleRevocaSessioni(req, res) {
   if (!soloOperatore(req, res)) return;
   const ep = revocaTutteLeSessioni();
   console.log('Sicurezza: tutte le sessioni revocate (epoch ' + ep + ')');
+  audit.append('operatore', 'revoca-sessioni', { epoch: ep });
   return sendJson(res, 200, { ok: true, epoch: ep });
+}
+
+/* Audit log: sola lettura (append-only per design). L'integrita' della catena
+ * e' verificabile in ogni momento; una voce manomessa rompe la catena da li'. */
+async function handleAuditLista(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const n = Number(new URL(req.url, 'http://x').searchParams.get('n')) || 50;
+  return sendJson(res, 200, { ok: true, totale: audit.totale(), voci: audit.voci(n) });
+}
+
+async function handleAuditVerifica(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  return sendJson(res, 200, { ok: true, integrita: audit.verifica() });
+}
+
+/* Pagina Sviluppatore: il terminale del server (log circolare + stato del
+ * processo), sola lettura e solo per l'amministrazione V6. */
+async function handleSviluppatore(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const q = new URL(req.url, 'http://x').searchParams;
+  const n = Number(q.get('n')) || 200;
+  const soloErrori = q.get('errori') === '1';
+  return sendJson(res, 200, { ok: true, stato: devlog.stato(), log: devlog.ultime(n, soloErrori) });
+}
+
+/* 2FA self-service: attivazione con QR (segreto mostrato una volta), conferma
+ * con un codice reale, disattivazione che esige il codice corrente (chi ha
+ * il telefono puo' togliere la 2FA, chi ha rubato solo la sessione no). */
+function totpStatoJson(rec) {
+  return { attivo: !!(rec && rec.stato === 'attivo'), inAttesa: !!(rec && rec.stato !== 'attivo'), attivatoIl: rec ? rec.attivatoIl || null : null };
+}
+
+async function handleTotpStato(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  return sendJson(res, 200, Object.assign({ ok: true }, totpStatoJson(totpUtente(mail))));
+}
+
+async function handleTotpAttiva(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  const attuale = totpUtente(mail);
+  if (attuale && attuale.stato === 'attivo') {
+    return sendJson(res, 409, { ok: false, error: 'Authenticator gi\u00e0 attivo: disattivalo (serve il codice) prima di riconfigurarlo' });
+  }
+  const base32 = login.generateTotpSecret();
+  const uri = login.otpauthUri(base32, 'V6 Sign', mail);
+  totpUtenti[mail] = { segreto: base32, stato: 'in_attesa', creatoIl: Date.now() };
+  salvaTotpUtenti();
+  audit.append(mail, 'totp-in-attesa', null);
+  return sendJson(res, 200, { ok: true, base32, otpauth: uri });
+}
+
+async function handleTotpConferma(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  const rec = totpUtente(mail);
+  if (!rec) return sendJson(res, 400, { ok: false, error: 'Prima genera il QR code con \u201cAttiva\u201d' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = login.createTotpVerifier(rec.segreto).verify(payload && payload.code);
+  if (!v.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Codice authenticator non valido: controlla che l\u2019ora del telefono sia corretta e usa il codice attuale' });
+  }
+  totpUtenti[mail].stato = 'attivo';
+  totpUtenti[mail].attivatoIl = Date.now();
+  salvaTotpUtenti();
+  audit.append(mail, 'totp-attivato', null);
+  console.log('2FA: authenticator attivato per ' + mail);
+  return sendJson(res, 200, { ok: true, attivo: true });
+}
+
+async function handleTotpDisattiva(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email utente non disponibile' });
+  const rec = totpUtente(mail);
+  if (!rec || rec.stato !== 'attivo') return sendJson(res, 400, { ok: false, error: 'Authenticator non attivo' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = login.createTotpVerifier(rec.segreto).verify(payload && payload.code);
+  if (!v.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Codice authenticator non valido' });
+  }
+  delete totpUtenti[mail];
+  salvaTotpUtenti();
+  audit.append(mail, 'totp-disattivato', null);
+  console.log('2FA: authenticator disattivato per ' + mail);
+  return sendJson(res, 200, { ok: true, attivo: false });
 }
 
 /* ─── Multi-tenant: chi ha effettuato l'accesso ───
@@ -635,7 +783,7 @@ async function handleGestioneModelli(req, res) {
   }
   const saved = modelStore.save(name, bytes, null, emailAzienda(req) || null);
   if (!saved.ok) return sendJson(res, 409, { ok: false, error: saved.error });
-  persist.salvaBufferAtomico(modelloFileName(saved.modello.id), bytes);
+  persist.salvaBufferAtomicoCifrato(modelloFileName(saved.modello.id), bytes);
   salvaIndiceModelli();
   console.log('Gestione V6 Sign: modello aggiunto "' + saved.modello.name + '" (' + saved.modello.sha.slice(0, 12) + ')');
   return sendJson(res, 200, { ok: true, modello: saved.modello });
@@ -793,6 +941,21 @@ async function handleGestioneProfessionistaRimozione(req, res, id) {
   return sendJson(res, 200, { ok: true });
 }
 
+/* Chiavi API del professionista (v6pr_): le emette l'amministrazione V6 e
+ * aprono le API REST di revisione. La chiave in chiaro esiste solo in questa
+ * risposta: sul server resta l'hash (l'eventuale rinnovo invalida la vecchia). */
+async function handleGestioneProfessionistaChiave(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const chiavi = invite.generaChiaviProfessionista();
+  const prof = professionistiStore.chiavi(id, invite.sha256hex(chiavi.apiKey), chiavi.webhookSecret);
+  if (!prof) return sendJson(res, 404, { ok: false, error: 'Professionista non trovato' });
+  salvaProfessionisti();
+  console.log('Gestione V6 Sign: chiave API professionista emessa per ' + prof.nome + ' (' + prof.ruolo + ')');
+  audit.append('operatore', 'chiave-professionista', { professionista: prof.nome, ruolo: prof.ruolo });
+  return sendJson(res, 200, { ok: true, professionista: prof, apiKey: chiavi.apiKey, webhookSecret: chiavi.webhookSecret });
+}
+
 async function handleGestioneRevisioni(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -842,7 +1005,8 @@ async function handleGestioneImpostazioni(req, res) {
       registratoIl: reg ? reg.createdAt : null,
       piano: usoQuotaAzienda(mailAzienda),
       piani: saas.PIANI,
-      notifiche: imp.notifiche
+      notifiche: imp.notifiche,
+      consegna: imp.consegna
     });
   }
   let payload;
@@ -871,10 +1035,12 @@ async function handleGestioneImpostazioni(req, res) {
       return sendJson(res, 400, { ok: false, error: 'La tua email riceve gia\u2019 il documento: aggiungi solo indirizzi diversi' });
     }
   }
-  impostazioniAziende[mailAzienda] = { nome, notifiche: { pdfCompletato, copie }, aggiornatoIl: Date.now() };
+  const cons = (payload && payload.consegna) || {};
+  const pdfNelWebhook = typeof cons.pdfNelWebhook === 'boolean' ? cons.pdfNelWebhook : imp.consegna.pdfNelWebhook;
+  impostazioniAziende[mailAzienda] = { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() };
   salvaImpostazioni();
   console.log('Impostazioni azienda aggiornate per ' + mailAzienda);
-  return sendJson(res, 200, { ok: true, nome, notifiche: { pdfCompletato, copie } });
+  return sendJson(res, 200, { ok: true, nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook } });
 }
 
 /* Upgrade di piano dalla dashboard azienda: l'azienda sceglie il piano, il
@@ -969,6 +1135,7 @@ async function handleGestioneSistema(req, res) {
   }
   salvaImpostazioniSistema();
   console.log('Impostazioni di sistema aggiornate (operatore V6)');
+  audit.append('operatore', 'sistema-aggiornato', null);
   return sendJson(res, 200, {
     ok: true,
     configurazione: {
@@ -1013,9 +1180,22 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
         : 'Nessun ' + tipo + ' partner attivo: aggiungilo nella sezione Professionisti' });
   }
   const prezziSistema = sistemaPrezzi();
-  const creata = richiesteRevisione.crea(rec.id, prof, null, { pacchetto, prezzo: (prezziSistema[pacchetto] && prezziSistema[pacchetto][prof.ruolo]) });
+  const creata = richiesteRevisione.crea(rec.id, prof, null, {
+    pacchetto,
+    prezzo: (prezziSistema[pacchetto] && prezziSistema[pacchetto][prof.ruolo]),
+    owner: mailSpinta
+  });
   if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
   salvaRichiesteRevisione();
+  /* Se il professionista usa le API (ha callbackUrl e chiave), l'incarico
+     parte anche come webhook firmato; l'email resta la copia di cortesia. */
+  profWebhookDispatch(creata.richiesta, prof, 'incarico.creata', {
+    nome: rec.name,
+    azienda: mailSpinta,
+    prezzo: creata.richiesta.prezzo,
+    scadeIl: creata.richiesta.scadeIl,
+    professionista: { nome: prof.nome, ruolo: prof.ruolo }
+  });
   const link = baseAppUrl(req) + '/revisione.html?token=' + creata.token;
   const compito = pacchetto === 'certificata'
     ? 'legga il documento, lo corregga e restituisca la revisione certificata'
@@ -1039,6 +1219,7 @@ async function handleGestioneModelloSpintaRevisione(req, res, id) {
     emailErrore = e.message;
   }
   console.log('Gestione V6 Sign: modello "' + rec.name + '" spinto a ' + prof.nome + ' (' + prof.ruolo + ', pacchetto ' + pacchetto + ')' + (emailInviata ? ' con notifica email' : ' SENZA email (' + (emailErrore || 'trasporto assente') + ')'));
+  audit.append(mailSpinta, 'revisione-spinta', { modello: rec.name, professionista: prof.nome, ruolo: prof.ruolo, pacchetto });
   return sendJson(res, 200, { ok: true, richiesta: creata.richiesta, link, emailInviata });
 }
 
@@ -1084,8 +1265,10 @@ async function handleRevisioneEsternaParere(req, res) {
   });
   if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Parere non valido: serve esito (approvato/modifiche)' });
   salvaIndiceModelli();
+  richiesteRevisione.setEsito(v.richiesta.id, aggiornato.revisione.esito);
   richiesteRevisione.segnaEseguita(v.richiesta.id);
   salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(v.richiesta.id), aggiornato);
   console.log('Portale professionista: parere ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + aggiornato.revisione.ruolo + ' ' + aggiornato.revisione.nome + ')');
   return sendJson(res, 200, { ok: true, stato: aggiornato.stato });
 }
@@ -1198,8 +1381,10 @@ async function handleRevisioneEsternaCertificata(req, res) {
     pacchetto: 'certificata'
   });
   salvaIndiceModelli();
+  richiesteRevisione.setEsito(v.richiesta.id, 'approvato');
   richiesteRevisione.segnaEseguita(v.richiesta.id);
   salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(v.richiesta.id), aggiornato, { pdfBase64: esito.bytes.toString('base64') });
   chatMod.scriviAudit(process.env, 'documenti', 'revisione-certificata', 'Revisione certificata di "' + aggiornato.name + '" da ' + v.richiesta.professionista.nome + ' (' + v.richiesta.professionista.ruolo + ')').catch(() => null);
   console.log('Portale professionista: revisione certificata di "' + aggiornato.name + '" (' + v.richiesta.professionista.nome + ')');
   return sendJson(res, 200, {
@@ -1209,6 +1394,294 @@ async function handleRevisioneEsternaCertificata(req, res) {
     modello: aggiornato,
     pdfBase64: esito.bytes.toString('base64')
   });
+}
+
+/* ─── API professionista (Bearer v6pr_…) ───
+ * Il canale stabile del partner accanto al portale a token: elenco incarichi,
+ * download del documento, parere e revisione certificata via REST. Ogni
+ * azione segue le stesse regole del portale (scadenze, pacchetti, esiti) e
+ * arriva come fonte 'api' nell'audit; l'azienda riceve lo stesso webhook. */
+function proAuthOk(req, res) {
+  const prof = professionistiStore.autentica(bearerToken(req));
+  if (!prof) {
+    sendJson(res, 401, { ok: false, error: 'Chiave API professionista mancante o non valida (Authorization: Bearer v6pr_…)' });
+    return null;
+  }
+  return prof;
+}
+
+function vistaPro(richiesta) {
+  return {
+    id: richiesta.id,
+    modelloId: richiesta.modelloId,
+    pacchetto: richiesta.pacchetto || 'giudizio',
+    prezzo: richiesta.prezzo || 0,
+    stato: richiesta.stato,
+    esito: richiesta.esito || null,
+    creataIl: richiesta.creataIl,
+    scadeIl: richiesta.scadeIl,
+    eseguitaIl: richiesta.eseguitaIl || null,
+    scaduta: richiesta.stato === 'in_attesa' && richiesta.scadeIl < Date.now(),
+    azienda: richiesta.owner || null
+  };
+}
+
+async function handleProRevisioni(req, res) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const tutte = new URL(req.url, 'http://x').searchParams.get('tutte') === '1';
+  const revisioni = richiesteRevisione.perProfessionista(prof.id)
+    .filter((r) => tutte || (r.stato === 'in_attesa' && r.scadeIl >= Date.now()))
+    .map(vistaPro);
+  return sendJson(res, 200, { ok: true, professionista: { nome: prof.nome, ruolo: prof.ruolo }, revisioni });
+}
+
+/* L'incarico del professionista deve esistere, essere suo, in attesa e
+ * dentro la scadenza: le stesse regole del token monouso del portale. */
+function proRichiestaOk(req, res, prof, id) {
+  const r = richiesteRevisione.get(id);
+  if (!r || r.professionistaId !== prof.id) {
+    sendJson(res, 404, { ok: false, error: 'Revisione non trovata tra i tuoi incarichi' });
+    return null;
+  }
+  if (r.stato !== 'in_attesa') {
+    sendJson(res, 410, { ok: false, error: 'Richiesta di revisione ' + (r.stato === 'eseguita' ? 'eseguita' : 'non valida') });
+    return null;
+  }
+  if (r.scadeIl < Date.now()) {
+    sendJson(res, 410, { ok: false, error: 'Richiesta di revisione scaduta' });
+    return null;
+  }
+  return r;
+}
+
+async function handleProRevisionePdf(req, res, id) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const r = proRichiestaOk(req, res, prof, id);
+  if (!r) return;
+  const rec = modelStore.get(r.modelloId);
+  if (!rec || !rec.bytes) return sendJson(res, 404, { ok: false, error: 'Documento non più presente nella libreria' });
+  const nome = invite.safePdfFilename(String(rec.name || 'documento').replace(/\.pdf$/i, '') + '.pdf');
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': rec.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(rec.bytes);
+}
+
+async function handleProRevisioneParere(req, res, id) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const r = proRichiestaOk(req, res, prof, id);
+  if (!r) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const aggiornato = modelStore.setRevisione(r.modelloId, {
+    esito: payload && payload.esito,
+    ruolo: r.professionista.ruolo,
+    nome: r.professionista.nome,
+    note: payload && payload.note
+  });
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Parere non valido: serve esito (approvato/modifiche)' });
+  salvaIndiceModelli();
+  richiesteRevisione.setEsito(r.id, aggiornato.revisione.esito);
+  richiesteRevisione.segnaEseguita(r.id);
+  salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(r.id), aggiornato);
+  audit.append(r.owner || prof.email, 'revisione-parere', { fonte: 'api', professionista: prof.nome, modello: aggiornato.name, esito: aggiornato.revisione.esito });
+  console.log('API professionista: parere ' + aggiornato.stato + ' di "' + aggiornato.name + '" (' + prof.nome + ', via API)');
+  return sendJson(res, 200, { ok: true, stato: aggiornato.stato });
+}
+
+async function handleProRevisioneCertificata(req, res, id) {
+  const prof = proAuthOk(req, res);
+  if (!prof) return;
+  const r = proRichiestaOk(req, res, prof, id);
+  if (!r) return;
+  if (r.pacchetto !== 'certificata') {
+    return sendJson(res, 403, { ok: false, error: 'Questa revisione e" a pacchetto "giudizio": ammette solo il parere' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const note = String((payload && payload.note) || '').trim().slice(0, 800);
+  const campi = payload && payload.campi && typeof payload.campi === 'object' && !Array.isArray(payload.campi)
+    ? payload.campi : null;
+  if (!note && !campi) {
+    return sendJson(res, 400, { ok: false, error: 'Servono le correzioni dei campi o la nota di revisione' });
+  }
+  const rec = modelStore.get(r.modelloId);
+  if (!rec || !rec.bytes) return sendJson(res, 404, { ok: false, error: 'Documento non più presente nella libreria' });
+  const esito = await ricomponiDocumentoRevisionato({ bytes: rec.bytes, nome: rec.name, professionista: r.professionista, note, campi });
+  if (!esito.ok) return sendJson(res, 503, { ok: false, error: esito.error });
+  const aggiornato = modelStore.aggiornaBytes(rec.id, esito.bytes);
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Documento ricomposto non valido' });
+  modelStore.setRevisione(rec.id, {
+    esito: 'approvato',
+    ruolo: r.professionista.ruolo,
+    nome: r.professionista.nome,
+    note: 'Revisione certificata' + (note ? ': ' + note : ''),
+    pacchetto: 'certificata'
+  });
+  salvaIndiceModelli();
+  richiesteRevisione.setEsito(r.id, 'approvato');
+  richiesteRevisione.segnaEseguita(r.id);
+  salvaRichiesteRevisione();
+  revisioneWebhookAzienda(richiesteRevisione.get(r.id), aggiornato, { pdfBase64: esito.bytes.toString('base64') });
+  audit.append(r.owner || prof.email, 'revisione-certificata', { fonte: 'api', professionista: prof.nome, modello: aggiornato.name });
+  console.log('API professionista: revisione certificata di "' + aggiornato.name + '" (' + prof.nome + ', via API)');
+  return sendJson(res, 200, {
+    ok: true,
+    stato: 'approvato',
+    certificata: true,
+    modello: aggiornato,
+    pdfBase64: esito.bytes.toString('base64')
+  });
+}
+
+/* ─── Revisione professionale via API SaaS (aziende con piano adeguato) ───
+ * Come Formanext: manda il suo modello a revisione senza passare dalla
+ * dashboard. Gate sul piano (business/enterprise), smistamento al primo
+ * professionista attivo del tipo scelto, modello creato in libreria a nome
+ * dell'azienda, webhook firmati in entrata e in uscita. */
+const REVISIONE_PIANI_OK = ['business', 'enterprise'];
+
+function validateRevisioneApiInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Corpo della richiesta non valido' };
+  }
+  const tipo = String(raw.tipo || '').trim().toLowerCase();
+  if (!invite.REVISIONE_RUOLI.includes(tipo)) {
+    return { ok: false, error: 'Scegli a chi inviarla: tipo "avvocato" o "commercialista"' };
+  }
+  const pacchetto = invite.REVISIONE_PACCHETTI.includes(raw.pacchetto) ? raw.pacchetto : 'giudizio';
+  const bytes = invite.decodePdfBase64(raw.pdfBase64);
+  if (!bytes) {
+    return { ok: false, error: 'pdfBase64 mancante o non è un PDF valido (max ' + Math.round(invite.PDF_MAX_BYTES / 1048576) + ' MB)' };
+  }
+  const name = String(raw.name || '').trim().slice(0, 120) || 'documento.pdf';
+  let callbackUrl = null;
+  const cb = String(raw.callbackUrl || '').trim();
+  if (cb) {
+    if (!/^https?:\/\/.+/.test(cb) || cb.length > saas.CALLBACK_MAX) {
+      return { ok: false, error: 'callbackUrl non valido (http/https, max ' + saas.CALLBACK_MAX + ' caratteri)' };
+    }
+    callbackUrl = cb;
+  }
+  const idempotencyKey = String(raw.idempotencyKey || '').trim().slice(0, 128) || null;
+  return { ok: true, tipo, pacchetto, bytes, name, callbackUrl, idempotencyKey };
+}
+
+function ownerPartner(auth) {
+  const reg = saasRegistrazioni.get(auth.partnerId);
+  return reg && reg.email ? String(reg.email).trim().toLowerCase() : ('partner:' + auth.partnerId);
+}
+
+function vistaAzienda(r, modello) {
+  const out = {
+    id: r.id,
+    modelloId: r.modelloId,
+    nome: modello ? modello.name : null,
+    pacchetto: r.pacchetto || 'giudizio',
+    prezzo: r.prezzo || 0,
+    stato: r.stato,
+    esito: r.esito || null,
+    professionista: r.professionista ? { nome: r.professionista.nome, ruolo: r.professionista.ruolo } : null,
+    creataIl: r.creataIl,
+    scadeIl: r.scadeIl,
+    eseguitaIl: r.eseguitaIl || null
+  };
+  return out;
+}
+
+async function handleSaasRevisioni(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  if (req.method === 'GET') {
+    const owner = ownerPartner(auth);
+    const revisioni = richiesteRevisione.perOwner(owner).map((r) => vistaAzienda(r, modelStore.get(r.modelloId)));
+    return sendJson(res, 200, { ok: true, revisioni });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const v = validateRevisioneApiInput(payload);
+  if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  const owner = ownerPartner(auth);
+  /* Idempotenza prima di ogni regola: un retry con la stessa chiave deve
+   * restituire la richiesta originale, non duplicare un incarico pagato. */
+  if (v.idempotencyKey) {
+    const gia = richiesteRevisione.perOwnerKey(owner, v.idempotencyKey);
+    if (gia) return sendJson(res, 200, { ok: true, idempotente: true, richiesta: vistaAzienda(gia, modelStore.get(gia.modelloId)) });
+  }
+  const pianoNome = saasRegistrazioni.piano(auth.partnerId) || 'gratuita';
+  if (!REVISIONE_PIANI_OK.includes(pianoNome)) {
+    return sendJson(res, 403, { ok: false, error: 'Servizio a pagamento: la revisione professionale richiede il piano business o enterprise (piano attuale: ' + pianoNome + ')' });
+  }
+  const prof = professionistiStore.primoAttivo(v.tipo);
+  if (!prof) {
+    return sendJson(res, 503, { ok: false, error: 'Nessun ' + v.tipo + ' partner attivo: riprova più tardi' });
+  }
+  const salvato = modelStore.save(v.name, v.bytes, null, owner);
+  if (!salvato.ok) return sendJson(res, 409, { ok: false, error: salvato.error });
+  salvaIndiceModelli();
+  const prezzi = sistemaPrezzi();
+  const creata = richiesteRevisione.crea(salvato.modello.id, prof, null, {
+    pacchetto: v.pacchetto,
+    prezzo: (prezzi[v.pacchetto] && prezzi[v.pacchetto][prof.ruolo]) || 0,
+    owner,
+    callbackUrl: v.callbackUrl,
+    idempotencyKey: v.idempotencyKey,
+    fonte: 'api'
+  });
+  if (!creata.ok) return sendJson(res, 409, { ok: false, error: creata.error });
+  salvaRichiesteRevisione();
+  profWebhookDispatch(creata.richiesta, prof, 'incarico.creata', {
+    nome: salvato.modello.name,
+    azienda: owner,
+    prezzo: creata.richiesta.prezzo,
+    scadeIl: creata.richiesta.scadeIl,
+    professionista: { nome: prof.nome, ruolo: prof.ruolo }
+  });
+  audit.append(owner, 'revisione-richiesta-api', { modello: salvato.modello.name, tipo: v.tipo, pacchetto: v.pacchetto, professionista: prof.nome });
+  console.log('SaaS: revisione ' + v.pacchetto + ' richiesta via API da ' + owner + ' (' + salvato.modello.name + ' -> ' + prof.nome + ' ' + prof.ruolo + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    richiesta: vistaAzienda(creata.richiesta, salvato.modello),
+    professionista: { ruolo: prof.ruolo }
+  });
+}
+
+async function handleSaasRevisioneDettaglio(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const owner = ownerPartner(auth);
+  const r = richiesteRevisione.get(id);
+  if (!r || r.owner !== owner) return sendJson(res, 404, { ok: false, error: 'Revisione non trovata' });
+  const rec = modelStore.get(r.modelloId);
+  const out = vistaAzienda(r, rec);
+  if (r.stato === 'eseguita' && rec) {
+    if (rec.revisione) {
+      out.revisione = { esito: rec.revisione.esito, ruolo: rec.revisione.ruolo, nome: rec.revisione.nome, note: rec.revisione.note || null };
+    }
+    if ((r.pacchetto || 'giudizio') === 'certificata' && rec.bytes) {
+      out.pdfBase64 = rec.bytes.toString('base64');
+    }
+  }
+  return sendJson(res, 200, { ok: true, richiesta: out });
 }
 
 /* Webhook Stripe: firma sul corpo RAW (t in secondi), poi aggiorna il piano. */
@@ -1275,7 +1748,7 @@ async function handleGestionePartnerCheckout(req, res, partnerId) {
 async function handleGestioneDocumentoFinale(req, res, sha) {
   if (!accessOk(req, res)) return;
   const doc = String(sha || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(doc)) {
+  if (!/^[0-9a-f]{64}(\|v6env[a-f0-9]{4,32})?$/.test(doc)) {
     return sendJson(res, 400, { ok: false, error: 'Impronta documento non valida' });
   }
   if (isTenant(req)) {
@@ -1304,6 +1777,102 @@ async function handleGestioneDocumentoFinale(req, res, sha) {
  * e restituisce i link di firma; la piattaforma li consegna ai suoi utenti.
  * Gli esiti arrivano via webhook firmato HMAC o si rileggono con GET. */
 
+/* Nomi dei campi del PDF (pdf-lib): compilabili (testo/casella/scelta) e
+ * campi firma. Le piattaforme via API li elencano con POST
+ * /api/saas/v1/pdf/campi prima della create, cosi' le parti assegnate a ogni
+ * firmatario usano nomi esatti e la create li valida. Ritorna null se il PDF
+ * non e' leggibile (validazione fail-open, il PDF resta firmabile). */
+async function campiPdf(bytes) {
+  let pdfLib;
+  try { pdfLib = require('pdf-lib'); } catch (_) { return { campi: [], firme: [], errore: 'lib' }; }
+  try {
+    const doc = await pdfLib.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    const campi = [];
+    const firme = [];
+    for (const f of doc.getForm().getFields()) {
+      const nome = f.getName();
+      if (!nome) continue;
+      const ctor = f.constructor.name;
+      if (ctor === 'PDFTextField') campi.push({ nome, tipo: 'testo' });
+      else if (ctor === 'PDFCheckBox') campi.push({ nome, tipo: 'casella' });
+      else if (ctor === 'PDFDropdown' || ctor === 'PDFRadioGroup' || ctor === 'PDFOptionList') campi.push({ nome, tipo: 'scelta' });
+      else firme.push(nome);
+    }
+    return { campi, firme };
+  } catch (_) {
+    return null;
+  }
+}
+
+/* Ispezione dei campi del PDF per le piattaforme: nomi esatti dei campi
+ * compilabili e dei campi firma, da usare come parti dei firmatari. */
+async function handleSaasPdfCampi(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let bytes = null;
+  try {
+    const buf = Buffer.from(String((payload && payload.pdfBase64) || ''), 'base64');
+    if (buf.length > 0 && buf.length <= 15 * 1024 * 1024 && buf.slice(0, 5).toString('latin1') === '%PDF-') bytes = buf;
+  } catch (_) { /* non decodificabile */ }
+  if (!bytes) return sendJson(res, 400, { ok: false, error: 'PDF mancante, non decodificabile o oltre il limite di 15 MB' });
+  const analisi = await campiPdf(bytes);
+  if (!analisi) return sendJson(res, 400, { ok: false, error: 'PDF non leggibile: non e\u2019 un PDF valido o non ha una struttura leggibile' });
+  if (analisi.errore === 'lib') return sendJson(res, 503, { ok: false, error: 'Lettura PDF non disponibile sul server (pdf-lib assente)' });
+  return sendJson(res, 200, { ok: true, campi: analisi.campi, firme: analisi.firme });
+}
+
+/* Mappatura salvata delle parti (una sola volta per modello): la mappa resta
+ * legata all'impronta del PDF dell'azienda; alla create bastano i firmatari
+ * in ordine e i campi si applicano da soli. */
+async function handleSaasPdfParti(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  if (req.method === 'GET') {
+    const docSha = String(new URL(req.url, 'http://x').searchParams.get('docSha256') || '').toLowerCase();
+    const mappa = /^[a-f0-9]{8,64}$/.test(docSha) ? saasMappaParti.get(auth.partnerId, docSha) : null;
+    if (!mappa) return sendJson(res, 404, { ok: false, error: 'Nessuna mappatura salvata per questo PDF' });
+    return sendJson(res, 200, { ok: true, docSha256: mappa.docSha256, numeroParti: mappa.parti.length, parti: mappa.parti });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let bytes = null;
+  try {
+    const buf = Buffer.from(String((payload && payload.pdfBase64) || ''), 'base64');
+    if (buf.length > 0 && buf.length <= 15 * 1024 * 1024 && buf.slice(0, 5).toString('latin1') === '%PDF-') bytes = buf;
+  } catch (_) { /* non decodificabile */ }
+  if (!bytes) return sendJson(res, 400, { ok: false, error: 'PDF mancante, non decodificabile o oltre il limite di 15 MB' });
+  const analisi = await campiPdf(bytes);
+  if (!analisi || analisi.errore) return sendJson(res, 400, { ok: false, error: 'PDF non leggibile: la mappatura va fatta su un PDF con struttura leggibile' });
+  const partiIn = payload && payload.parti;
+  if (!Array.isArray(partiIn) || !partiIn.length || partiIn.length > saas.SIGNERS_MAX) {
+    return sendJson(res, 400, { ok: false, error: 'Da 1 a ' + saas.SIGNERS_MAX + ' parti richieste (una per posizione di firma)' });
+  }
+  const validi = new Set(analisi.campi.map((c) => c.nome).concat(analisi.firme));
+  for (const p of partiIn) {
+    const campi = Array.isArray(p && p.campi) ? p.campi : [];
+    if (!campi.length) return sendJson(res, 400, { ok: false, error: 'Ogni parte deve avere almeno un campo (compilazione o firma)' });
+    for (const c of campi) {
+      if (String(c).toLowerCase() === 'firma' || validi.has(String(c).trim())) continue;
+      return sendJson(res, 400, { ok: false, error: 'Campo non presente nel PDF: "' + String(c).slice(0, 60) + '". Elenca i campi esatti con POST /api/saas/v1/pdf/campi' });
+    }
+  }
+  const mappa = saasMappaParti.salva(auth.partnerId, saas.sha256hex(bytes), partiIn);
+  if (!mappa) return sendJson(res, 400, { ok: false, error: 'Mappatura non valida' });
+  salvaMappaParti();
+  console.log('SaaS: mappatura parti salvata per ' + auth.partnerId + ' (' + mappa.docSha256.slice(0, 8) + ', ' + mappa.parti.length + ' parti)');
+  return sendJson(res, 200, { ok: true, docSha256: mappa.docSha256, numeroParti: mappa.parti.length, parti: mappa.parti });
+}
+
 async function handleSaasCreate(req, res) {
   const auth = saasAuthOk(req, res);
   if (!auth) return;
@@ -1318,8 +1887,44 @@ async function handleSaasCreate(req, res) {
   }
   const v = saas.validateEnvelopeInput(payload);
   if (!v.ok) return sendJson(res, 400, { ok: false, error: v.error });
+  /* Ereditarieta' del callbackUrl: la piattaforma lo registra una volta sola
+   * alla registrazione e ogni envelope riceve i webhook senza ripeterlo;
+   * un callbackUrl esplicito nella create resta un override. */
+  if (!v.callbackUrl) {
+    const reg = saasRegistrazioni.get(auth.partnerId);
+    if (reg && reg.callbackUrl) v.callbackUrl = reg.callbackUrl;
+  }
+  /* L'idempotenza viene prima di ogni altra regola: un retry con la stessa
+   * chiave deve restituire l'envelope originale, non un errore di validazione
+   * calcolato sul body ripetuto. */
   const giaEsiste = saasEnvelopes.findByKey(auth.partnerId, v.idempotencyKey);
   if (giaEsiste) return sendJson(res, 200, { ok: true, idempotente: true, envelope: giaEsiste });
+  /* Mappatura salvata: lo stesso modello con le parti gia' legate al PDF non
+   * richiede i campi alla create — bastano i firmatari in ordine di firma. */
+  if (!v.parti) {
+    const mappa = saasMappaParti.get(auth.partnerId, v.docSha256);
+    if (mappa) {
+      if (v.signers.length !== mappa.parti.length) {
+        return sendJson(res, 400, { ok: false, error: 'Il modello ha ' + mappa.parti.length + ' parti salvate: indica ' + mappa.parti.length + ' firmatari in ordine di firma' });
+      }
+      v.parti = mappa.parti.map((p, i) => ({ email: v.signers[i], campi: p.campi }));
+    }
+  }
+  /* Parti con nomi esatti: ogni campo assegnato deve esistere nel PDF, altrimenti
+   * la parte resterebbe silenziosamente senza lavoro. Il nome della libreria e'
+   * la verita'; 'firma' resta il valore generico per la sola firma. */
+  if (v.parti) {
+    const analisi = await campiPdf(v.bytes);
+    if (analisi && !analisi.errore) {
+      const validi = new Set(analisi.campi.map((c) => c.nome).concat(analisi.firme));
+      for (const p of v.parti) {
+        for (const c of p.campi) {
+          if (c.toLowerCase() === 'firma' || validi.has(c)) continue;
+          return sendJson(res, 400, { ok: false, error: 'Campo non presente nel PDF: "' + c + '". Elenca i campi esatti con POST /api/saas/v1/pdf/campi' });
+        }
+      }
+    }
+  }
   /* Quota del piano (finestra mobile): gratuita = 2 envelope/settimana. */
   const pianoNome = saasRegistrazioni.piano(auth.partnerId) || 'enterprise';
   const piano = saas.PIANI[pianoNome] || saas.PIANI.enterprise;
@@ -1343,33 +1948,83 @@ async function handleSaasCreate(req, res) {
   }
   const tokens = {};
   const urls = {};
-  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale: v.signers.length });
-  salvaDocFirmato(v.docSha256);
+  const parti = v.parti || null;
+  const totale = v.signers.length;
+  const campiByEmail = {};
+  if (parti) for (const p of parti) campiByEmail[p.email] = p.campi;
+  const avvisoSeq = (i) => (parti && totale > 1
+    ? (i === 0
+      ? 'Sei il firmatario 1 di ' + totale + ': firmi per prima, le altre parti firmano dopo di te.'
+      : 'Sei il firmatario ' + (i + 1) + ' di ' + totale + ': puoi firmare solo DOPO che le parti precedenti hanno firmato.')
+    : '');
+  /* Lo stesso modello (stesso docSha) puo' avere tante envelope in parallelo:
+   * il ciclo firma di OGNI envelope gira sotto la sua chiave di storage, non
+   * sotto l'impronta condivisa (firme, gate d'ordine, finale e webhook
+   * restano separati). Il menu usa invece l'impronta pura. */
+  const envIdPre = crypto.randomBytes(8).toString('hex');
+  const docChiave = v.docSha256 + '|v6env' + envIdPre;
+  signedStore.putBase(docChiave, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale });
+  salvaDocFirmato(docChiave);
   /* I bytes dell'invito devono stare in RAM e su disco sotto il jti vero di
    * OGNI firmatario: il vecchio fallback scriveva solo il primo token, sotto
    * il segmento base64 del payload (nome file oltre i 255 caratteri, quindi
    * mai scritto) e ogni apertura firmatario finiva in 404. */
-  for (const email of v.signers) {
+  for (let i = 0; i < totale; i++) {
+    const email = v.signers[i];
     const minted = invite.mintInviteToken({
       secret: APP_TOKEN_SECRET,
-      doc: v.docSha256,
+      doc: docChiave,
       name: v.name,
       to: email,
-      fields: ['firma'],
+      fields: parti ? parti[i].campi : ['firma'],
       days: v.days,
-      signers: v.signers.length
+      seq: parti && i > 0 ? i + 1 : undefined,
+      signers: totale
     });
     inviteStore.save(minted.jti, v.bytes, minted.exp);
-    persist.salvaBufferAtomico(inviteFileName(minted.jti), v.bytes);
+    persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), v.bytes);
     tokens[email] = minted.token;
     urls[email] = invite.inviteLink(minted.token);
   }
-  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls });
+  /* sendInvites: la piattaforma sceglie se sono V6 a recapitare gli inviti
+   * ai firmatari via email o se li consegna lei stessa coi link della
+   * risposta. Il codice email e' il canale autentico: il link resta valido
+   * comunque venga recapitato. */
+  if (v.sendInvites) {
+    if (!EMAIL_READY) {
+      return sendJson(res, 503, { ok: false, error: 'sendInvites richiede l\'invio email configurato sul server (SMTP): consegna tu i link oppure configura l\'email' });
+    }
+    const expInviti = Date.now() + v.days * 86400000;
+    for (let i = 0; i < totale; i++) {
+      const email = v.signers[i];
+      const nota = avvisoSeq(i);
+      try {
+        await sendEmail({
+          from: SMTP_FROM,
+          to: email,
+          subject: 'Invito alla firma \u2014 ' + v.name,
+          text: invite.inviteEmailText({ name: v.name, token: tokens[email], exp: expInviti, note: nota, company: '' }),
+          html: invite.inviteEmailHtml({ name: v.name, token: tokens[email], exp: expInviti, note: nota, company: '' })
+        });
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, error: 'Invio email di invito fallito a ' + email + ': ' + err.message });
+      }
+    }
+    console.log('SaaS: inviti email inviati a ' + v.signers.length + ' firmatari per ' + v.name);
+  }
+  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls, campiByEmail, id: envIdPre, docKey: docChiave });
   if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
   salvaEnvelopes();
   saasWebhookDispatch(created.envelope, 'envelope.creata');
   console.log('SaaS: envelope ' + created.envelope.id + ' creata da ' + auth.partnerId + ' (' + v.signers.length + ' firmatari, ' + v.name + ')');
-  return sendJson(res, 200, { ok: true, envelope: created.envelope, signers: v.signers.map((email) => ({ email, url: urls[email] })) });
+  return sendJson(res, 200, {
+    ok: true,
+    envelope: created.envelope,
+    signers: v.signers.map((email, i) => Object.assign(
+      { email, url: urls[email] },
+      parti ? { campi: parti[i].campi } : {}
+    ))
+  });
 }
 
 async function handleSaasStatus(req, res, id) {
@@ -1378,6 +2033,30 @@ async function handleSaasStatus(req, res, id) {
   const env = saasEnvelopes.get(id);
   if (!env || env.partnerId !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Envelope non trovata' });
   return sendJson(res, 200, { ok: true, envelope: env });
+}
+
+/* Il PDF finale firmato (col certificato) per la piattaforma: scaricabile
+ * via API quando l'envelope e' completa, quante volte serve. */
+async function handleSaasDocumento(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const env = saasEnvelopes.get(id);
+  if (!env || env.partnerId !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Envelope non trovata' });
+  if (env.status !== 'completa') {
+    return sendJson(res, 409, { ok: false, error: 'Documento non ancora completo: scaricabile quando tutti i firmatari hanno firmato' });
+  }
+  const fin = signedStore.getFinal(env.docKey || env.docSha256);
+  if (!fin || !fin.bytes) {
+    return sendJson(res, 409, { ok: false, error: 'Il documento finale non e\u2019 ancora assemblato: riprova tra poco' });
+  }
+  const nome = invite.safePdfFilename(String(env.name || 'documento').replace(/\.pdf$/i, '') + '-firmato.pdf');
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': fin.bytes.length,
+    'Content-Disposition': 'attachment; filename="' + nome + '"',
+    'Cache-Control': 'no-store'
+  });
+  return res.end(fin.bytes);
 }
 
 /* Registrazione self-service: la chiave API e il webhook secret tornano in
@@ -1401,6 +2080,7 @@ async function handleSaasRegistrazione(req, res) {
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
   console.log('SaaS: nuovo partner registrato "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  audit.append(reg.partner.email, 'registrazione-azienda', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda, piano: reg.partner.piano || 'gratuita' });
   /* Conferma di registrazione (best-effort): nessuna chiave via email, solo
    * le istruzioni per entrare nella propria dashboard aziendale. */
   if (EMAIL_READY) {
@@ -1511,6 +2191,7 @@ async function handleGestioneLeMieApi(req, res) {
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
   console.log('Gestione: nuova chiave API per ' + mailAzienda + ' "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  audit.append(mailAzienda, 'chiave-creata', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda });
   return sendJson(res, 200, {
     ok: true,
     partnerId: reg.partner.partnerId,
@@ -1595,7 +2276,18 @@ async function handleGestioneDocumentiInvia(req, res) {
       return sendJson(res, 429, { ok: false, error: 'Piano ' + piano.nome + ': ' + limite + ' envelope a ' + periodo + ' esaurite (conteggiate con le firme delle tue chiavi API). Passa a un piano superiore.' });
     }
   }
-  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti });
+  /* Revisione professionale: se il documento nasce da un modello della
+   * libreria revisionato dal partner (avvocato/commercialista), la pagina
+   * di certificato del documento firmato lo riporta. */
+  let revisione = null;
+  const modelloId = String((payload && payload.modelloId) || '').trim();
+  if (modelloId) {
+    const mod = modelStore.get(modelloId);
+    if (mod && !modelloAltro(req, mod) && mod.revisione && mod.revisione.esito === 'approvato') {
+      revisione = mod.revisione;
+    }
+  }
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti, revisione });
   if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
   /* Le firme dal menu entrano nel registro SaaS con partnerId sintetico
    * dell'azienda: cosi' consumano la stessa quota delle chiavi API. */
@@ -1635,6 +2327,7 @@ async function handleGestionePartnerRevoca(req, res, partnerId) {
   saasPartners.remove(revocato.partnerId);
   salvaPartnerRegistrati();
   console.log('SaaS: partner revocato ' + revocato.partnerId + ' dall\u2019azienda');
+  audit.append('operatore', 'chiave-revocata', { partnerId: revocato.partnerId });
   return sendJson(res, 200, { ok: true, partner: { partnerId: revocato.partnerId, stato: revocato.stato } });
 }
 
@@ -1651,6 +2344,7 @@ async function handleGestionePartnerPiano(req, res, partnerId) {
   if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Partner non trovato o piano non valido' });
   salvaPartnerRegistrati();
   console.log('SaaS: piano di ' + partnerId + ' -> ' + aggiornato.piano);
+  audit.append('operatore', 'piano-cambiato', { partnerId, piano: aggiornato.piano });
   return sendJson(res, 200, { ok: true, partner: { partnerId: aggiornato.partnerId, piano: aggiornato.piano } });
 }
 
@@ -2009,12 +2703,40 @@ async function assembleFinal(docSha, docName) {
       line('     metodo: ' + ev.method, font, 7, rgb(0.42, 0.48, 0.45));
     }
     y -= 6;
+    /* La revisione professionale del modello di origine resta nel
+     * certificato: attesta chi ha revisionato il documento e quando. */
+    const metaFirma = signedStore.meta(docSha);
+    const rev = metaFirma && metaFirma.revisione;
+    if (rev && rev.esito) {
+      line('Revisione professionale: ' + rev.esito + ' \u2014 ' + (rev.ruolo || 'professionista') + ' ' + (rev.nome || '')
+        + (rev.pacchetto ? ' (pacchetto ' + rev.pacchetto + ')' : ''), bold, 9, rgb(0.1, 0.12, 0.11));
+      line('   del ' + new Date(Number(rev.il) || Date.now()).toISOString().slice(0, 16).replace('T', ' ') + ' UTC', font, 7.5, rgb(0.42, 0.48, 0.45));
+      if (rev.note) line('   nota: ' + String(rev.note).slice(0, 200), font, 7.5, rgb(0.42, 0.48, 0.45));
+    }
     line('Catena di hash (genesis): ' + genesis, font, 7);
     line('Ultimo hash evento: ' + evHash, font, 7);
     line('Radice del certificato: ' + root, bold, 7.5);
+    /* Timestamp RFC 3161 del documento firmato (TSA esterna, best-effort):
+     * il token DER conservato nel registro attesta l'esistenza del PDF con
+     * queste impronte a una data certa, verificabile con openssl anche dopo. */
+    let tsaInfo = null;
+    if (tsa.urlTsa()) {
+      try {
+        const t = await tsa.richiediTimestamp(finalBytes);
+        if (t.ok) {
+          tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
+          console.log('TSA: timestamp RFC 3161 ottenuto da ' + t.tsaUrl + ' per ' + docSha.slice(0, 8));
+        } else {
+          console.warn('TSA: timestamp non ottenuto (' + t.reason + '), certificato emesso senza timestamp esterno');
+        }
+      } catch (e) {
+        console.warn('TSA: richiesta fallita (' + e.message + '), certificato emesso senza timestamp esterno');
+      }
+    }
+    line('Timestamp RFC 3161: ' + (tsaInfo ? tsaInfo.tsaUrl + ' (token conservato nel registro)' : 'non richiesto (TSA non configurata)'), font, 7, rgb(0.42, 0.48, 0.45));
     line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
     const outBytes = Buffer.from(await doc.save());
-    signedStore.setFinal(docSha, outBytes);
+    signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
@@ -2402,13 +3124,13 @@ function docFileName(doc) {
 }
 function salvaDocFirmato(doc) {
   const rec = signedStore.serialize().find((r) => r.doc === String(doc).toLowerCase());
-  if (rec) persist.salvaJsonAtomico(docFileName(doc), rec);
+  if (rec) persist.salvaJsonCifrato(docFileName(doc), rec);
 }
 function caricaArchivioFirmati() {
   const rows = [];
   for (const nome of fs.readdirSync(persist.dataDir())) {
     if (!nome.startsWith('v6-sign-doc-') || !nome.endsWith('.json')) continue;
-    const rec = persist.leggiJson(nome);
+    const rec = persist.leggiJsonCifrato(nome, null);
     if (rec) rows.push(rec);
   }
   if (rows.length) signedStore.hydrate(rows);
@@ -2418,16 +3140,24 @@ function caricaArchivioFirmati() {
  * "partnerId:apiKey:webhookSecret[,altro...]"), envelope in RAM. */
 const saasPartners = saas.createPartnerAuth(saas.parsePartnersEnv(process.env.V6_SAS_PARTNERS || ''));
 const saasEnvelopes = saas.createEnvelopeStore();
+const saasMappaParti = saas.createMappaPartiStore();
 const saasRegistrazioni = saas.createRegistrazioniStore();
 
 /* Envelope SaaS: persistenza durabile (tokens e link inclusi: i link di
  * firma restano validi dopo il riavvio). */
 function salvaEnvelopes() {
-  persist.salvaJsonAtomico('v6-saas-envelope.json', saasEnvelopes.serialize());
+  persist.salvaJsonCifrato('v6-saas-envelope.json', saasEnvelopes.serialize());
 }
 function caricaEnvelopes() {
-  const rows = persist.leggiJsonConFallback('v6-saas-envelope.json', null);
+  const rows = persist.leggiJsonCifrato('v6-saas-envelope.json', null);
   if (Array.isArray(rows) && rows.length) saasEnvelopes.hydrate(rows);
+}
+function salvaMappaParti() {
+  persist.salvaJsonCifrato('v6-saas-mappa-parti.json', saasMappaParti.serialize());
+}
+function caricaMappaParti() {
+  const rows = persist.leggiJsonCifrato('v6-saas-mappa-parti.json', null);
+  if (Array.isArray(rows) && rows.length) saasMappaParti.hydrate(rows);
 }
 
 /* Partner registrati dalla pagina pubblica: persistenza durabile via
@@ -2436,7 +3166,7 @@ function caricaEnvelopes() {
 const SAAS_PARTNER_FILE = 'v6-saas-partner.json';
 const SAAS_PARTNER_LEGACY = path.join(os.tmpdir(), SAAS_PARTNER_FILE);
 function caricaPartnerRegistrati() {
-  const rows = persist.leggiJsonConFallback(SAAS_PARTNER_FILE, SAAS_PARTNER_LEGACY);
+  const rows = persist.leggiJsonCifrato(SAAS_PARTNER_FILE, SAAS_PARTNER_LEGACY);
   if (!Array.isArray(rows)) return;
   saasRegistrazioni.hydrate(rows);
   for (const r of saasRegistrazioni.list()) {
@@ -2444,10 +3174,11 @@ function caricaPartnerRegistrati() {
   }
 }
 function salvaPartnerRegistrati() {
-  persist.salvaJsonAtomico(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
+  persist.salvaJsonCifrato(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
 }
 caricaPartnerRegistrati();
 caricaEnvelopes();
+caricaMappaParti();
 try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
 
 /* Professionisti partner e richieste di revisione: persistenza durabile
@@ -2488,7 +3219,8 @@ function impostazioniDi(email) {
   const copie = (rec.notifiche && Array.isArray(rec.notifiche.copie)) ? rec.notifiche.copie : [];
   return {
     nome: typeof rec.nome === 'string' ? rec.nome : '',
-    notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie }
+    notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie },
+    consegna: { pdfNelWebhook: !!(rec.consegna && rec.consegna.pdfNelWebhook) }
   };
 }
 
@@ -2529,15 +3261,78 @@ const saasWebhookQueue = saas.createWebhookQueue({
     webhookStats.ultimo = { evento: info.evento, envelopeId: info.envelopeId, ok: info.ok, motivo: info.motivo, status: info.status, tentativi: info.tentativi, esitoIl: info.esitoIl };
   }
 });
-function saasWebhookDispatch(envelope, event) {
+function saasWebhookDispatch(envelope, event, extra) {
   const partner = saasPartners.get(envelope.partnerId);
   if (!envelope.callbackUrl || !partner || !partner.webhookSecret) return;
+  /* Consegna del documento completato scelta dall'azienda nelle sue
+   * impostazioni: solo notifica (scarico via API, default) oppure il PDF
+   * firmato completo dentro il webhook envelope.completa. */
+  let extraFinale = extra || null;
+  if (event === 'envelope.completa' && !extraFinale) {
+    const reg = saasRegistrazioni.get(envelope.partnerId);
+    const mailPartner = reg ? String(reg.email || '').trim().toLowerCase() : '';
+    if (mailPartner && impostazioniDi(mailPartner).consegna.pdfNelWebhook) {
+      const fin = signedStore.getFinal(envelope.docKey || envelope.docSha256);
+      if (fin && fin.bytes) extraFinale = { pdfBase64: fin.bytes.toString('base64') };
+    }
+  }
   saasWebhookQueue.accoda({
     url: envelope.callbackUrl,
-    body: saas.webhookPayload(envelope, event),
+    body: saas.webhookPayload(envelope, event, extraFinale),
     secret: partner.webhookSecret,
     evento: event,
     envelopeId: envelope.id
+  });
+}
+
+/* Webhook delle revisioni professionali (stesso schema HMAC della coda
+ * SaaS): 'incarico.creata' al professionista quando gli arriva un documento,
+ * 'revisione.eseguita' all'azienda quando il parere o la revisione
+ * certificata sono pronti. La coda di consegna e i retry sono gli stessi. */
+function revisioneWebhookBody(richiesta, event, extra) {
+  return JSON.stringify(Object.assign({
+    event: String(event || ''),
+    revisioneId: richiesta.id,
+    modelloId: richiesta.modelloId,
+    pacchetto: richiesta.pacchetto || 'giudizio',
+    timestamp: new Date().toISOString()
+  }, extra && typeof extra === 'object' ? extra : {}));
+}
+
+function profWebhookDispatch(richiesta, prof, event, extra) {
+  if (!richiesta || !prof || !prof.callbackUrl || !prof.webhookSecret) return;
+  saasWebhookQueue.accoda({
+    url: prof.callbackUrl,
+    body: revisioneWebhookBody(richiesta, event, extra),
+    secret: prof.webhookSecret,
+    evento: event,
+    envelopeId: richiesta.id
+  });
+}
+
+/* Il callback dell'azienda: quello della richiesta (override API) oppure
+ * quello della sua registrazione SaaS; il secret e' quello del partner. */
+function revisioneWebhookAzienda(richiesta, modello, extra) {
+  if (!richiesta || !richiesta.owner) return;
+  const mail = String(richiesta.owner).trim().toLowerCase();
+  let reg = null;
+  for (const r of saasRegistrazioni.list()) {
+    if (String(r.email || '').trim().toLowerCase() === mail && r.stato === 'attiva') { reg = r; break; }
+  }
+  const partner = reg ? saasPartners.get(reg.partnerId) : null;
+  const url = richiesta.callbackUrl || (reg && reg.callbackUrl) || null;
+  if (!url || !partner || !partner.webhookSecret) return;
+  saasWebhookQueue.accoda({
+    url,
+    body: revisioneWebhookBody(richiesta, 'revisione.eseguita', Object.assign({
+      nome: modello ? modello.name : (richiesta.modelloId || ''),
+      esito: richiesta.esito || 'approvato',
+      professionista: richiesta.professionista ? { nome: richiesta.professionista.nome, ruolo: richiesta.professionista.ruolo } : null,
+      certificata: (richiesta.pacchetto || 'giudizio') === 'certificata'
+    }, extra && typeof extra === 'object' ? extra : {})),
+    secret: partner.webhookSecret,
+    evento: 'revisione.eseguita',
+    envelopeId: richiesta.id
   });
 }
 
@@ -2552,7 +3347,7 @@ function caricaModelli() {
   const idx = persist.leggiJsonConFallback(MODELLI_INDEX_FILE, MODELLI_INDEX_LEGACY);
   for (const m of Array.isArray(idx) ? idx : []) {
     if (!m || !/^[a-f0-9]{6,32}$/.test(String(m.id))) continue;
-    const bytes = persist.leggiBufferSync(modelloFileName(m.id), path.join(os.tmpdir(), modelloFileName(m.id)), invite.PDF_MAX_BYTES);
+    const bytes = persist.leggiBufferCifratoSync(modelloFileName(m.id), path.join(os.tmpdir(), modelloFileName(m.id)), invite.PDF_MAX_BYTES);
     /* I modelli nati prima del multi-tenant restano all'operatore V6. */
     if (bytes) modelStore.save(m.name, bytes, m.id, (m.owner || APP_LOGIN_EMAIL || '').trim().toLowerCase() || null);
   }
@@ -3372,7 +4167,7 @@ async function handleDebriefFirma(req, res) {
   );
   for (const m of mintati) {
     inviteStore.save(m.jti, pdf.bytes, m.exp);
-    persist.salvaBufferAtomico(inviteFileName(m.jti), pdf.bytes);
+    persist.salvaBufferAtomicoCifrato(inviteFileName(m.jti), pdf.bytes);
   }
   signedStore.putBase(sha, pdf.bytes, mintati[0].exp, { name: pdf.nome || 'debrief.pdf', totale: firmatari.length });
   salvaDocFirmato(sha);
@@ -4000,6 +4795,10 @@ const server = http.createServer((req, res) => {
   if (gestProf && req.method === 'DELETE') {
     return handleGestioneProfessionistaRimozione(req, res, gestProf[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  const gestProfChiave = /^\/api\/app\/gestione\/professionisti\/([a-f0-9]{6,32})\/chiave$/.exec(pathname);
+  if (gestProfChiave && req.method === 'POST') {
+    return handleGestioneProfessionistaChiave(req, res, gestProfChiave[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'GET' && pathname === '/api/app/gestione/revisioni') {
     return handleGestioneRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -4036,10 +4835,42 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && pathname === '/api/saas/v1/stripe/webhook') {
     return handleStripeWebhook(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  /* Revisione professionale via API: le aziende con piano adeguato mandano
+   * i modelli al partner (avvocato/commercialista) senza passare dalla UI. */
+  if (pathname === '/api/saas/v1/revisioni' && (req.method === 'POST' || req.method === 'GET')) {
+    return handleSaasRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasRev = /^\/api\/saas\/v1\/revisioni\/([a-f0-9]{6,32})$/.exec(pathname);
+  if (saasRev && req.method === 'GET') {
+    return handleSaasRevisioneDettaglio(req, res, saasRev[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* API professionista: il partner accede ai suoi incarichi con la chiave
+   * v6pr_ (elenco, PDF, parere, revisione certificata). */
+  if (req.method === 'GET' && pathname === '/api/pro/v1/revisioni') {
+    return handleProRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const proRev = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})$/.exec(pathname);
+  if (proRev && (req.method === 'GET' || req.method === 'POST')) {
+    return sendJson(res, 405, { ok: false, error: 'Usa /pdf (GET), /parere (POST) o /certificata (POST)' });
+  }
+  const proRevPdf = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})\/pdf$/.exec(pathname);
+  if (proRevPdf && req.method === 'GET') {
+    return handleProRevisionePdf(req, res, proRevPdf[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const proRevParere = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})\/parere$/.exec(pathname);
+  if (proRevParere && req.method === 'POST') {
+    return handleProRevisioneParere(req, res, proRevParere[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const proRevCert = /^\/api\/pro\/v1\/revisioni\/([a-f0-9]{6,32})\/certificata$/.exec(pathname);
+  if (proRevCert && req.method === 'POST') {
+    return handleProRevisioneCertificata(req, res, proRevCert[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
-  const gestFinale = /^\/api\/app\/gestione\/documenti\/([0-9a-fA-F]{64})\/final$/.exec(pathname);
+  /* Il documento finale e' raggiungibile anche con la chiave per-envelope
+   * delle envelope API (impronta|v6env<id>), non solo con l'impronta pura. */
+  const gestFinale = /^\/api\/app\/gestione\/documenti\/([0-9a-fA-F]{64}(?:\|v6env[a-f0-9]{4,32})?)\/final$/.exec(pathname);
   if (gestFinale && req.method === 'GET') {
     return handleGestioneDocumentoFinale(req, res, gestFinale[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -4050,8 +4881,39 @@ const server = http.createServer((req, res) => {
   if (saasEnv && req.method === 'GET') {
     return handleSaasStatus(req, res, saasEnv[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  const saasEnvDoc = /^\/api\/saas\/v1\/envelopes\/([a-f0-9]{6,40})\/document$/.exec(pathname);
+  if (saasEnvDoc && req.method === 'GET') {
+    return handleSaasDocumento(req, res, saasEnvDoc[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/pdf/campi') {
+    return handleSaasPdfCampi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/saas/v1/pdf/parti' && (req.method === 'POST' || req.method === 'GET')) {
+    return handleSaasPdfParti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'POST' && pathname === '/api/app/gestione/revoca-sessioni') {
     return handleRevocaSessioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/audit') {
+    return handleAuditLista(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/audit/verifica') {
+    return handleAuditVerifica(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/sviluppatore') {
+    return handleSviluppatore(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/totp') {
+    return handleTotpStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/totp/attiva') {
+    return handleTotpAttiva(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/totp/conferma') {
+    return handleTotpConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/totp/disattiva') {
+    return handleTotpDisattiva(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/saas/v1/registrazione') {
     return handleSaasRegistrazione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

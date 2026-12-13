@@ -985,6 +985,44 @@ ok(mRicomposto && mRicomposto.sha === require('crypto').createHash('sha256').upd
 ok(mStore.aggiornaBytes('inesistente', nuovoByte) === null && mStore.aggiornaBytes(mSaved.modello.id, Buffer.alloc(0)) === null,
   'revisione: byte ricomposto su modello assente o vuoto rifiutato');
 
+/* API professionista: chiavi v6pr_ e richieste con owner/idempotenza/esito */
+const chiPro = invite.generaChiaviProfessionista();
+ok(chiPro.apiKey.startsWith('v6pr_') && chiPro.webhookSecret.startsWith('v6wh_'), 'api pro: chiave v6pr_ e webhook secret v6wh_');
+const chiPro2 = invite.generaChiaviProfessionista();
+ok(chiPro.apiKey !== chiPro2.apiKey && chiPro.webhookSecret !== chiPro2.webhookSecret, 'api pro: chiavi sempre nuove');
+const profApi = invite.createProfessionistiStore(() => T0);
+const profSalvato = profApi.salva({ nome: 'Studio Api', ruolo: 'avvocato', email: 'api@studio.it', callbackUrl: 'https://studio.example/hook' });
+ok(profSalvato.ok && profSalvato.professionista.callbackUrl === 'https://studio.example/hook', 'api pro: callbackUrl del professionista salvato');
+const profChiavi = profApi.chiavi(profSalvato.professionista.id, invite.sha256hex(chiPro.apiKey), chiPro.webhookSecret);
+ok(profChiavi && profChiavi.keyHash === undefined && profChiavi.webhookSecret === undefined, 'api pro: la vista non espone mai le chiavi');
+ok(profApi.chiavi('inesistente', 'a'.repeat(64), chiPro.webhookSecret) === null, 'api pro: chiavi su professionista assente -> null');
+ok(profApi.autentica(chiPro.apiKey) && profApi.autentica(chiPro.apiKey).id === profSalvato.professionista.id, 'api pro: chiave valida autenticata');
+ok(profApi.autentica('v6pr_sbagliata') === null && profApi.autentica('v6sk_' + 'x'.repeat(20)) === null && profApi.autentica('') === null, 'api pro: chiave sbagliata, di altro prefisso o vuota rifiutata');
+const profSpenti = invite.createProfessionistiStore(() => T0);
+const righeSpente = profApi.serialize().map((r) => Object.assign({}, r, { attivo: false }));
+profSpenti.hydrate(righeSpente);
+ok(profSpenti.autentica(chiPro.apiKey) === null, 'api pro: professionista disattivato -> chiave non autentica piu');
+const profRi = invite.createProfessionistiStore(() => T0);
+profRi.hydrate(profApi.serialize());
+ok(profRi.autentica(chiPro.apiKey) && profRi.lista()[0].callbackUrl === 'https://studio.example/hook', 'api pro: serialize/hydrate conserva callbackUrl e keyHash (chiave ancora valida)');
+const richApi = invite.createRichiesteRevisioneStore(() => T0);
+const richApiCreata = richApi.crea('mod-api', { id: 'p1', nome: 'Studio Api', ruolo: 'avvocato', email: 'api@studio.it' }, null, {
+  pacchetto: 'certificata', prezzo: 120, owner: 'Formanext@Esempio.IT', fonte: 'api',
+  idempotencyKey: 'ordine-77', callbackUrl: 'https://formanext.example/hook'
+});
+ok(richApiCreata.ok && richApiCreata.richiesta.owner === 'formanext@esempio.it' && richApiCreata.richiesta.fonte === 'api', 'api pro: richiesta con owner normalizzato e fonte api');
+ok(richApi.perOwnerKey('formanext@esempio.it', 'ordine-77').id === richApiCreata.richiesta.id, 'api pro: idempotenza ritorna la richiesta esistente');
+ok(richApi.perOwnerKey('altra@esempio.it', 'ordine-77') === null && richApi.perOwnerKey('formanext@esempio.it', 'altro') === null, 'api pro: idempotenza legata a owner e chiave');
+ok(richApi.get(richApiCreata.richiesta.id).callbackUrl === 'https://formanext.example/hook', 'api pro: get per id con callbackUrl');
+ok(richApi.perProfessionista('p1').length === 1 && richApi.perProfessionista('p2').length === 0, 'api pro: incarichi per professionista');
+richApi.setEsito(richApiCreata.richiesta.id, 'approvato');
+richApi.segnaEseguita(richApiCreata.richiesta.id);
+ok(richApi.get(richApiCreata.richiesta.id).esito === 'approvato' && richApi.get(richApiCreata.richiesta.id).stato === 'eseguita', 'api pro: esito registrato prima di segnare eseguita');
+const richRi = invite.createRichiesteRevisioneStore(() => T0);
+richRi.hydrate(richApi.serialize());
+ok(richRi.get(richApiCreata.richiesta.id).owner === 'formanext@esempio.it' && richRi.get(richApiCreata.richiesta.id).esito === 'approvato'
+  && richRi.get(richApiCreata.richiesta.id).idempotencyKey === 'ordine-77', 'api pro: serialize/hydrate conserva owner, esito e idempotenza');
+
 /* Archivio documenti firmati con meta (nome e numero firmatari) */
 let gClock = T0;
 const gStore = invite.createSignedStore(() => gClock);
@@ -1074,6 +1112,26 @@ ok(saas.verifyWebhook('v6wh_seg1', corpoHook, firmaHook, 1700000000000 + saas.WE
 ok(saas.verifyWebhook('v6wh_seg1', corpoHook.replace('completa', 'aggiornata'), firmaHook, 1700000000000).reason === 'firma', 'saas: corpo manomesso rifiutato');
 ok(saas.verifyWebhook('v6wh_altro', corpoHook, firmaHook, 1700000000000).reason === 'firma', 'saas: segreto diverso rifiutato');
 ok(saas.verifyWebhook('v6wh_seg1', corpoHook, 'header-assurdo').reason === 'header', 'saas: header malformato rifiutato');
+/* Parti di firma via API: campi per firmatario e mappatura salvata per modello. */
+const envParti = saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it', campi: ['Ragione sociale', 'Firma'] }, { email: 'b@e.it', campi: ['Importo', 'firma'] }] });
+ok(envParti.ok && envParti.parti && envParti.parti[0].campi[0] === 'Ragione sociale' && envParti.parti[1].campi[0] === 'Importo', 'saas: parti con campi accettate (firma generica case-insensitive)');
+ok(!saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it', campi: ['X'] }, { email: 'b@e.it' }] }).ok, 'saas: parti parziali rifiutate (o tutte con campi o nessuna)');
+ok(!saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it', campi: ['  '] }, { email: 'b@e.it', campi: ['X'] }] }).ok, 'saas: parte senza campi validi rifiutata');
+const envSenzaParti = saas.validateEnvelopeInput({ name: 'M.pdf', pdfBase64: pdfEnv.toString('base64'), signers: [{ email: 'a@e.it' }] });
+ok(envSenzaParti.ok && envSenzaParti.parti === null, 'saas: envelope semplice senza parti -> parti null (formato invariato)');
+
+const mappaStore = saas.createMappaPartiStore(() => T0);
+const shaPdfEnv = saas.sha256hex(pdfEnv);
+const mappaSalvata = mappaStore.salva('p1', shaPdfEnv, [{ campi: ['A', 'Firma'] }, { campi: ['B'] }]);
+ok(mappaSalvata && mappaSalvata.docSha256 === shaPdfEnv && mappaSalvata.parti.length === 2, 'saas: mappatura salvata legata all impronta del PDF');
+ok(mappaStore.get('p1', shaPdfEnv) && mappaStore.get('p1', shaPdfEnv).parti[0].campi[0] === 'A', 'saas: mappatura rilegibile per lo stesso partner');
+ok(!mappaStore.get('p2', shaPdfEnv), 'saas: la mappatura e isolata per partner');
+ok(!mappaStore.salva('p1', shaPdfEnv, [{ campi: [] }]), 'saas: mappatura con parte senza campi rifiutata');
+ok(!mappaStore.salva('p1', shaPdfEnv, []), 'saas: mappatura vuota rifiutata');
+const mappaRicaricata = saas.createMappaPartiStore(() => T0);
+mappaRicaricata.hydrate(mappaStore.serialize());
+ok(mappaRicaricata.get('p1', shaPdfEnv) && mappaRicaricata.get('p1', shaPdfEnv).parti[1].campi[0] === 'B', 'saas: mappatura sopravvive a ricarica (persistenza)');
+
 const pay = JSON.parse(saas.webhookPayload(up2, 'envelope.completa'));
 ok(pay.event === 'envelope.completa' && pay.docSha256 === envV.docSha256 && Array.isArray(pay.signers) && pay.signers.length === 2 && typeof pay.timestamp === 'string', 'saas: payload webhook completo (evento, sha, firmatari, timestamp)');
 
@@ -1798,7 +1856,133 @@ void (async () => {
   ok((await chatMod.eliminaStanzaPerTutti({}, 'https://127.0.0.1:1', '')).motivo === 'stanza', 'elimina-tutti: roomId vuoto rifiutato');
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async]).then(() => {
+console.log('\n[39] Sicurezza P2: cifratura a riposo, audit hash-chain, TSA RFC 3161');
+
+/* Cifratura a riposo (AES-256-GCM) dei dati di V6 Sign. */
+process.env.APP_TOKEN_SECRET = process.env.APP_TOKEN_SECRET || 'segreto-test-p2';
+const crittografia = require('../server/app-crypto.js');
+const segretoPdf = Buffer.from('%PDF-1.4 riservato V6 Sign ' + 'x'.repeat(200));
+const blobP2 = crittografia.cifraBuffer(segretoPdf);
+ok(crittografia.eCifrato(blobP2), 'crypto: il blob prodotto porta il magic V6ENC1');
+ok(Buffer.compare(crittografia.decifraBuffer(blobP2), segretoPdf) === 0, 'crypto: roundtrip cifra/decifra identico');
+ok(!blobP2.toString('latin1').includes('riservato V6'), 'crypto: il ciphertext non contiene il plaintext');
+const blobManomessoP2 = Buffer.from(blobP2);
+blobManomessoP2[blobManomessoP2.length - 1] ^= 0xff;
+ok(crittografia.decifraBuffer(blobManomessoP2) === null, 'crypto: byte manomesso -> decifra null (integrita GCM)');
+ok(crittografia.decifraBuffer(Buffer.from('%PDF-1.4 senza magic')) === null, 'crypto: file senza magic -> null (i legacy li gestisce lo store)');
+ok(crittografia.decifraBuffer(Buffer.alloc(3)) === null, 'crypto: blob troppo corto -> null senza lanciare');
+
+/* Rotazione della chiave: i dati scritti con la chiave di ambiente non si
+ * leggono con la chiave derivata di fallback (il cambio valore della env vale
+ * al riavvio del processo, dove la cache riparte pulita). */
+const encKeyPre = process.env.V6_DATA_ENC_KEY;
+process.env.V6_DATA_ENC_KEY = 'rotazione-test-A';
+const blobA = crittografia.cifraBuffer(segretoPdf);
+ok(Buffer.compare(crittografia.decifraBuffer(blobA), segretoPdf) === 0, 'crypto: cifra/decifra con V6_DATA_ENC_KEY (passphrase -> scrypt)');
+delete process.env.V6_DATA_ENC_KEY;
+ok(crittografia.decifraBuffer(blobA) === null, 'crypto: tornati alla derivazione da APP_TOKEN_SECRET -> null (rotazione richiede il restore)');
+process.env.V6_DATA_ENC_KEY = 'rotazione-test-A';
+ok(Buffer.compare(crittografia.decifraBuffer(blobA), segretoPdf) === 0, 'crypto: tornando alla chiave A i dati tornano leggibili');
+if (encKeyPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encKeyPre;
+ok(Buffer.isBuffer(crittografia.chiaveDati()) && crittografia.chiaveDati().length === 32, 'crypto: fallback di derivazione da APP_TOKEN_SECRET (chiave a 32 byte)');
+
+/* Store-persist con varianti cifrate. */
+ok(persist.salvaJsonCifrato('p2-test.json', { segreto: 's3cr3t-v6', n: [1, 2, 3] }), 'persist: salvaJsonCifrato scrive');
+ok(persist.leggiJsonCifrato('p2-test.json').segreto === 's3cr3t-v6', 'persist: roundtrip JSON cifrato');
+const rawP2 = fs.readFileSync(persist.percorso('p2-test.json'));
+ok(rawP2.subarray(0, 6).toString('ascii') === 'V6ENC1', 'persist: il file su disco inizia con V6ENC1');
+ok(!rawP2.toString('utf8').includes('s3cr3t-v6'), 'persist: il segreto non compare in chiaro nel file su disco');
+const rawManomessoP2 = Buffer.from(rawP2);
+rawManomessoP2[rawManomessoP2.length - 5] ^= 0x41;
+fs.writeFileSync(persist.percorso('p2-manomesso.json'), rawManomessoP2);
+ok(persist.leggiJsonCifrato('p2-manomesso.json') === null, 'persist: file cifrato manomesso -> null');
+fs.writeFileSync(persist.percorso('p2-legacy.json'), JSON.stringify({ legacy: true }));
+ok(persist.leggiJsonCifrato('p2-legacy.json').legacy === true, 'persist: file plaintext scritto prima del modulo -> letto e accettato (migrazione)');
+persist.salvaBufferAtomicoCifrato('p2-test.pdf', segretoPdf);
+ok(Buffer.compare(persist.leggiBufferCifratoSync('p2-test.pdf'), segretoPdf) === 0, 'persist: buffer cifrato roundtrip (PDF della libreria)');
+ok(fs.readFileSync(persist.percorso('p2-test.pdf')).subarray(0, 6).toString('ascii') === 'V6ENC1', 'persist: anche i PDF su disco sono cifrati');
+
+/* Audit log con hash-chain. */
+const auditMod = require('../server/app-audit.js');
+const audSave = [];
+let audClock = 1750000000000;
+const auditA = auditMod.createAudit({ load: [], save: (v) => { audSave.length = 0; audSave.push(...v); }, clock: () => audClock });
+const audV1 = auditA.append('denis@v6impresa.it', 'accesso', { metodo: 'email', ip: '10.0.0.1' });
+const audV2 = auditA.append('denis@v6impresa.it', 'chiave-creata', { partnerId: 'p1' });
+auditA.append('operatore', 'piano-cambiato', { piano: 'starter' });
+ok(audV1.prevHash === auditMod.GENESI && audV2.prevHash === audV1.hash, 'audit: ogni voce incatena la precedente (genesis -> v1 -> v2)');
+ok(auditA.verifica().ok === true && auditA.totale() === 3, 'audit: catena integra su 3 voci');
+const auditB = auditMod.createAudit({ load: audSave, save: () => {}, clock: () => audClock });
+ok(auditB.verifica().ok === true && auditB.totale() === 3, 'audit: la catena sopravvive al roundtrip di persistenza');
+ok(auditB.voci(2).length === 2 && auditB.voci(2)[1].azione === 'piano-cambiato', 'audit: voci(n) ritorna le ultime n');
+const audManomessa = JSON.parse(JSON.stringify(audSave));
+audManomessa[1].azione = 'voce-falsa';
+const auditC = auditMod.createAudit({ load: audManomessa, save: () => {}, clock: () => audClock });
+const audEsitoC = auditC.verifica();
+ok(audEsitoC.ok === false && audEsitoC.rottaA === 2, 'audit: voce manomessa -> rottaA punta alla prima voce corrotta');
+const auditD = auditMod.createAudit({ load: [], save: () => {}, clock: () => audClock, max: 5 });
+for (let i = 0; i < 12; i++) auditD.append('attore', 'evento-' + i, null);
+ok(auditD.totale() === 5 && auditD.verifica().ok === true, 'audit: tetto max voci rispettato con catena integra');
+
+/* Registro sviluppatore (console circolare in memoria). */
+const devlogMod = require('../server/app-devlog.js');
+{
+  const logOriginale = console.log, warnOriginale = console.warn, errorOriginale = console.error;
+  const devlogT = devlogMod.install({ max: 5 });
+  console.log('riga informativa');
+  console.warn('primo avviso');
+  console.error(new Error('errore di prova'));
+  const vociT = devlogT.ultime(50);
+  ok(vociT.length === 3 && vociT[0].livello === 'log' && vociT[2].livello === 'error', 'devlog: i tre livelli arrivano nel registro con timestamp');
+  ok(vociT[2].testo.includes('errore di prova'), 'devlog: gli Error vengono registrati col messaggio');
+  ok(devlogT.ultime(50, true).every((v) => v.livello !== 'log'), 'devlog: filtro problemi esclude i log informativi');
+  for (let i = 0; i < 10; i++) console.log('riempimento-' + i);
+  ok(devlogT.totale() === 5 && devlogT.ultime(50)[4].testo.includes('riempimento-9'), 'devlog: tetto circolare rispettato (ultime 5 righe)');
+  const statoT = devlogT.stato();
+  ok(Number.isFinite(statoT.uptimeSec) && statoT.nodo.startsWith('v') && Number.isFinite(statoT.memoriaMb), 'devlog: stato del processo (uptime, nodo, memoria)');
+  devlogT.disinstalla();
+  ok(console.log === logOriginale && console.warn === warnOriginale && console.error === errorOriginale, 'devlog: disinstalla ripristina la console originale');
+}
+
+/* TSA RFC 3161 (async, TSA finta su loopback). */
+const p2Async = (async () => {
+  const tsaMod = require('../server/app-tsa.js');
+  const tsq = tsaMod.costruisciRichiesta(Buffer.from('documento da timbrare'));
+  ok(tsq[0] === 0x30 && tsq.includes(tsaMod.SHA256_OID), 'tsa: TimeStampReq DER con OID sha256');
+  ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])).stato === 0, 'tsa: status granted letto dal TimeStampResp');
+  ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])).stato === 2, 'tsa: status rejection letto');
+  ok(tsaMod.leggiStatus(Buffer.from('non-der')) === null, 'tsa: risposta non DER -> null senza lanciare');
+
+  const tsaUrlPre = process.env.V6_TSA_URL;
+  const caPre = process.env.V6_TSA_CA_PEM;
+  delete process.env.V6_TSA_URL;
+  ok((await tsaMod.richiediTimestamp(Buffer.from('x'))).reason === 'non-configurato', 'tsa: senza V6_TSA_URL la richiesta e disattivata (fail-open)');
+
+  const httpP2 = require('http');
+  const corpoTsr = Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00, 0x30, 0x02, 0x04, 0x00]);
+  const tsaFinta = httpP2.createServer((rq, rs) => {
+    if (rq.url === '/rifiuta') { rs.writeHead(200, { 'Content-Type': 'application/timestamp-reply' }); rs.end(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])); return; }
+    if (rq.url === '/errore') { rs.writeHead(500); rs.end('boom'); return; }
+    rs.writeHead(200, { 'Content-Type': 'application/timestamp-reply' });
+    rs.end(corpoTsr);
+  });
+  await new Promise((r) => tsaFinta.listen(0, '127.0.0.1', r));
+  const portaTsa = tsaFinta.address().port;
+  process.env.V6_TSA_URL = 'http://127.0.0.1:' + portaTsa + '/tsr';
+  const esitoTsa = await tsaMod.richiediTimestamp(Buffer.from('documento'));
+  ok(esitoTsa.ok === true && Buffer.isBuffer(esitoTsa.tsr) && esitoTsa.tsaUrl === process.env.V6_TSA_URL, 'tsa: risposta granted -> token TSR conservato');
+  process.env.V6_TSA_URL = 'http://127.0.0.1:' + portaTsa + '/rifiuta';
+  ok((await tsaMod.richiediTimestamp(Buffer.from('documento'))).reason === 'tsa-rifiuta', 'tsa: status rejection -> tsa-rifiuta senza lanciare');
+  process.env.V6_TSA_URL = 'http://127.0.0.1:' + portaTsa + '/errore';
+  ok((await tsaMod.richiediTimestamp(Buffer.from('documento'))).reason === 'stato-500', 'tsa: errore HTTP -> stato-500 senza lanciare');
+  delete process.env.V6_TSA_CA_PEM;
+  ok(tsaMod.verificaTsr(esitoTsa.tsr, Buffer.from('documento')).reason === 'ca-mancante', 'tsa: verifica del token senza CA -> ca-mancante (il token resta conservato)');
+  tsaFinta.close();
+  if (tsaUrlPre === undefined) delete process.env.V6_TSA_URL; else process.env.V6_TSA_URL = tsaUrlPre;
+  if (caPre === undefined) delete process.env.V6_TSA_CA_PEM; else process.env.V6_TSA_CA_PEM = caPre;
+})();
+
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

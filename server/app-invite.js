@@ -254,6 +254,19 @@ function createSignedStore(clock) {
           name: String(meta.name || rec.meta && rec.meta.name || '').slice(0, PDFNAME_MAX),
           totale: Number.isInteger(meta.totale) && meta.totale > 0 ? meta.totale : rec.meta && rec.meta.totale || 0
         };
+        /* Revisione professionale del modello di origine (avvocato/
+         * commercialista partner): finisce nella pagina di certificato. */
+        const rev = meta.revisione;
+        if (rev && typeof rev === 'object' && !Array.isArray(rev) && rev.esito) {
+          rec.meta.revisione = {
+            esito: String(rev.esito).slice(0, 40),
+            ruolo: String(rev.ruolo || '').slice(0, 40),
+            nome: String(rev.nome || '').slice(0, PROFESSIONISTA_NOME_MAX),
+            pacchetto: String(rev.pacchetto || '').slice(0, 40),
+            note: String(rev.note || '').slice(0, 800),
+            il: Number(rev.il) || now()
+          };
+        }
       }
       if (Number(exp) > rec.exp) rec.exp = Number(exp);
       byDoc.set(doc, rec);
@@ -272,6 +285,10 @@ function createSignedStore(clock) {
       const rec = byDoc.get(doc);
       return rec ? rec.byEmail.size : 0;
     },
+    meta(doc) {
+      const rec = byDoc.get(String(doc || '').toLowerCase());
+      return rec && rec.meta ? rec.meta : null;
+    },
     base(doc) {
       sweep();
       const rec = byDoc.get(doc);
@@ -282,11 +299,14 @@ function createSignedStore(clock) {
       const rec = byDoc.get(doc);
       return rec ? [...rec.byEmail.entries()].map(([email, e]) => Object.assign({ email }, e)) : [];
     },
-    setFinal(doc, bytes, exp) {
+    setFinal(doc, bytes, exp, extra) {
       sweep();
       const rec = byDoc.get(doc);
       if (!rec) return;
       rec.final = { bytes, at: now() };
+      /* Timestamp RFC 3161 (TSA) del documento firmato: token conservato nel
+       * registro, verifica crittografica possibile in ogni momento. */
+      if (extra && typeof extra === 'object' && Object.keys(extra).length) rec.final.tsa = extra;
       if (Number(exp) > rec.exp) rec.exp = Number(exp);
     },
     getFinal(doc) {
@@ -330,7 +350,7 @@ function createSignedStore(clock) {
           addedAt: rec.addedAt || null,
           meta: rec.meta || null,
           base: rec.base ? rec.base.toString('base64') : null,
-          final: rec.final ? { bytes: rec.final.bytes.toString('base64'), at: rec.final.at } : null,
+          final: rec.final ? { bytes: rec.final.bytes.toString('base64'), at: rec.final.at, tsa: rec.final.tsa || null } : null,
           firme: [...rec.byEmail.entries()].map(([email, e]) => ({
             email,
             at: e.at || null,
@@ -346,12 +366,25 @@ function createSignedStore(clock) {
       if (!Array.isArray(rows)) return 0;
       let n = 0;
       for (const r of rows) {
-        if (!r || !/^[0-9a-f]{64}$/.test(String(r.doc))) continue;
+        if (!r || !/^[0-9a-f]{64}(\|v6env[a-f0-9]{4,32})?$/i.test(String(r.doc))) continue;
         const rec = { byEmail: new Map(), exp: Number(r.exp) || 0, addedAt: Number(r.addedAt) || now() };
-        if (r.meta && typeof r.meta === 'object') rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
+        if (r.meta && typeof r.meta === 'object') {
+          rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
+          const rev = r.meta.revisione;
+          if (rev && typeof rev === 'object' && rev.esito) {
+            rec.meta.revisione = {
+              esito: String(rev.esito).slice(0, 40),
+              ruolo: String(rev.ruolo || '').slice(0, 40),
+              nome: String(rev.nome || '').slice(0, PROFESSIONISTA_NOME_MAX),
+              pacchetto: String(rev.pacchetto || '').slice(0, 40),
+              note: String(rev.note || '').slice(0, 800),
+              il: Number(rev.il) || now()
+            };
+          }
+        }
         try {
           if (r.base) rec.base = Buffer.from(String(r.base), 'base64');
-          if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now() };
+          if (r.final && r.final.bytes) rec.final = { bytes: Buffer.from(String(r.final.bytes), 'base64'), at: Number(r.final.at) || now(), tsa: r.final.tsa && typeof r.final.tsa === 'object' ? r.final.tsa : undefined };
         } catch (_) { continue; }
         for (const f of Array.isArray(r.firme) ? r.firme : []) {
           if (!f || !f.email) continue;
@@ -422,8 +455,28 @@ const PROFESSIONISTI_MAX = 50;
 const PROFESSIONISTA_NOME_MAX = 80;
 const PROFESSIONISTA_CATEGORIE_MAX = 5;
 const PROFESSIONISTA_CATEGORIA_MAX = 40;
+const PROFESSIONISTA_CALLBACK_MAX = 500;
 const RICHIESTE_REVISIONE_MAX = 500;
 const RICHIESTA_REVISIONE_GIORNI = 14;
+const IDEMPOTENCY_KEY_MAX = 128;
+
+/* Chiavi API del professionista: il portale a token resta il canale umano,
+ * la chiave stabile (v6pr_) apre le API REST del professionista e il webhook
+ * secret (v6wh_) firma le notifiche di nuovo incarico. La chiave esiste solo
+ * come hash sul server, in chiaro solo nella risposta di emissione. */
+const PRO_KEY_PREFIX = 'v6pr_';
+const PRO_WEBHOOK_PREFIX = 'v6wh_';
+
+function generaChiaviProfessionista() {
+  return {
+    apiKey: PRO_KEY_PREFIX + crypto.randomBytes(24).toString('hex'),
+    webhookSecret: PRO_WEBHOOK_PREFIX + crypto.randomBytes(16).toString('hex')
+  };
+}
+
+function sha256hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
 
 function emailValida(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '').trim());
@@ -442,10 +495,22 @@ function createProfessionistiStore(clock) {
     const categorie = Array.isArray(raw.categorie)
       ? raw.categorie.map((c) => String(c || '').trim().slice(0, PROFESSIONISTA_CATEGORIA_MAX)).filter(Boolean).slice(0, PROFESSIONISTA_CATEGORIE_MAX)
       : [];
-    return { nome, ruolo, email, categorie };
+    /* Il callbackUrl dei webhook di incarico: se non arriva nel payload resta
+     * quello gia' in archivio (undefined = "non toccare"). */
+    let callbackUrl;
+    if (raw.callbackUrl !== undefined && raw.callbackUrl !== null) {
+      const cb = String(raw.callbackUrl || '').trim();
+      if (cb) {
+        if (!/^https?:\/\/.+/.test(cb) || cb.length > PROFESSIONISTA_CALLBACK_MAX) return null;
+        callbackUrl = cb;
+      } else {
+        callbackUrl = null;
+      }
+    }
+    return { nome, ruolo, email, categorie, callbackUrl };
   }
   function view(rec) {
-    return { id: rec.id, nome: rec.nome, ruolo: rec.ruolo, email: rec.email, categorie: rec.categorie, attivo: rec.attivo, creatoIl: rec.creatoIl };
+    return { id: rec.id, nome: rec.nome, ruolo: rec.ruolo, email: rec.email, categorie: rec.categorie, callbackUrl: rec.callbackUrl || null, attivo: rec.attivo, creatoIl: rec.creatoIl };
   }
   return {
     salva(raw, id) {
@@ -458,11 +523,35 @@ function createProfessionistiStore(clock) {
         rec = { id: crypto.randomBytes(6).toString('hex'), creatoIl: now(), attivo: true };
         elenco.set(rec.id, rec);
       }
+      if (dati.callbackUrl !== undefined) rec.callbackUrl = dati.callbackUrl;
+      delete dati.callbackUrl;
       Object.assign(rec, dati);
       return { ok: true, professionista: view(rec) };
     },
     lista() {
       return [...elenco.values()].sort((a, b) => b.creatoIl - a.creatoIl).map(view);
+    },
+    /* Emissione/rinnovo delle chiavi API del professionista: l'hash della
+     * chiave e il webhook secret vivono solo qui, mai nelle viste. */
+    chiavi(id, keyHash, webhookSecret) {
+      const rec = elenco.get(String(id || ''));
+      if (!rec) return null;
+      if (!/^[a-f0-9]{64}$/.test(String(keyHash || ''))) return null;
+      rec.keyHash = String(keyHash);
+      rec.webhookSecret = String(webhookSecret || '');
+      return view(rec);
+    },
+    autentica(key) {
+      const k = String(key || '').trim();
+      if (!k.startsWith(PRO_KEY_PREFIX)) return null;
+      const h = sha256hex(k);
+      for (const rec of elenco.values()) {
+        if (!rec.keyHash) continue;
+        if (rec.keyHash.length === h.length && crypto.timingSafeEqual(Buffer.from(rec.keyHash), Buffer.from(h))) {
+          return rec.attivo ? rec : null;
+        }
+      }
+      return null;
     },
     getAttivo(id) {
       const rec = elenco.get(String(id || ''));
@@ -482,7 +571,7 @@ function createProfessionistiStore(clock) {
       return elenco.delete(String(id || ''));
     },
     serialize() {
-      return [...elenco.values()].map((r) => ({ id: r.id, nome: r.nome, ruolo: r.ruolo, email: r.email, categorie: r.categorie, attivo: r.attivo, creatoIl: r.creatoIl }));
+      return [...elenco.values()].map((r) => ({ id: r.id, nome: r.nome, ruolo: r.ruolo, email: r.email, categorie: r.categorie, callbackUrl: r.callbackUrl || null, keyHash: r.keyHash || null, webhookSecret: r.webhookSecret || null, attivo: r.attivo, creatoIl: r.creatoIl }));
     },
     hydrate(rows) {
       let n = 0;
@@ -495,6 +584,9 @@ function createProfessionistiStore(clock) {
           ruolo: r.ruolo,
           email: String(r.email).trim().toLowerCase(),
           categorie: Array.isArray(r.categorie) ? r.categorie.slice(0, PROFESSIONISTA_CATEGORIE_MAX).map((c) => String(c).slice(0, PROFESSIONISTA_CATEGORIA_MAX)) : [],
+          callbackUrl: (typeof r.callbackUrl === 'string' && /^https?:\/\//.test(r.callbackUrl) && r.callbackUrl.length <= PROFESSIONISTA_CALLBACK_MAX) ? r.callbackUrl : null,
+          keyHash: /^[a-f0-9]{64}$/.test(String(r.keyHash || '')) ? String(r.keyHash) : null,
+          webhookSecret: typeof r.webhookSecret === 'string' ? r.webhookSecret.slice(0, 128) : null,
           attivo: r.attivo !== false,
           creatoIl: Number.isFinite(r.creatoIl) ? r.creatoIl : now()
         });
@@ -514,7 +606,7 @@ function createRichiesteRevisioneStore(clock) {
   const now = typeof clock === 'function' ? clock : Date.now;
   const hash = (token) => crypto.createHash('sha256').update(String(token || '')).digest('hex');
   function view(rec) {
-    return { id: rec.id, modelloId: rec.modelloId, professionistaId: rec.professionistaId, professionista: rec.professionista, pacchetto: rec.pacchetto || 'giudizio', prezzo: rec.prezzo || 0, stato: rec.stato, creataIl: rec.creataIl, scadeIl: rec.scadeIl, eseguitaIl: rec.eseguitaIl || null };
+    return { id: rec.id, modelloId: rec.modelloId, professionistaId: rec.professionistaId, professionista: rec.professionista, pacchetto: rec.pacchetto || 'giudizio', prezzo: rec.prezzo || 0, stato: rec.stato, creataIl: rec.creataIl, scadeIl: rec.scadeIl, eseguitaIl: rec.eseguitaIl || null, esito: rec.esito || null, owner: rec.owner || null, callbackUrl: rec.callbackUrl || null, fonte: rec.fonte || 'menu', idempotencyKey: rec.idempotencyKey || null };
   }
   return {
     crea(modelloId, professionista, giorni, extra) {
@@ -548,13 +640,45 @@ function createRichiesteRevisioneStore(clock) {
         stato: 'in_attesa',
         creataIl: now(),
         scadeIl: now() + gg * 86400000,
-        eseguitaIl: null
+        eseguitaIl: null,
+        esito: null,
+        owner: String((extra && extra.owner) || '').trim().toLowerCase() || null,
+        callbackUrl: (extra && typeof extra.callbackUrl === 'string' && /^https?:\/\//.test(extra.callbackUrl) && extra.callbackUrl.length <= PROFESSIONISTA_CALLBACK_MAX) ? extra.callbackUrl : null,
+        fonte: extra && extra.fonte === 'api' ? 'api' : 'menu',
+        idempotencyKey: String((extra && extra.idempotencyKey) || '').trim().slice(0, IDEMPOTENCY_KEY_MAX) || null
       };
       richieste.set(rec.id, rec);
       return { ok: true, token, richiesta: view(rec) };
     },
     lista() {
       return [...richieste.values()].sort((a, b) => b.creataIl - a.creataIl).map(view);
+    },
+    get(id) {
+      const r = richieste.get(String(id || ''));
+      return r ? view(r) : null;
+    },
+    perProfessionista(professionistaId) {
+      const pid = String(professionistaId || '');
+      return [...richieste.values()].filter((r) => r.professionistaId === pid).sort((a, b) => b.creataIl - a.creataIl).map(view);
+    },
+    perOwner(owner) {
+      const o = String(owner || '').trim().toLowerCase();
+      return [...richieste.values()].filter((r) => (r.owner || '') === o).sort((a, b) => b.creataIl - a.creataIl).map(view);
+    },
+    perOwnerKey(owner, key) {
+      const o = String(owner || '').trim().toLowerCase();
+      const k = String(key || '').trim().slice(0, IDEMPOTENCY_KEY_MAX);
+      if (!o || !k) return null;
+      for (const r of richieste.values()) {
+        if (r.owner === o && r.idempotencyKey === k) return view(r);
+      }
+      return null;
+    },
+    setEsito(id, esito) {
+      const r = richieste.get(String(id || ''));
+      if (!r) return null;
+      r.esito = esito === 'modifiche' ? 'modifiche' : 'approvato';
+      return view(r);
     },
     valida(token) {
       const h = hash(token);
@@ -575,7 +699,7 @@ function createRichiesteRevisioneStore(clock) {
       return view(r);
     },
     serialize() {
-      return [...richieste.values()].map((r) => ({ id: r.id, modelloId: r.modelloId, professionistaId: r.professionistaId, professionista: r.professionista, pacchetto: r.pacchetto, prezzo: r.prezzo, tokenHash: r.tokenHash, stato: r.stato, creataIl: r.creataIl, scadeIl: r.scadeIl, eseguitaIl: r.eseguitaIl }));
+      return [...richieste.values()].map((r) => ({ id: r.id, modelloId: r.modelloId, professionistaId: r.professionistaId, professionista: r.professionista, pacchetto: r.pacchetto, prezzo: r.prezzo, tokenHash: r.tokenHash, stato: r.stato, creataIl: r.creataIl, scadeIl: r.scadeIl, eseguitaIl: r.eseguitaIl, esito: r.esito || null, owner: r.owner || null, callbackUrl: r.callbackUrl || null, fonte: r.fonte || 'menu', idempotencyKey: r.idempotencyKey || null }));
     },
     hydrate(rows) {
       let n = 0;
@@ -593,7 +717,12 @@ function createRichiesteRevisioneStore(clock) {
           stato: ['in_attesa', 'sostituita', 'eseguita'].includes(r.stato) ? r.stato : 'sostituita',
           creataIl: Number.isFinite(r.creataIl) ? r.creataIl : now(),
           scadeIl: Number.isFinite(r.scadeIl) ? r.scadeIl : now(),
-          eseguitaIl: Number.isFinite(r.eseguitaIl) ? r.eseguitaIl : null
+          eseguitaIl: Number.isFinite(r.eseguitaIl) ? r.eseguitaIl : null,
+          esito: r.esito === 'modifiche' ? 'modifiche' : (r.esito === 'approvato' ? 'approvato' : null),
+          owner: String(r.owner || '').trim().toLowerCase() || null,
+          callbackUrl: (typeof r.callbackUrl === 'string' && /^https?:\/\//.test(r.callbackUrl) && r.callbackUrl.length <= PROFESSIONISTA_CALLBACK_MAX) ? r.callbackUrl : null,
+          fonte: r.fonte === 'api' ? 'api' : 'menu',
+          idempotencyKey: String(r.idempotencyKey || '').trim().slice(0, IDEMPOTENCY_KEY_MAX) || null
         });
         n += 1;
       }
@@ -964,6 +1093,9 @@ module.exports = {
   createModelStore,
   createProfessionistiStore,
   createRichiesteRevisioneStore,
+  generaChiaviProfessionista,
+  sha256hex,
+  PROFESSIONISTA_CALLBACK_MAX,
   REVISIONE_RUOLI,
   REVISIONE_PACCHETTI,
   REVISIONE_PREZZI,
