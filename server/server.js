@@ -1428,7 +1428,7 @@ async function handleGestionePartnerCheckout(req, res, partnerId) {
 async function handleGestioneDocumentoFinale(req, res, sha) {
   if (!accessOk(req, res)) return;
   const doc = String(sha || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(doc)) {
+  if (!/^[0-9a-f]{64}(\|v6env[a-f0-9]{4,32})?$/.test(doc)) {
     return sendJson(res, 400, { ok: false, error: 'Impronta documento non valida' });
   }
   if (isTenant(req)) {
@@ -1637,8 +1637,14 @@ async function handleSaasCreate(req, res) {
       ? 'Sei il firmatario 1 di ' + totale + ': firmi per prima, le altre parti firmano dopo di te.'
       : 'Sei il firmatario ' + (i + 1) + ' di ' + totale + ': puoi firmare solo DOPO che le parti precedenti hanno firmato.')
     : '');
-  signedStore.putBase(v.docSha256, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale });
-  salvaDocFirmato(v.docSha256);
+  /* Lo stesso modello (stesso docSha) puo' avere tante envelope in parallelo:
+   * il ciclo firma di OGNI envelope gira sotto la sua chiave di storage, non
+   * sotto l'impronta condivisa (firme, gate d'ordine, finale e webhook
+   * restano separati). Il menu usa invece l'impronta pura. */
+  const envIdPre = crypto.randomBytes(8).toString('hex');
+  const docChiave = v.docSha256 + '|v6env' + envIdPre;
+  signedStore.putBase(docChiave, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale });
+  salvaDocFirmato(docChiave);
   /* I bytes dell'invito devono stare in RAM e su disco sotto il jti vero di
    * OGNI firmatario: il vecchio fallback scriveva solo il primo token, sotto
    * il segmento base64 del payload (nome file oltre i 255 caratteri, quindi
@@ -1647,7 +1653,7 @@ async function handleSaasCreate(req, res) {
     const email = v.signers[i];
     const minted = invite.mintInviteToken({
       secret: APP_TOKEN_SECRET,
-      doc: v.docSha256,
+      doc: docChiave,
       name: v.name,
       to: email,
       fields: parti ? parti[i].campi : ['firma'],
@@ -1686,7 +1692,7 @@ async function handleSaasCreate(req, res) {
     }
     console.log('SaaS: inviti email inviati a ' + v.signers.length + ' firmatari per ' + v.name);
   }
-  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls, campiByEmail });
+  const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls, campiByEmail, id: envIdPre, docKey: docChiave });
   if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
   salvaEnvelopes();
   saasWebhookDispatch(created.envelope, 'envelope.creata');
@@ -1719,7 +1725,7 @@ async function handleSaasDocumento(req, res, id) {
   if (env.status !== 'completa') {
     return sendJson(res, 409, { ok: false, error: 'Documento non ancora completo: scaricabile quando tutti i firmatari hanno firmato' });
   }
-  const fin = signedStore.getFinal(env.docSha256);
+  const fin = signedStore.getFinal(env.docKey || env.docSha256);
   if (!fin || !fin.bytes) {
     return sendJson(res, 409, { ok: false, error: 'Il documento finale non e\u2019 ancora assemblato: riprova tra poco' });
   }
@@ -2925,7 +2931,7 @@ function saasWebhookDispatch(envelope, event, extra) {
     const reg = saasRegistrazioni.get(envelope.partnerId);
     const mailPartner = reg ? String(reg.email || '').trim().toLowerCase() : '';
     if (mailPartner && impostazioniDi(mailPartner).consegna.pdfNelWebhook) {
-      const fin = signedStore.getFinal(envelope.docSha256);
+      const fin = signedStore.getFinal(envelope.docKey || envelope.docSha256);
       if (fin && fin.bytes) extraFinale = { pdfBase64: fin.bytes.toString('base64') };
     }
   }
@@ -4436,7 +4442,9 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
-  const gestFinale = /^\/api\/app\/gestione\/documenti\/([0-9a-fA-F]{64})\/final$/.exec(pathname);
+  /* Il documento finale e' raggiungibile anche con la chiave per-envelope
+   * delle envelope API (impronta|v6env<id>), non solo con l'impronta pura. */
+  const gestFinale = /^\/api\/app\/gestione\/documenti\/([0-9a-fA-F]{64}(?:\|v6env[a-f0-9]{4,32})?)\/final$/.exec(pathname);
   if (gestFinale && req.method === 'GET') {
     return handleGestioneDocumentoFinale(req, res, gestFinale[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }

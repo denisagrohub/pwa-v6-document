@@ -429,6 +429,7 @@ function createEnvelopeStore(clock) {
       partnerId: rec.partnerId,
       name: rec.name,
       docSha256: rec.docSha256,
+      docKey: rec.docKey || rec.docSha256,
       status: rec.status,
       createdAt: rec.createdAt,
       expiresAt: rec.expiresAt,
@@ -452,12 +453,16 @@ function createEnvelopeStore(clock) {
       if ([...envelopes.values()].filter((e) => e.partnerId === partnerId).length >= ENVELOPES_MAX_PER_PARTNER) {
         return { ok: false, error: 'Limite di ' + ENVELOPES_MAX_PER_PARTNER + ' envelope attivi per partner raggiunto' };
       }
-      const id = crypto.randomBytes(8).toString('hex');
+      const id = (opts && opts.id) || crypto.randomBytes(8).toString('hex');
       const rec = {
         id,
         partnerId,
         name: input.name,
         docSha256: input.docSha256,
+        /* Chiave di storage del ciclo firma: le envelope API usano una chiave
+         * propria (docSha|id) perche' lo stesso modello puo' avere tante
+         * envelope in parallelo; il menu resta sull'impronta pura. */
+        docKey: String((opts && opts.docKey) || input.docSha256).toLowerCase(),
         callbackUrl: input.callbackUrl,
         idempotencyKey: input.idempotencyKey || '',
         status: 'in_firma',
@@ -495,15 +500,20 @@ function createEnvelopeStore(clock) {
     },
     byDoc(docSha256) {
       const sha = String(docSha256 || '').toLowerCase();
+      let pura = null;
       for (const rec of envelopes.values()) {
-        if (rec.docSha256 === sha) return summary(rec);
+        /* Il documento in archivio puo' avere la chiave per-envelope (API)
+         * o l'impronta pura (menu e vecchi dati): la chiave esatta vince. */
+        if ((rec.docKey || rec.docSha256) === sha) return summary(rec);
+        if (!pura && rec.docSha256 === sha) pura = rec;
       }
+      if (pura) return summary(pura);
       return null;
     },
-    recordSignature(docSha256, email) {
-      const sha = String(docSha256 || '').toLowerCase();
+    recordSignature(docKey, email) {
+      const chiave = String(docKey || '').toLowerCase();
       for (const rec of envelopes.values()) {
-        if (rec.docSha256 !== sha) continue;
+        if ((rec.docKey || rec.docSha256) !== chiave) continue;
         const signer = rec.signers.find((s) => s.email === String(email || '').toLowerCase());
         if (signer && signer.status !== 'firmato') {
           signer.status = 'firmato';
@@ -539,6 +549,7 @@ function createEnvelopeStore(clock) {
         partnerId: rec.partnerId,
         name: rec.name,
         docSha256: rec.docSha256,
+        docKey: rec.docKey || rec.docSha256,
         callbackUrl: rec.callbackUrl,
         idempotencyKey: rec.idempotencyKey,
         status: rec.status,
@@ -564,6 +575,7 @@ function createEnvelopeStore(clock) {
           partnerId: String(r.partnerId || ''),
           name: String(r.name || ''),
           docSha256: String(r.docSha256 || '').toLowerCase(),
+          docKey: String(r.docKey || r.docSha256 || '').toLowerCase(),
           callbackUrl: String(r.callbackUrl || ''),
           idempotencyKey: String(r.idempotencyKey || ''),
           status: r.status === 'completa' ? 'completa' : 'in_firma',

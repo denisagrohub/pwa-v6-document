@@ -349,7 +349,7 @@ function createSignedStore(clock) {
       if (!Array.isArray(rows)) return 0;
       let n = 0;
       for (const r of rows) {
-        if (!r || !/^[0-9a-f]{64}$/.test(String(r.doc))) continue;
+        if (!r || !/^[0-9a-f]{64}(\|v6env[a-f0-9]{4,32})?$/i.test(String(r.doc))) continue;
         const rec = { byEmail: new Map(), exp: Number(r.exp) || 0, addedAt: Number(r.addedAt) || now() };
         if (r.meta && typeof r.meta === 'object') rec.meta = { name: String(r.meta.name || ''), totale: Number(r.meta.totale) || 0 };
         try {

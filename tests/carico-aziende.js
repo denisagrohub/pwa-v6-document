@@ -203,7 +203,8 @@ function stat(arr) {
     /* Certificato: il documento finale firmato con pagina di certificato. */
     const lista = await misurata('certificato', async () => {
       const docList = await req('GET', '/api/app/gestione/documenti', null, tok);
-      const mio = (docList.json().documenti || []).find((d) => d.doc === env.json().envelope.docSha256);
+      const envRif = env.json().envelope;
+      const mio = (docList.json().documenti || []).find((d) => d.doc === envRif.docKey || d.doc === envRif.docSha256);
       if (!mio || mio.finale !== true) return { status: docList.status, ok: false, msg: 'non in archivio o non finale' };
       const fin = await req('GET', '/api/app/gestione/documenti/' + mio.doc + '/final', null, tok);
       return Object.assign(fin, { ok: fin.status === 200 && fin.buf.slice(0, 5).toString() === '%PDF-' && fin.buf.length > pdfBase.length });
