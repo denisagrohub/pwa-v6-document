@@ -508,7 +508,7 @@ async function route(req, res) {
     return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
   }
 
-  /* Pagine dashboard (azienda e gestore). */
+  /* Pagine dashboard (azienda e gestore) + landing di registrazione. */
   if (req.method === 'GET' && (percorso === '/dashboard-attend' || percorso === '/dashboard-attend.html')) {
     try {
       const bytes = fs.readFileSync(path.join(STATIC_DIR, 'dashboard-attend.html'));
@@ -516,6 +516,15 @@ async function route(req, res) {
       return res.end(bytes);
     } catch (_) {
       return sendJson(res, 404, { ok: false, error: 'dashboard-attend.html non trovata' }, cors);
+    }
+  }
+  if (req.method === 'GET' && (percorso === '/attend-registrazione' || percorso === '/attend-registrazione.html')) {
+    try {
+      const bytes = fs.readFileSync(path.join(STATIC_DIR, 'attend-registrazione.html'));
+      res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': bytes.length }, securityHeaders()));
+      return res.end(bytes);
+    } catch (_) {
+      return sendJson(res, 404, { ok: false, error: 'attend-registrazione.html non trovata' }, cors);
     }
   }
   if (req.method === 'GET' && (percorso === '/admin-attend' || percorso === '/admin-attend.html')) {

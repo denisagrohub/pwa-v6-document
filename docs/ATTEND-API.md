@@ -225,7 +225,8 @@ con hash del CSV.
 
 ## Attend as a service: registrazione self-service
 
-Le aziende si registrano da sole, senza attivazione manuale:
+Le aziende si registrano da sole, senza attivazione manuale, dalla landing
+`/attend-registrazione` (presentazione del servizio + form); il form chiama:
 
 ```
 POST /api/v1/attend/registrazione   { azienda, email }
@@ -247,6 +248,10 @@ chiave API) l'azienda gestisce tutto:
 I piani limitano quote, corsisti per sessione e verifica identità:
 `402 quota_esaurita`, `403 corsisti_oltre_piano`,
 `403 verifica_identita_non_inclusa`.
+
+Il canale NON si sceglie alla registrazione: si sceglie (e si cambia) dopo,
+dalla dashboard azienda. La registrazione e' generica e vale per entrambi
+i profili.
 
 ### Dashboard del gestore proprietario (/admin-attend)
 

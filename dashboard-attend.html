@@ -44,17 +44,6 @@
   </header>
 
   <main>
-    <section id="registrazione" class="card">
-      <h2>Registra la tua azienda</h2>
-      <p class="muto">Registrati, scegli come lavorare (API del tuo LMS, Meet/Zoom, o entrambi) e ottieni subito le chiavi. Nessuna attesa: il piano Pilota è attivo immediatamente.</p>
-      <label for="reg-azienda">Nome azienda</label>
-      <input type="text" id="reg-azienda" placeholder="Es. Umana Formazione" maxlength="120">
-      <label for="reg-email">Email di riferimento</label>
-      <input type="email" id="reg-email" placeholder="formazione@azienda.it">
-      <button id="reg-invia">Registrati (piano Pilota gratuito)</button>
-      <div id="reg-chiavi" class="nascosto"></div>
-    </section>
-
     <section id="login" class="card">
       <h2>Hai già le chiavi? Accedi</h2>
       <label for="login-chiave">Chiave API (v6at_...)</label>
@@ -158,7 +147,6 @@
     }
 
     function disegna() {
-      mostra($('registrazione'), false);
       mostra($('login'), false);
       mostra($('pannello'), true);
       mostra($('esci'), true);
@@ -189,21 +177,6 @@
       }).join('');
     }
 
-    $('reg-invia').onclick = function () {
-      fetch('/api/v1/attend/registrazione', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ azienda: $('reg-azienda').value.trim(), email: $('reg-email').value.trim() })
-      }).then(function (r) { return r.json().then(function (j) { return { stato: r.status, json: j }; }); }).then(function (r) {
-        if (!r.json.ok) { esito($('reg-chiavi'), r.json.error || 'Errore', 'errore'); mostra($('reg-chiavi'), true); return; }
-        $('reg-chiavi').innerHTML = '<div class="avviso ok">Registrazione completata. <strong>Le chiavi sono visibili solo ora:</strong> conservale in un posto sicuro.</div>'
-          + '<div class="chiavi">Chiave API: <strong>' + r.json.apiKey + '</strong><br>Webhook secret: <strong>' + r.json.webhookSecret + '</strong><br>Piano: ' + r.json.piano + ' · profilo: ' + r.json.profilo + '</div>';
-        mostra($('reg-chiavi'), true);
-        CHIAVE = r.json.apiKey;
-        setTimeout(carica, 4000);
-      }).catch(function (e) { esito($('reg-chiavi'), String(e), 'errore'); mostra($('reg-chiavi'), true); });
-    };
-
     $('login-invia').onclick = function () {
       CHIAVE = $('login-chiave').value.trim();
       if (!CHIAVE) { esito($('login-esito'), 'Inserisci la chiave.', 'errore'); return; }
@@ -215,7 +188,6 @@
       CHIAVE = '';
       mostra($('pannello'), false);
       mostra($('esci'), false);
-      mostra($('registrazione'), true);
       mostra($('login'), true);
     };
 
