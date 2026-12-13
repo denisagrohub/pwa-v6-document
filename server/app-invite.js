@@ -374,7 +374,10 @@ function createSignedStore(clock) {
  * firma): RAM pura, la persistenza best-effort su /tmp la fa il server.
  * Nessuna scadenza: i modelli restano finche' non li toglie l'azienda o non
  * si svuota la RAM (limite documentato come per gli inviti). */
-const MODELLI_MAX = 50;
+/* Tetto per-proprieta' (ogni azienda nella sua libreria) piu' un tetto
+ * globale di sicurezza che protegge la RAM del server. */
+const MODELLI_MAX_PER_OWNER = 50;
+const MODELLI_MAX_GLOBAL = 5000;
 const MODELLO_NAME_MAX = 120;
 
 /* Revisione professionale dei modelli (avvocato/commercialista): il modello
@@ -620,8 +623,13 @@ function createModelStore(clock) {
   }
   return {
     save(name, bytes, id, owner) {
-      if (modelli.size >= MODELLI_MAX) {
-        return { ok: false, error: 'Libreria piena: massimo ' + MODELLI_MAX + ' modelli (togline uno prima)' };
+      const mio = normalizzaOwner(owner);
+      const miei = [...modelli.values()].filter((m) => (m.owner || null) === mio).length;
+      if (miei >= MODELLI_MAX_PER_OWNER) {
+        return { ok: false, error: 'La tua libreria e\u2019 piena: massimo ' + MODELLI_MAX_PER_OWNER + ' modelli (togline uno prima)' };
+      }
+      if (modelli.size >= MODELLI_MAX_GLOBAL) {
+        return { ok: false, error: 'Libreria del servizio piena: contatta l\u2019amministrazione V6' };
       }
       const rec = {
         id: /^[a-f0-9]{6,32}$/.test(String(id || '')) ? String(id) : crypto.randomBytes(6).toString('hex'),
@@ -672,7 +680,8 @@ function createModelStore(clock) {
     sizes() {
       return { modelli: modelli.size };
     },
-    MAX: MODELLI_MAX,
+    MAX: MODELLI_MAX_PER_OWNER,
+    MAX_GLOBAL: MODELLI_MAX_GLOBAL,
     NAME_MAX: MODELLO_NAME_MAX
   };
 }

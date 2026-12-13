@@ -1237,7 +1237,7 @@
       ['Stripe', (c.stripe && c.stripe.configurato ? '✅ configurato' : '⛔ spento (pagamenti gestiti fuori dal software)')],
       ['Partner da ambiente', c.partnerEnv ? '✅ configurato' : '❌ no'],
       ['Chiavi API gratuite', 'max ' + esc(c.chiaviMaxGratuita)],
-      ['Limiti', esc(c.limiti && c.limiti.modelli) + ' modelli · max ' + esc(c.limiti && c.limiti.firmatariPerEnvelope) + ' firmatari per envelope']
+      ['Limiti', esc(c.limiti && c.limiti.modelli) + ' modelli per azienda · max ' + esc(c.limiti && c.limiti.firmatariPerEnvelope) + ' firmatari per envelope']
     ].map(function (r) { return '<span class="dettaglio"><strong>' + r[0] + ':</strong> ' + r[1] + '</span>'; }).join('<br>');
     var pianiTxt = Object.keys(c.piani || {}).map(function (k) {
       var p = c.piani[k];

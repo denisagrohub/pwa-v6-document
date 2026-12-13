@@ -34,14 +34,15 @@ let log = '';
 srv.stdout.on('data', (d) => { log += d; });
 srv.stderr.on('data', (d) => { log += d; });
 
-function req(method, path, body, token) {
+function req(method, path, body, token, extraHeaders) {
   return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
     const r = require('http').request({
       host: '127.0.0.1', port: 4100, path, method,
       headers: Object.assign(
         data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {},
-        token ? { Authorization: 'Bearer ' + token } : {}
+        token ? { Authorization: 'Bearer ' + token } : {},
+        extraHeaders || {}
       )
     }, (res) => {
       const chunks = [];
@@ -431,6 +432,49 @@ function assert(cond, msg) {
     'il listino runtime si riflette nel registro revisioni (prezzo sovrascritto)');
   const sysAz = await req('GET', '/api/app/gestione/sistema', null, tokAz);
   assert(sysAz.status === 403, 'pagina sistema per il tenant -> 403');
+
+  /* [F] Piu' aziende insieme: ognuna con i suoi dati, nessuna vede quelli
+   * delle altre; l'operatore supervisiona tutto. */
+  const NUM_AZ = 5;
+  const aziende = [];
+  for (let i = 1; i <= NUM_AZ; i++) {
+    const email = 'azienda' + i + '@multi-e2e.it';
+    const nome = 'Multi E2E ' + i + ' S.r.l.';
+    const hdr = { 'x-forwarded-for': '10.9.0.7' };
+    const reg = await req('POST', '/api/saas/v1/registrazione', { azienda: nome, email }, null, hdr);
+    assert(reg.status === 200 && reg.json().piano === 'gratuita', 'registrazione azienda ' + i + ' (piano gratuito)');
+    const cod = await req('POST', '/api/app/login/email', { email }, null, hdr);
+    assert(cod.status === 200 && /^\d{6}$/.test(cod.json().code || ''), 'codice email per azienda ' + i);
+    const login = await req('POST', '/api/app/login', { method: 'email', email, code: cod.json().code });
+    assert(login.status === 200 && login.json().ruolo === 'azienda', 'login azienda ' + i + ' (ruolo azienda)');
+    const up = await req('POST', '/api/app/gestione/modelli', { name: 'Modello-' + i + '.pdf', pdfBase64: pdf }, login.json().token);
+    assert(up.status === 200 && up.json().modello.owner === email, 'modello di azienda ' + i + ' con owner corretto');
+    const env = await req('POST', '/api/saas/v1/envelopes', { name: 'Env-' + i + '.pdf', pdfBase64: Buffer.from('%PDF-1.4 multi-' + i).toString('base64'), signers: [{ email: 'cliente' + i + '@esempio.it' }], idempotencyKey: 'multi-' + i }, reg.json().apiKey);
+    assert(env.status === 200, 'envelope di azienda ' + i + ' dalla sua chiave');
+    aziende.push({ i, email, token: login.json().token, modelloId: up.json().modello.id, docSha: env.json().envelope.docSha256, apiKey: reg.json().apiKey });
+  }
+
+  /* Isolamento incrociato: ogni azienda vede solo la sua libreria e i suoi documenti. */
+  for (const a of aziende) {
+    const altra = aziende.find((b) => b.i !== a.i);
+    const modAltro = await req('GET', '/api/app/gestione/modelli/' + altra.modelloId, null, a.token);
+    assert(modAltro.status === 404, 'azienda ' + a.i + ' NON apre il modello di azienda ' + altra.i + ' (404)');
+    const docAltro = await req('GET', '/api/app/gestione/documenti', null, a.token);
+    assert(!(docAltro.json().documenti || []).some((d) => d.doc === altra.docSha), 'azienda ' + a.i + ' NON vede il documento di azienda ' + altra.i);
+    const mia = await req('GET', '/api/app/gestione/le-mie-api', null, a.token);
+    assert(mia.json().quota.settimana.usate === 1, 'quota di azienda ' + a.i + ': 1 envelope usata');
+  }
+  const modListaMulti = await req('GET', '/api/app/gestione/modelli', null, aziende[0].token);
+  assert(modListaMulti.json().modelli.length === 1 && modListaMulti.json().modelli[0].owner === aziende[0].email,
+    'la libreria di azienda 1 contiene solo il suo modello (non quelli delle altre ' + (NUM_AZ - 1) + ')');
+  const ossMulti = await req('GET', '/api/app/gestione/osservabilita', null, tok);
+  for (const a of aziende) {
+    assert(JSON.stringify(ossMulti.json().aziende).includes(a.email), 'osservabilita: azienda ' + a.i + ' visibile all\u2019operatore');
+  }
+
+  /* Il tetto anti-abuso della registrazione resta in piedi: 6a richiesta dallo stesso IP -> 429. */
+  const regIp = await req('POST', '/api/saas/v1/registrazione', { azienda: 'Multi Troppo S.r.l.', email: 'troppo@multi-e2e.it' }, null, { 'x-forwarded-for': '10.9.0.7' });
+  assert(regIp.status === 429, '6a registrazione dallo stesso IP -> 429 (limite anti-abuso)');
 
   console.log('\nE2E OK: ' + passati + ' verifiche superate');
   srv.kill();
