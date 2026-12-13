@@ -12,6 +12,15 @@ Autenticazione piattaforma: `Authorization: Bearer v6at_...` (env
 come hash). Autenticazione corsista: token monouso `v6atc_...` restituito una
 sola volta alla creazione della sessione (il server conserva solo l'hash).
 
+## Pagine di servizio
+
+La root `GET /` (alias `/attend-landing`) serve la pagina di ingresso del
+servizio con le quattro aree: registrazione azienda (`/attend-registrazione`),
+dashboard azienda (`/dashboard-attend`), dashboard gestore (`/admin-attend`) e
+PWA corsista (`/attend`). Le pagine sono HTML statici inline (zero dipendenze)
+e nessuna richiede autenticazione: i dati sensibili restano sempre dietro le
+API con chiave.
+
 ## Convenzioni
 
 - Orari in **millisecondi epoch** (UTC).

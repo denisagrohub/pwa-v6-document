@@ -75,6 +75,15 @@ function icsSemplice() {
   await new Promise((r) => srv.server.listen(PORT, r));
   const B = '/api/v1/attend';
 
+  console.log('\n[0] pagine di servizio');
+  const root = await richiesta('GET', '/');
+  ok(root.status === 200 && root.testo.includes('Benvenuto in V6 Attend'), 'la root / serve la pagina di ingresso del servizio');
+  ok(root.testo.includes('href="/attend-registrazione"') && root.testo.includes('href="/dashboard-attend"') && root.testo.includes('href="/admin-attend"') && root.testo.includes('href="/attend"'), 'la pagina di ingresso linka le quattro aree (registrazione, azienda, gestore, PWA)');
+  const landing = await richiesta('GET', '/attend-landing');
+  ok(landing.status === 200 && landing.testo === root.testo, '/attend-landing serve la stessa pagina della root');
+  const pwa = await richiesta('GET', '/attend');
+  ok(pwa.status === 200 && pwa.testo.includes('V6 Attend'), 'PWA corsista ancora servita su /attend');
+
   console.log('\n[1] registrazione self-service');
   const reg = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Rossi', email: 'info@rossi.it' });
   ok(reg.status === 201 && reg.json.ok && reg.json.apiKey && reg.json.apiKey.startsWith('v6at_'), 'registrazione 201 con chiave API v6at_');

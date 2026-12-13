@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="V6 Attend as a Service &mdash; presenza certificata ai corsi con checkpoint casuali, passkey e catena di hash verificabile. Da qui entri in registrazione, dashboard azienda, dashboard gestore o PWA corsista.">
+  <title>V6 Attend as a Service &mdash; pagina di ingresso</title>
+  <style>
+    :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; --blu: #1a73e8; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #f6f8fb; color: #202124; }
+    main { max-width: 760px; margin: 0 auto; padding: 32px 16px 56px; }
+    .brand { text-align: center; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.78rem; color: var(--muto); font-weight: 600; margin-bottom: 4px; }
+    h1 { text-align: center; font-size: 1.7rem; margin: 0 0 8px; }
+    .sotto { text-align: center; color: var(--muto); margin: 0 auto 22px; max-width: 560px; line-height: 1.55; }
+    .badge { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 26px; }
+    .badge span { display: inline-flex; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(26,115,232,0.08); color: var(--blu); border: 1px solid rgba(26,115,232,0.22); }
+    .porte { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 560px) { .porte { grid-template-columns: 1fr; } }
+    .porte a { display: block; text-decoration: none; color: inherit; background: #fff; border: 1px solid var(--bordo); border-radius: 14px; padding: 18px; transition: border-color 0.15s, box-shadow 0.15s; }
+    .porte a:hover { border-color: rgba(26,115,232,0.45); box-shadow: 0 2px 10px rgba(26,115,232,0.12); }
+    .porte .icona { font-size: 1.5rem; }
+    .porte h2 { font-size: 1rem; margin: 8px 0 6px; color: var(--blu); }
+    .porte p { margin: 0; font-size: 0.85rem; color: var(--muto); line-height: 1.5; }
+    .porte .principale { border-color: rgba(26,115,232,0.45); background: rgba(26,115,232,0.04); }
+    .prima { text-align: center; margin: 22px 0 0; font-size: 0.9rem; color: var(--muto); }
+    .prima a { color: var(--blu); font-weight: 600; }
+    .legale { text-align: center; color: var(--muto); font-size: 0.78rem; margin-top: 30px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">V6 Impresa &middot; Attend as a Service</div>
+    <h1>Benvenuto in V6 Attend</h1>
+    <p class="sotto">Presenza certificata ai corsi: checkpoint casuali con foto e passkey, registro firmato da docente e corsisti, attestati PDF e catena di hash verificabile dall'organo di vigilanza.</p>
+
+    <div class="badge">
+      <span>&#128274; Catena di hash SHA-256</span>
+      <span>&#128248; Liveness multi-frame</span>
+      <span>&#128374;&#65039; Passkey (Face ID / impronta)</span>
+      <span>&#128196; Attestati e registro PDF</span>
+    </div>
+
+    <div class="porte">
+      <a href="/attend-registrazione" class="principale">
+        <div class="icona">&#128221;</div>
+        <h2>Registra la tua azienda</h2>
+        <p>Prima volta? Crea l'account: piano Pilota gratuito, chiavi API immediate, scegli dopo se usare le API del tuo LMS o Meet/Zoom.</p>
+      </a>
+      <a href="/dashboard-attend">
+        <div class="icona">&#127970;</div>
+        <h2>Dashboard azienda</h2>
+        <p>Gestisci sessioni, canali (API, Meet, Zoom o entrambi), impostazioni del corso, piani e fatturazione.</p>
+      </a>
+      <a href="/admin-attend">
+        <div class="icona">&#128736;&#65039;</div>
+        <h2>Dashboard gestore</h2>
+        <p>Area riservata V6: listino piani modificabile a runtime, aziende registrate, quote e revoke.</p>
+      </a>
+      <a href="/attend">
+        <div class="icona">&#128241;</div>
+        <h2>PWA corsista</h2>
+        <p>L'app del corsista: entra in aula, rispondi ai checkpoint con foto e passkey, firma il registro.</p>
+      </a>
+    </div>
+
+    <p class="prima">Nuovo qui? Parti dalla <a href="/attend-registrazione">registrazione dell'azienda</a>: il piano Pilota &egrave; gratuito e attivo subito.</p>
+
+    <p class="legale">V6 Attend &egrave; un servizio V6 Impresa. I dati biometrici restano sul telefono del corsista; sul server solo esiti firmati e catena di hash. DPIA disponibile su richiesta.</p>
+  </main>
+</body>
+</html>
