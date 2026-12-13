@@ -128,6 +128,18 @@
   }
   .sottoform textarea { resize: vertical; }
   .vuoto { color: var(--testo-soft); font-size: 14px; padding: 12px 2px; }
+  /* Stati vuoti con azione: dicono cosa fare dopo, con il bottone per farlo. */
+  .vuoto-card {
+    border: 1px dashed rgba(226,194,92,.35); border-radius: 14px;
+    background: rgba(11,20,38,.5); padding: 26px 20px; text-align: center;
+  }
+  .vuoto-card .ico { font-size: 30px; display: block; margin-bottom: 8px; }
+  .vuoto-card strong { display: block; font-size: 15px; margin-bottom: 4px; }
+  .vuoto-card p { color: var(--testo-soft); font-size: 13.5px; margin: 0 auto 14px; max-width: 430px; }
+  /* Onboarding: ogni passo è cliccabile, il CTA porta direttamente alla pagina. */
+  .onboard li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .onboard li .testo-passo { flex: 1 1 200px; }
+  .onboard li.fatto .btn { display: none; }
   .piede { text-align: center; color: var(--testo-soft); font-size: 12.5px; padding: 26px 16px; border-top: 1px solid var(--linea); }
   .piede a { color: var(--oro); text-decoration: none; }
   .uso-barra { height: 6px; border-radius: 4px; background: rgba(226,194,92,.15); overflow: hidden; margin-top: 4px; }
@@ -193,16 +205,31 @@
   }
   .timeline { margin-top: 6px; }
   .tl-passi { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
-  .tl-passo { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border: 1px solid var(--bordo, #d8dbe0); border-radius: 999px; font-size: 12.5px; color: #5a6472; background: #fff; }
-  .tl-punto { width: 9px; height: 9px; border-radius: 50%; background: #c7ccd4; flex: 0 0 auto; }
-  .tl-passo.fatto { color: #1d7a46; border-color: #bfe3cd; background: #f2fbf5; }
-  .tl-passo.fatto .tl-punto { background: #2ba05f; }
-  .tl-frecchia { color: #a8b0ba; font-size: 12px; }
+  .tl-passo { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border: 1px solid var(--linea); border-radius: 999px; font-size: 12.5px; color: var(--testo-soft); background: rgba(7,13,26,.55); }
+  .tl-punto { width: 9px; height: 9px; border-radius: 50%; background: #4a5872; flex: 0 0 auto; }
+  .tl-passo.fatto { color: var(--ok); border-color: rgba(67, 209, 124, .4); background: rgba(67, 209, 124, .08); }
+  .tl-passo.fatto .tl-punto { background: var(--ok); }
+  .tl-frecchia { color: var(--testo-soft); font-size: 12px; }
   .onboard { border: 1px solid #cfd6e0; border-radius: 12px; padding: 16px 18px; margin-bottom: 18px; background: linear-gradient(180deg, #f8fafc, #f2f5f9); }
   .onboard ol { margin: 10px 0 0; padding-left: 22px; }
   .onboard li { margin: 6px 0; }
   .onboard .fatto { color: #1d7a46; }
+  /* Mobile: obiettivi touch da 44px, righe impilate, wizard scrollabile. */
+  @media (max-width: 720px) {
+    .btn { min-height: 44px; }
+    .btn.mini { min-height: 38px; }
+    .riga .azioni { width: 100%; }
+    .riga .azioni .btn, .riga .azioni select { flex: 1 1 auto; }
+    .modulo { flex-direction: column; align-items: stretch; }
+    .modulo label { flex: 1 1 100%; }
+    .finestra { max-height: 94vh; overflow-y: auto; }
+    .wz-doc { max-height: 44vh; }
+    .campi-griglia { grid-template-columns: 1fr; }
+    .kpi strong { font-size: 22px; }
+    body.menu-aperto { overflow: hidden; }
+  }
   @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } .finestra { padding: 16px 14px 22px; } }
+  @supports (padding: max(0px)) { .laterale { padding-bottom: max(18px, env(safe-area-inset-bottom)); } }
 </style>
 </head>
 <body>
@@ -248,9 +275,9 @@
       <div class="onboard nascosto" id="onboard">
         <strong>🚀 Inizia con V6 Sign in 3 passi</strong>
         <ol>
-          <li data-passo="modello">Carica un modello PDF nella <a href="#libreria">libreria</a>.</li>
-          <li data-passo="invio">Invialo in firma: scegli le parti, assegna i campi, il sistema gestisce le email.</li>
-          <li data-passo="servizio">Quando serve, attiva il <a href="#servizio">servizio di revisione professionale</a> (opzionale).</li>
+          <li data-passo="modello"><span class="testo-passo">Carica un modello PDF nella libreria: è il documento che compili e mandi in firma.</span><button class="btn mini" type="button" data-onboard-vai="libreria">Vai alla libreria</button></li>
+          <li data-passo="invio"><span class="testo-passo">Invialo in firma: scegli le parti, assegna i campi a ciascuna, le email le manda il sistema.</span><button class="btn mini" type="button" id="onboard-invia">Invia il primo documento</button></li>
+          <li data-passo="servizio"><span class="testo-passo">Quando serve, attiva la revisione di un commercialista o avvocato partner (a pagamento, facoltativa).</span><button class="btn mini ghost" type="button" data-onboard-vai="servizio">Scopri il servizio</button></li>
         </ol>
         <button class="btn mini ghost" id="onboard-chiudi" type="button" style="margin-top:10px">Ho capito, nascondi</button>
       </div>
@@ -362,6 +389,23 @@
     el.textContent = msg || '';
     el.classList.toggle('err', !!isErr);
   }
+  /* Gli errori del server nascono tecnici (arrivano anche via API): qui li
+   * traduciamo in cosa fare, perché chi usa la dashboard non deve indovinare. */
+  function msgUmano(msg) {
+    var m = String(msg || '');
+    if (/sessione scaduta/i.test(m)) return 'Sessione scaduta: ricarica la pagina ed entra di nuovo.';
+    if (/15 MB/i.test(m)) return 'Il file supera il limite di 15 MB: comprimilo o dividilo in più PDF.';
+    if (/non decodificabile/i.test(m)) return 'Il file non è un PDF valido (o è protetto da password): salvalo di nuovo in formato PDF e riprova.';
+    if (/firmatari per envelope/i.test(m)) return 'Il tuo piano include al massimo un firmatario per envelope: passa a un piano superiore per aggiungerne altri.';
+    if (/esaurite/i.test(m)) return 'Hai finito le firme incluse nel piano per questo periodo: passa a un piano superiore o attendi il rinnovo.';
+    if (/massimo 2 chiavi/i.test(m)) return 'Hai raggiunto le 2 chiavi API del piano gratuito: passa a un piano superiore per crearne altre.';
+    if (/invio email fallito/i.test(m)) return 'Il server non riesce a inviare l\'email adesso: riprova tra qualche minuto.';
+    if (/email non configurato/i.test(m)) return 'L\'invio email non è attivo su questo server: contatta V6 Impresa per la configurazione.';
+    if (/non piu' disponibile|non pi\u00f9 disponibile/i.test(m)) return 'Il file non è più disponibile sul server: ricaricalo in libreria e ricomincia.';
+    if (/non è il tuo turno/i.test(m)) return 'Non è ancora il turno di questo firmatario: prima devono firmare le parti precedenti.';
+    if (/server non raggiungibile|failed to fetch|networkerror/i.test(m)) return 'Connessione al server non riuscita: controlla la rete e riprova.';
+    return m || 'Operazione non riuscita: riprova.';
+  }
   /* Ruolo della sessione: 'operatore' (V6) o 'azienda' (tenant registrato
    * entrato con il suo codice email). Il server impone i limiti veri: qui
    * si nascondono solo le sezioni che non riguardano l'azienda. */
@@ -425,7 +469,10 @@
   function renderModelli() {
     var wrap = $('lista-modelli');
     if (!modelli.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessun modello in libreria: carica il primo PDF con il bottone "Carica modello".</p>';
+      wrap.innerHTML = '<div class="vuoto-card"><span class="ico">📥</span><strong>La libreria è vuota</strong>' +
+        '<p>Carica il tuo primo modello PDF: diventa il documento che puoi compilare, assegnare alle parti e mandare in firma.</p>' +
+        '<button class="btn" type="button" data-scegli-modello>📎 Carica il primo modello</button></div>';
+      wrap.querySelector('[data-scegli-modello]').addEventListener('click', function () { $('file-modello').click(); });
       return;
     }
     wrap.innerHTML = '';
@@ -471,7 +518,13 @@
   function renderDocumenti() {
     var wrap = $('lista-documenti');
     $('nota-documenti').style.display = documenti.length ? 'none' : 'block';
-    if (!documenti.length) { wrap.innerHTML = ''; return; }
+    if (!documenti.length) {
+      wrap.innerHTML = '<div class="vuoto-card"><span class="ico">✍️</span><strong>Nessun documento in firma</strong>' +
+        '<p>I documenti in firma nascono dalla chat del tavolo (basta scegliere "firma" su un PDF), dalla libreria o dalle piattaforme collegate via API. Qui vedi la timeline: chi deve ancora firmare e chi ha già firmato.</p>' +
+        '<button class="btn" type="button" data-nuovo-doc>📤 Invia il primo documento</button></div>';
+      wrap.querySelector('[data-nuovo-doc]').addEventListener('click', function () { apriWizard(null); });
+      return;
+    }
     wrap.innerHTML = '';
     var ora = Date.now();
     var ordinati = documenti.slice().sort(function (a, b) {
@@ -514,7 +567,10 @@
   function renderRevisioni() {
     var wrap = $('lista-revisioni');
     if (!richieste.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessuna revisione professionale in corso: usa "📧 Invia a revisione" su un modello della libreria.</p>';
+      wrap.innerHTML = '<div class="vuoto-card"><span class="ico">⚖️</span><strong>Nessuna revisione professionale in corso</strong>' +
+        '<p>Quando il servizio è attivo puoi mandare un modello a un commercialista o avvocato partner: il parere resta tracciato nella libreria.</p>' +
+        '<button class="btn mini" type="button" data-vai-libreria>Vai alla libreria</button></div>';
+      wrap.querySelector('[data-vai-libreria]').addEventListener('click', function () { location.hash = 'libreria'; });
       return;
     }
     wrap.innerHTML = '';
@@ -559,10 +615,13 @@
     var wrap = $('lista-mie-api');
     $('nota-mie-api').style.display = mieApi.length ? 'none' : 'block';
     if (!mieApi.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessuna chiave API a nome dell\'azienda che ha effettuato l\'accesso: creala con "➕ Crea chiave API" (le chiavi si vedono una sola volta; nel piano gratuito puoi averne fino a 2).</p>' +
+      wrap.innerHTML = '<div class="vuoto-card"><span class="ico">🔑</span><strong>Nessuna chiave API a nome della tua azienda</strong>' +
+        '<p>La chiave permette a una piattaforma (es. il tuo gestionale) di mandare documenti in firma via API. Le chiavi si vedono una sola volta; nel piano gratuito puoi averne fino a 2.</p>' +
+        '<button class="btn" type="button" data-crea-api>➕ Crea la prima chiave API</button></div>' +
         (mieQuota ? '<div class="riga"><div class="principale"><strong>Quota del piano</strong>' +
           '<span class="dettaglio">Le firme inviate dal menu e quelle delle tue chiavi API si contano insieme.</span>' +
           bloccoQuota(mieQuota) + '</div></div>' : '');
+      wrap.querySelector('[data-crea-api]').addEventListener('click', creaChiaveApi);
       return;
     }
     wrap.innerHTML = '';
@@ -608,7 +667,7 @@
       $('lista-mie-api').prepend(box);
       stato('');
       carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   /* ── Wizard: invia documento in firma con parti e campi ── */
@@ -673,7 +732,7 @@
         .then(function (buf) { return prepara(new Uint8Array(buf), modello.name); })
         .catch(function (err) {
           if (err.message === 'sessione scaduta') return;
-          corpo.innerHTML = '<p class="vuoto">❌ ' + esc(err.message) + '</p>';
+          corpo.innerHTML = '<p class="vuoto">❌ ' + esc(msgUmano(err.message)) + '</p>';
         });
     } else {
       corpo.innerHTML =
@@ -684,7 +743,7 @@
         if (!f) return;
         corpo.innerHTML = '<p class="vuoto">⏳ Leggo i campi di "' + esc(f.name) + '"…</p>';
         f.arrayBuffer().then(function (buf) { return prepara(new Uint8Array(buf), f.name); })
-          .catch(function (err) { corpo.innerHTML = '<p class="vuoto">❌ ' + esc(err.message) + '</p>'; });
+          .catch(function (err) { corpo.innerHTML = '<p class="vuoto">❌ ' + esc(msgUmano(err.message)) + '</p>'; });
       });
     }
   }
@@ -948,7 +1007,7 @@
       carica();
     }); }).catch(function (err) {
       btn.disabled = false;
-      $('wz-esito').textContent = '❌ ' + err.message;
+      $('wz-esito').textContent = '❌ ' + msgUmano(err.message);
     });
   }
 
@@ -1015,7 +1074,7 @@
       renderTutto();
       stato('');
     }).catch(function (err) {
-      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
     });
   }
 
@@ -1039,7 +1098,7 @@
       stato('✅ Modello "' + data.modello.name + '" in libreria.');
       carica();
     }); }).catch(function (err) {
-      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
     });
   }
 
@@ -1050,12 +1109,12 @@
       richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id))
         .then(function (res) { if (!res.ok) throw new Error('Modello non più disponibile'); return apriBlob(res); })
         .then(function () { stato(''); })
-        .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+        .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
     } else if (azione === 'elimina') {
       if (!window.confirm('Rimuovere "' + (m.name || 'modello') + '" dalla libreria?')) return;
       richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id), { method: 'DELETE' })
         .then(function (res) { if (!res.ok) throw new Error('Rimozione non riuscita'); stato('🗑 Modello rimosso.'); carica(); })
-        .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+        .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
     } else if (azione === 'rev-toggle') {
       parere.classList.toggle('nascosto');
       spinta.classList.add('nascosto');
@@ -1093,7 +1152,7 @@
       if (!res.ok) throw new Error('Revisione non registrata.');
       stato(esito === 'approvato' ? '✅ Parere registrato: modello approvato per l\u2019uso.' : '✏️ Parere registrato: modello in bozza fino a nuove modifiche.');
       carica();
-    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   var serviziRevisione = null;
@@ -1126,7 +1185,7 @@
         ? '✅ Modello "' + m.name + '" inviato: il professionista riceve il link del portale via email.'
         : '⚠️ Richiesta creata ma email non inviata (SMTP non configurato): consegna a mano il link del portale.');
       carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   function scaricaFirmato(doc, nome) {
@@ -1138,7 +1197,7 @@
         return res.blob();
       })
       .then(function (blob) { scaricaBlob(blob, (nome || 'documento') + '-firmato.pdf'); stato(''); })
-      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+      .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   function renderServizio() {
@@ -1202,7 +1261,7 @@
       if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
       stato('✅ Impostazioni salvate.');
       carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   function upgradePiano() {
@@ -1276,7 +1335,7 @@
       if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
       stato('✅ Preferenze di sistema salvate.');
       carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   /* Onboarding: checklist a 3 passi per l'azienda appena registrata, visibile
@@ -1314,7 +1373,7 @@
       servizioOn = !!data.attivo;
       stato(servizioOn ? '✅ Servizio di revisione attivo: puoi inviare i modelli ai partner V6.' : '⛔ Servizio disattivato: resta il parere interno.');
       carica();
-    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   function cambioPiano(partnerId, piano) {
@@ -1327,7 +1386,7 @@
       stato('📈 Piano aggiornato a "' + (PIANO_LABEL[piano] || piano) + '".');
       carica();
     }).catch(function (err) {
-      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
       carica();
     });
   }
@@ -1350,16 +1409,23 @@
   function menuAperto() { return $('laterale').classList.contains('aperta'); }
   function apriMenu() {
     $('laterale').classList.add('aperta');
+    document.body.classList.add('menu-aperto');
     if (window.innerWidth < 1024) $('velo').classList.remove('nascosto');
   }
   function chiudiMenu() {
     $('laterale').classList.remove('aperta');
+    document.body.classList.remove('menu-aperto');
     $('velo').classList.add('nascosto');
   }
   $('btn-menu').addEventListener('click', function () { menuAperto() ? chiudiMenu() : apriMenu(); });
   $('velo').addEventListener('click', chiudiMenu);
   $('menu-invia').addEventListener('click', function () { chiudiMenu(); apriWizard(null); });
   $('menu-aggiorna').addEventListener('click', function () { chiudiMenu(); carica(); });
+  /* Onboarding: ogni passo porta direttamente dove si completa l'azione. */
+  document.querySelectorAll('[data-onboard-vai]').forEach(function (btn) {
+    btn.addEventListener('click', function () { location.hash = btn.getAttribute('data-onboard-vai'); });
+  });
+  $('onboard-invia').addEventListener('click', function () { apriWizard(null); });
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */

@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>V6 Sign — Revisione professionista</title>
 <style>
-  :root { --blu:#0f2a43; --oro:#c9a227; --bordo:#e3e8ef; --errore:#b3261e; --ok:#1e7d43; }
+  :root { --blu:#0b1426; --oro:#9a7b1f; --oro-vivo:#e2c25c; --bordo:#e3e8ef; --errore:#b3261e; --ok:#1e7d43; }
   * { box-sizing: border-box; }
   body { margin:0; font-family:'Segoe UI',system-ui,-apple-system,sans-serif; background:#f4f6f9; color:var(--blu); }
   .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
-  .badge { display:inline-flex; align-items:center; gap:8px; background:var(--blu); color:#fff; padding:6px 14px; border-radius:999px; font-size:13px; letter-spacing:.4px; }
-  .badge b { color: var(--oro); }
+  .badge { display:inline-flex; align-items:center; gap:8px; background:linear-gradient(180deg,#12203a,var(--blu)); color:#fff; padding:6px 14px; border-radius:999px; font-size:13px; letter-spacing:.4px; box-shadow:0 2px 8px rgba(11,20,38,.25); }
+  .badge b { color: var(--oro-vivo); }
   h1 { font-size: 24px; margin: 18px 0 6px; }
   .sotto { color:#5b6b7c; margin:0 0 22px; font-size:14px; }
   .card { background:#fff; border:1px solid var(--bordo); border-radius:14px; padding:20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(15,42,67,.06); }
@@ -26,6 +26,9 @@
   .esiti .ok { border-color:var(--ok); color:var(--ok); }
   .esiti .mod { border-color:#b97a00; color:#8a5b00; }
   .esiti button:hover { background:#f8f9fb; }
+  button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--oro-vivo); outline-offset: 2px; }
+  .esiti .ok:hover { background:#f2fbf5; }
+  .esiti .mod:hover { background:#fdf9ef; }
   .nota-errore { color:var(--errore); font-size:14px; margin-top:10px; display:none; }
   .riga-campo { display:flex; align-items:center; gap:10px; margin-top:8px; }
   .riga-campo label { flex:0 0 45%; font-size:13px; color:#5b6b7c; word-break:break-all; }
@@ -38,6 +41,8 @@
   .nascondi { display:none; }
   .pie { margin-top:26px; text-align:center; font-size:12px; color:#8a97a5; }
   .avviso { background:#fdf6e3; border:1px solid #ecd9a0; color:#6b5410; border-radius:8px; padding:10px 12px; font-size:13px; margin-bottom:14px; }
+  .esiti button { transition: transform .12s ease, box-shadow .12s ease; }
+  .esiti button:hover { transform: translateY(-1px); box-shadow: 0 2px 8px rgba(15,42,67,.12); }
 </style>
 </head>
 <body>

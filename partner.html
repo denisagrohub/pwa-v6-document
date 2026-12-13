@@ -46,6 +46,42 @@
     .partner-legal { text-align: center; color: var(--muted); font-size: 0.78rem; margin-top: 26px; line-height: 1.6; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; }
     .row .btn { flex: 1 1 auto; }
+    /* Tema enterprise V6 Sign (navy/oro): allineato a dashboard e My V6 Sign,
+     * sovrascrive i colori indigo dello stylesheet generico. */
+    body {
+      background:
+        radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+        radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+        #070d1a;
+      color: #e8edf7;
+    }
+    h1, h2 { color: #e8edf7; }
+    .partner-brand { color: #93a3c0; }
+    .partner-sub, .partner-legal, .hint, label { color: #93a3c0; }
+    .partner-trust span {
+      background: rgba(226, 194, 92, .08); color: #e2c25c; border-color: rgba(226, 194, 92, .28);
+    }
+    .partner-trust span[style] {
+      background: rgba(67, 209, 124, .08) !important; color: #43d17c !important; border-color: rgba(67, 209, 124, .35) !important;
+    }
+    .partner-steps > div { background: rgba(226, 194, 92, .05); border-color: rgba(226, 194, 92, .16); }
+    .partner-steps strong { color: #e2c25c; }
+    .partner-steps small { color: #93a3c0; }
+    .card { background: #0b1426; border-color: rgba(226, 194, 92, .18); box-shadow: 0 10px 28px rgba(0, 0, 0, .35); }
+    .card h2 { color: #e8edf7; }
+    input[type="text"], input[type="email"], input[type="url"] {
+      background: #12203a; border-color: rgba(226, 194, 92, .18); color: #e8edf7;
+    }
+    input:focus, textarea:focus { border-color: rgba(226, 194, 92, .55); outline: none; }
+    .btn-primary { background: linear-gradient(120deg, #e2c25c, #9a7b1f); color: #0b1220; font-weight: 700; }
+    .btn-secondary { background: rgba(226, 194, 92, .12); color: #e2c25c; }
+    .btn-ghost { color: #93a3c0; }
+    .btn-ghost:hover { color: #e8edf7; }
+    .partner-key { background: #050a14; color: #e2c25c; border: 1px solid rgba(226, 194, 92, .18); }
+    .partner-note { background: rgba(240, 179, 94, .08); border-left-color: #f0b35e; color: #f0b35e; }
+    .partner-note strong { color: #f0b35e; }
+    .partner-legal a { color: #e2c25c; }
+    .status.info { background: rgba(226, 194, 92, .1); color: #e2c25c; }
   </style>
 </head>
 <body>

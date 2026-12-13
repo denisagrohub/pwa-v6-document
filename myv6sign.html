@@ -348,7 +348,7 @@
       $('codice').value = '';
       vaiAllaDashboard();
     } catch (err) {
-      messaggio('❌ ' + err.message, 'err');
+      messaggio('❌ ' + msgUmano(err.message), 'err');
     } finally {
       btn.disabled = false;
     }
@@ -371,7 +371,7 @@
       messaggio('✅ Codice inviato: controlla la casella (valido ' + (data.expiresInMinutes || 10) + ' minuti).', 'ok');
       $('codice-email').focus();
     } catch (err) {
-      messaggio('❌ ' + err.message, 'err');
+      messaggio('❌ ' + msgUmano(err.message), 'err');
     } finally {
       btn.disabled = false;
     }
@@ -388,7 +388,7 @@
       $('codice-email').value = '';
       vaiAllaDashboard();
     } catch (err) {
-      messaggio('❌ ' + err.message, 'err');
+      messaggio('❌ ' + msgUmano(err.message), 'err');
     } finally {
       btn.disabled = false;
     }
@@ -407,6 +407,18 @@
   /* Registrazione self-service: l'azienda non registrata attiva il piano
    * gratuito e riceve le chiavi API (mostrate una sola volta). */
   var statoReg = $('stato-chiavi');
+  /* Gli errori di accesso arrivano tecnici dal server: qui diventano cosa fare. */
+  function msgUmano(msg) {
+    var m = String(msg || '');
+    if (/codice/i.test(m) && /(non valid|scadut|errato|scorrett)/i.test(m)) return 'Codice errato o scaduto: richiedine uno nuovo, valido 10 minuti.';
+    if (/troppi tentativi/i.test(m)) return 'Troppi tentativi in poco tempo: attendi qualche minuto e riprova.';
+    if (/sessione scaduta/i.test(m)) return 'Sessione scaduta: entra di nuovo.';
+    if (/non trovata|nessuna registrazione/i.test(m)) return 'Non risultano registrazioni con questa email: se l\'azienda non è registrata, attiva qui il piano gratuito.';
+    if (/invio email fallito|email non configurato/i.test(m)) return 'Il server non riesce a inviare l\'email adesso: riprova tra qualche minuto.';
+    if (/email non valida/i.test(m)) return 'Controlla l\'indirizzo email: non sembra valido.';
+    if (/server non raggiungibile|failed to fetch|networkerror/i.test(m)) return 'Connessione al server non riuscita: controlla la rete e riprova.';
+    return m || 'Operazione non riuscita: riprova.';
+  }
   function msgReg(testo, tipo) {
     statoReg.textContent = testo || '';
     statoReg.className = 'stato' + (tipo ? ' ' + tipo : '');
@@ -435,7 +447,7 @@
       msgReg('');
       $('pannello-chiavi').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (err) {
-      msgReg('❌ ' + err.message, 'err');
+      msgReg('❌ ' + msgUmano(err.message), 'err');
     } finally {
       btn.disabled = false;
     }
