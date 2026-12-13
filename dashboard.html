@@ -73,6 +73,9 @@
     background: rgba(240, 179, 94, .08); border: 1px solid rgba(240, 179, 94, .35);
     color: var(--warn); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 8px;
   }
+  /* Pagine vere: una sola sezione visibile alla volta, scelta dal menu o dall'URL (#pagina). */
+  .contenuto > section { display: none; }
+  .contenuto > section.visibile { display: block; }
   .sezione { margin-top: 30px; }
   .sezione > .intestazione {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -142,6 +145,16 @@
   .parte-box label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--testo-soft); }
   .campi-griglia { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
   .campi-griglia label { font-size: 12px; flex-direction: column; align-items: stretch; }
+  .campo-riga { cursor: pointer; }
+  .chips-parti { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; align-items: center; }
+  .etichetta-chips { font-size: 12px; color: var(--testo-soft); }
+  .chip-parte { border: 2px solid; background: transparent; color: var(--testo); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; cursor: pointer; font-weight: 600; }
+  .chip-parte.attiva { color: #0b1220; }
+  .wz-doc { margin-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 14px; max-height: 52vh; overflow-y: auto; border: 1px solid var(--linea); border-radius: 12px; padding: 12px; background: rgba(7,13,26,.5); }
+  .wz-pagina-wrap { position: relative; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+  .wz-pagina { display: block; }
+  .campo-box { position: absolute; border: 2px dashed #94a3b8; background: rgba(148,163,184,.18); border-radius: 3px; cursor: pointer; font-size: 10px; font-weight: 700; color: #fff; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
+  .campo-box:hover { border-style: solid; }
   .avviso-e2e { font-size: 12.5px; color: var(--testo-soft); margin-top: 6px; }
   /* ── Menu laterale: rail a icone su PC (si espande al passaggio), drawer su telefono ── */
   .laterale {
@@ -600,7 +613,20 @@
         return window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
       }).then(function (pdf) {
         try {
-          wizardCampi = pdf.getForm().getFields().map(function (f) { return f.getName(); }).slice(0, 60);
+          var pagine = pdf.getPages();
+          wizardCampi = pdf.getForm().getFields().slice(0, 60).map(function (f) {
+            var w = (f.acroField.getWidgets() || [])[0];
+            var pos = { pagina: -1, x: 0, y: 0, w: 0, h: 0 };
+            if (w) {
+              try {
+                var r = w.getRectangle();
+                pos.x = r.x; pos.y = r.y; pos.w = r.width; pos.h = r.height;
+                var ref = w.P();
+                if (ref) pos.pagina = pagine.indexOf(ref);
+              } catch (_) { }
+            }
+            return { nome: f.getName(), tipo: f.constructor.name, pagina: pos.pagina, x: pos.x, y: pos.y, w: pos.w, h: pos.h };
+          });
         } catch (_) { wizardCampi = []; }
         disegnaWizard(nome);
       });
@@ -639,14 +665,20 @@
       '<div id="wz-parti"></div>' +
       '<button class="btn mini ghost" id="wz-add" type="button">➕ Aggiungi parte</button>' +
       (wizardCampi.length
-        ? '<p class="avviso-e2e">Campi compilabili trovati nel PDF: ' + wizardCampi.length + ' — assegna ogni campo alla parte che lo compila.</p><div class="campi-griglia" id="wz-campi"></div>'
+        ? '<p class="avviso-e2e"><strong>Assegnazione visiva:</strong> scegli la parte attiva, poi <strong>clicca i campi direttamente sul documento</strong> — il box prende il colore della parte; riclicca per togliere l\'assegnazione. Qui sotto resta l\'elenco con i nomi tecnici.</p>' +
+          '<div id="wz-chips" class="chips-parti"></div>' +
+          '<div id="wz-doc" class="wz-doc"><p class="vuoto">⏳ Preparo il documento con i campi cliccabili…</p></div>' +
+          '<p class="avviso-e2e">Elenco campi (' + wizardCampi.length + ') con nome tecnico:</p><div class="campi-griglia" id="wz-campi"></div>'
         : '<p class="avviso-e2e">Questo PDF non ha campi AcroForm compilabili: assegna solo le firme.</p>') +
       '<div style="margin-top:16px"><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
       '<p class="avviso-e2e" id="wz-esito"></p>';
     partiIniziali();
     assegnaCampo = wizardCampi.map(function () { return -1; });
+    parteAttiva = 0;
     ridisegnaParti();
     ridisegnaSelettori();
+    disegnaChips();
+    renderDocWizard();
     $('wz-add').addEventListener('click', function () { aggiungiParte(); });
     $('wz-invia').addEventListener('click', inviaWizard);
   }
@@ -691,7 +723,6 @@
       cb.addEventListener('change', function () {
         partiWizard[Number(cb.getAttribute('data-io'))].io = cb.checked;
         ridisegnaParti();
-        ridisegnaSelettori();
       });
     });
     contenitore.querySelectorAll('[data-email]').forEach(function (inp) {
@@ -703,9 +734,117 @@
     contenitore.querySelectorAll('[data-rimuovi]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         partiWizard.splice(Number(btn.getAttribute('data-rimuovi')), 1);
+        if (parteAttiva >= partiWizard.length) parteAttiva = partiWizard.length - 1;
         ridisegnaParti();
-        ridisegnaSelettori();
       });
+    });
+    disegnaChips();
+    aggiornaBoxCampi();
+  }
+
+  var COLORE_PARTI = ['#3b82f6', '#22c55e', '#f97316', '#a855f7', '#06b6d4', '#eab308', '#ec4899', '#14b8a6'];
+  var parteAttiva = 0;
+  var docWizardPronto = false;
+
+  function disegnaChips() {
+    var chips = $('wz-chips');
+    if (!chips) return;
+    chips.innerHTML = '<span class="etichetta-chips">Parte attiva:</span>' + partiWizard.map(function (p, i) {
+      var col = COLORE_PARTI[i % 8];
+      return '<button type="button" class="chip-parte' + (i === parteAttiva ? ' attiva' : '') + '" data-parte="' + i + '"' +
+        (i === parteAttiva ? ' style="border-color:' + col + ';background:' + col + '"' : ' style="border-color:' + col + '"') +
+        '>Parte ' + (i + 1) + (p.io ? ' (io)' : '') + '</button>';
+    }).join('');
+    chips.querySelectorAll('.chip-parte').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        parteAttiva = Number(chip.getAttribute('data-parte'));
+        disegnaChips();
+      });
+    });
+  }
+
+  /* Documento cliccabile: pagina renderizzata con pdf.js, sopra i campi del
+   * PDF (pdf-lib) come box cliccabili: si assegnano alla parte attiva. */
+  function renderDocWizard() {
+    var contenitore = $('wz-doc');
+    if (!contenitore || !wizardCampi.length) return;
+    contenitore.innerHTML = '<p class="vuoto">⏳ Rendo il documento cliccabile…</p>';
+    caricaScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js').then(function () {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      var bin = atob(wizardPdfBase64.replace(/[\r\n]/g, ''));
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return window.pdfjsLib.getDocument({ data: u8 }).promise;
+    }).then(function (pdfjs) {
+      contenitore.innerHTML = '';
+      var catena = Promise.resolve();
+      for (var n = 1; n <= pdfjs.numPages; n++) {
+        (function (numero) {
+          catena = catena.then(function () {
+            return pdfjs.getPage(numero).then(function (pagina) {
+              var scala = Math.min(1, 640 / pagina.getViewport({ scale: 1 }).width);
+              var vp = pagina.getViewport({ scale: scala });
+              var tela = document.createElement('canvas');
+              tela.width = vp.width; tela.height = vp.height;
+              tela.className = 'wz-pagina';
+              var wrap = document.createElement('div');
+              wrap.className = 'wz-pagina-wrap';
+              wrap.dataset.pagina = String(numero);
+              wrap.dataset.scala = String(scala);
+              wrap.style.width = vp.width + 'px';
+              wrap.appendChild(tela);
+              contenitore.appendChild(wrap);
+              return pagina.render({ canvasContext: tela.getContext('2d'), viewport: vp }).promise;
+            });
+          });
+        })(n);
+      }
+      return catena.then(function () {
+        docWizardPronto = true;
+        disegnaBoxCampi();
+        aggiornaBoxCampi();
+      });
+    }).catch(function () {
+      contenitore.innerHTML = '<p class="vuoto">⚠️ Anteprima non disponibile: usa l\'elenco qui sotto per assegnare i campi.</p>';
+    });
+  }
+
+  function disegnaBoxCampi() {
+    document.querySelectorAll('.wz-pagina-wrap').forEach(function (wrap) {
+      wrap.querySelectorAll('.campo-box').forEach(function (b) { b.remove(); });
+      var numero = Number(wrap.dataset.pagina);
+      var scala = Number(wrap.dataset.scala) || 1;
+      var tela = wrap.querySelector('canvas');
+      wizardCampi.forEach(function (c, i) {
+        if (c.pagina !== numero - 1) return;
+        var box = document.createElement('button');
+        box.type = 'button';
+        box.className = 'campo-box';
+        box.dataset.campo = String(i);
+        box.title = c.nome + ' — clicca per assegnarlo alla parte attiva';
+        box.style.left = (c.x * scala) + 'px';
+        box.style.top = Math.max(0, tela.height - (c.y + c.h) * scala) + 'px';
+        box.style.width = Math.max(c.w * scala, 16) + 'px';
+        box.style.height = Math.max(c.h * scala, 16) + 'px';
+        wrap.appendChild(box);
+        box.addEventListener('click', function () { assegnaCampoVisivo(i); });
+      });
+    });
+  }
+
+  function assegnaCampoVisivo(i) {
+    assegnaCampo[i] = (assegnaCampo[i] === parteAttiva) ? -1 : parteAttiva;
+    aggiornaBoxCampi();
+    ridisegnaSelettori();
+  }
+
+  function aggiornaBoxCampi() {
+    document.querySelectorAll('.campo-box').forEach(function (box) {
+      var i = Number(box.dataset.campo);
+      var chi = assegnaCampo[i];
+      box.style.borderColor = chi >= 0 ? COLORE_PARTI[chi % 8] : '';
+      box.style.background = chi >= 0 ? COLORE_PARTI[chi % 8] + '33' : '';
+      box.textContent = chi >= 0 ? 'P' + (chi + 1) : '';
     });
   }
 
@@ -715,12 +854,25 @@
     griglia.innerHTML = wizardCampi.map(function (c, i) {
       var opzioni = '<option value="">Nessuno</option>';
       for (var j = 0; j < partiWizard.length; j++) {
-        opzioni += '<option value="' + j + '"' + (assegnaCampo[i] === j ? ' selected' : '') + '>Parte ' + (j + 1) + '</option>';
+        opzioni += '<option value="' + j + '"' + (assegnaCampo[i] === j ? ' selected' : '') + '>Parte ' + (j + 1) + (partiWizard[j].io ? ' (io)' : '') + '</option>';
       }
-      return '<label>' + esc(c) + '<select data-campo="' + i + '">' + opzioni + '</select></label>';
+      var icona = c.tipo === 'PDFCheckBox' ? '☑️' : '⌨️';
+      var dove = c.pagina >= 0 ? ' · pag. ' + (c.pagina + 1) : '';
+      return '<label class="campo-riga" data-campo="' + i + '" title="Clicca per vedere il campo sul documento">' + icona + ' ' + esc(c.nome) +
+        '<span class="dettaglio">' + dove + '</span><select data-campo="' + i + '">' + opzioni + '</select></label>';
     }).join('');
     griglia.querySelectorAll('select[data-campo]').forEach(function (sel) {
-      sel.addEventListener('change', function () { assegnaCampo[Number(sel.getAttribute('data-campo'))] = sel.value === '' ? -1 : Number(sel.value); });
+      sel.addEventListener('change', function () {
+        assegnaCampo[Number(sel.getAttribute('data-campo'))] = sel.value === '' ? -1 : Number(sel.value);
+        aggiornaBoxCampi();
+      });
+    });
+    griglia.querySelectorAll('.campo-riga').forEach(function (riga) {
+      riga.addEventListener('click', function (e) {
+        if (e.target.tagName === 'SELECT') return;
+        var box = document.querySelector('.campo-box[data-campo="' + riga.getAttribute('data-campo') + '"]');
+        if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
     });
   }
 
@@ -731,7 +883,7 @@
     var parti = partiWizard.map(function (p, i) {
       var campi = [];
       if (p.firma) campi.push('firma');
-      wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c); });
+      wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c.nome); });
       return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi };
     });
     var problema = '';
@@ -986,31 +1138,31 @@
   $('menu-invia').addEventListener('click', function () { chiudiMenu(); apriWizard(null); });
   $('menu-aggiorna').addEventListener('click', function () { chiudiMenu(); carica(); });
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
+  /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
+   * con indirizzo proprio #pagina): niente scroll a segnalibro. */
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-professionisti', 'sec-api'];
+  function vaiAPagina() {
+    var richiesto = (location.hash || '#panoramica').replace(/^#/, '');
+    var id = PAGINE.indexOf('sec-' + richiesto) >= 0 ? 'sec-' + richiesto : 'sec-panoramica';
+    PAGINE.forEach(function (pid) {
+      var el = document.getElementById(pid);
+      if (el) el.classList.toggle('visibile', pid === id);
+    });
+    document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (v) {
+      v.classList.toggle('attiva', v.getAttribute('data-vai') === id);
+    });
+    if ($('laterale').classList.contains('aperta')) chiudiMenu();
+    window.scrollTo(0, 0);
+  }
   document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (voce) {
     voce.addEventListener('click', function () {
-      var target = document.getElementById(voce.getAttribute('data-vai'));
-      chiudiMenu();
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      var id = voce.getAttribute('data-vai').replace(/^sec-/, '');
+      if (location.hash === '#' + id) vaiAPagina();
+      else location.hash = id;
     });
   });
-  /* Voce attiva mentre scorri: la sezione piu' visibile illumina il menu. */
-  if ('IntersectionObserver' in window) {
-    var voci = {};
-    document.querySelectorAll('.voce-laterale[data-vai]').forEach(function (v) { voci[v.getAttribute('data-vai')] = v; });
-    var osservatore = new IntersectionObserver(function (inserste) {
-      inserste.forEach(function (ins) {
-        if (ins.isIntersecting) {
-          document.querySelectorAll('.voce-laterale.attiva').forEach(function (v) { v.classList.remove('attiva'); });
-          var voce = voci[ins.target.id];
-          if (voce) voce.classList.add('attiva');
-        }
-      });
-    }, { rootMargin: '-30% 0px -60% 0px' });
-    ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-professionisti', 'sec-api'].forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) osservatore.observe(el);
-    });
-  }
+  window.addEventListener('hashchange', vaiAPagina);
+  vaiAPagina();
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();
