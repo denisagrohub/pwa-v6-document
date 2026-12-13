@@ -19,7 +19,10 @@ servizio con le quattro aree: registrazione azienda (`/attend-registrazione`),
 dashboard azienda (`/dashboard-attend`), dashboard gestore (`/admin-attend`) e
 PWA corsista (`/attend`). Le pagine sono HTML statici inline (zero dipendenze)
 e nessuna richiede autenticazione: i dati sensibili restano sempre dietro le
-API con chiave.
+API con chiave. La PWA corsista canonica pero' vive sul frontend V6 Impresa
+(`www.v6impresa.it/attend`, repo impresa `apps/impresa/public/attend/`): questa
+copia sull'API resta come fallback diretto al servizio; entrambe le origini
+sono ammesse dalla verifica WebAuthn tramite `V6_ATTEND_ORIGIN`.
 
 ## Convenzioni
 
@@ -124,7 +127,7 @@ Solo con `verificaIdentita: true`. Registra la **passkey** del dispositivo
 ```
 
 Verifiche server: sfida di registrazione valida e non usata, `type`
-`webauthn.create`, `origin` uguale a `V6_ATTEND_ORIGIN`, flag UP+UV
+`webauthn.create`, `origin` tra quelle ammesse in `V6_ATTEND_ORIGIN`, flag UP+UV
 (biometria o PIN richiesti), chiave pubblica COSE ES256. La registrazione
 entra nella catena di hash (voce `credenziale`). Il token non trasferibile:
 rispondere da un altro dispositivo richiede un'altra passkey → vietato
@@ -299,7 +302,7 @@ I partner legacy dell'env `V6_ATTEND_PARTNERS` restano validi: piano
 |---|---|
 | `PORT` | porta HTTP (default 8790) |
 | `V6_ATTEND_PARTNERS` | `"id:v6at_...:v6wh_...[,altro...]"` |
-| `V6_ATTEND_ORIGIN` | origine esatta della PWA (es. `https://attend.v6impresa.it`): le sfide WebAuthn valgono solo per questa |
+| `V6_ATTEND_ORIGIN` | una o piu' origini separate da virgola da cui la PWA puo' firmare (es. `https://v6-document-api.onrender.com,https://www.v6impresa.it`): la prima e' quella canonica per gli URL di ritorno (Stripe) |
 | `V6_ATTEND_WEBHOOK_LOOPBACK` | `1` solo nei test: webhook http su 127.0.0.1 |
 | `V6_ATTEND_ADMIN_KEY` | chiave del gestore proprietario (dashboard admin, listino e partner) |
 | `V6_DATA_DIR` | directory dati persistente (disco Render) |

@@ -218,9 +218,17 @@ const store = attend.createSessioniStore({
   save: (righe) => persist.salvaJsonCifrato(SESSIONI_FILE, righe)
 });
 
+/* V6_ATTEND_ORIGIN: una o piu' origini separate da virgola. La prima e' quella
+ * canonica (usata anche per gli URL di ritorno di Stripe); le altre coprono le
+ * PWA ospitate su domini diversi (es. PWA corsista su www.v6impresa.it). */
+const ATTEND_ORIGINI = String(process.env.V6_ATTEND_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 const engine = attend.createAttendEngine({
   store,
-  origine: (process.env.V6_ATTEND_ORIGIN || '').trim(),
+  origini: ATTEND_ORIGINI,
   salvaFoto(sessioneId, corsistaId, n, bytes, frame) {
     const suffisso = Number.isInteger(frame) ? '-' + frame : '';
     persist.salvaBufferAtomicoCifrato('v6-attend-foto-' + sessioneId + '-' + corsistaId + '-' + n + suffisso + '.bin', bytes);
@@ -499,7 +507,7 @@ async function route(req, res) {
       if (!ordine.includes(richiesto) || ordine.indexOf(richiesto) <= ordine.indexOf(p.piano)) {
         return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Il checkout e\u2019 solo per un upgrade: serve un piano superiore a ' + p.piano + '.' }, cors);
       }
-      const origine = (process.env.V6_ATTEND_ORIGIN || ('http://127.0.0.1:' + PORT)).replace(/\/$/, '');
+      const origine = ATTEND_ORIGINI[0] || ('http://127.0.0.1:' + PORT);
       const esito = await stripeBilling.creaCheckout({
         piano: richiesto,
         partnerId: p.id,
