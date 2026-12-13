@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const saas = require('./app-saas.js');
 const attend = require('./app-attend.js');
+const ingress = require('./app-attend-ingress.js');
 const persist = require('./store-persist.js');
 
 const PORT = Number(process.env.PORT || 8790);
@@ -137,6 +138,31 @@ if (!piattaforme.size) {
   console.error('V6 Attend: nessuna piattaforma configurata (V6_ATTEND_PARTNERS). Le API piattaforme risponderanno 503.');
 }
 
+if (!process.env.V6_ATTEND_ORIGIN) {
+  console.error('V6 Attend: V6_ATTEND_ORIGIN non impostata: la verifica identita (passkey) rifiutera ogni asserzione.');
+}
+
+/* ---------- Idempotenza delle creazioni (profilo API, es. Formanext) ----------
+ * Header Idempotency-Key: stesso header = stessa risposta (token inclusi);
+ * stessa chiave con corpo diverso = 409. Persistita cifrata: il retry dopo
+ * un deploy non duplica la sessione e non rigenera token. */
+const IDEMPOTENZA_FILE = 'v6-attend-idempotenza.json';
+const IDEMPOTENZA_MAX = 1000;
+let idempotenza = persist.leggiJsonCifrato(IDEMPOTENZA_FILE) || {};
+
+function salvaIdempotenza() {
+  persist.salvaJsonCifrato(IDEMPOTENZA_FILE, idempotenza);
+}
+
+function scartaIdempotenzaVecchia() {
+  const taglio = Date.now() - 30 * 86400000;
+  let n = 0;
+  for (const [k, v] of Object.entries(idempotenza)) {
+    if ((v.createdAt || 0) < taglio) { delete idempotenza[k]; n++; }
+  }
+  if (n) salvaIdempotenza();
+}
+
 /* ---------- Webhook firmati verso la piattaforma ----------
  * Stesso schema di V6 Sign (X-V6-Signature: t=<ms>,v1=<hmac>). Dispatcher
  * locale: https verso host pubblici; http SOLO su loopback e SOLO con
@@ -234,6 +260,7 @@ function scrutaEInvia() {
 }
 const scanner = setInterval(scrutaEInvia, 60000);
 if (scanner.unref) scanner.unref();
+scartaIdempotenzaVecchia();
 
 /* ---------- Routing ---------- */
 
@@ -271,14 +298,31 @@ async function route(req, res) {
     if (!piattaforme.size) return sendJson(res, 503, { ok: false, error: 'Nessuna piattaforma configurata (V6_ATTEND_PARTNERS)' }, cors);
 
     if (req.method === 'POST' && percorso === '/api/v1/attend/sessioni') {
+      const chiaveIdem = String(req.headers['idempotency-key'] || '').trim().slice(0, 128);
       let corpo;
       try { corpo = JSON.parse((await leggiCorpo(req, 1024 * 1024)).toString('utf8') || '{}'); }
       catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      if (chiaveIdem) {
+        const corpoHash = ingress.hashFile(JSON.stringify(corpo));
+        const prec = idempotenza[chiaveIdem];
+        if (prec) {
+          if (prec.partnerId !== auth.piattaforma.id) return sendJson(res, 409, { ok: false, codice: 'chiave_idempotenza_riusata', error: 'Chiave di idempotenza gia\u2019 usata da un\u2019altra piattaforma' }, cors);
+          if (prec.corpoHash !== corpoHash) return sendJson(res, 409, { ok: false, codice: 'chiave_idempotenza_riusata', error: 'Stessa chiave di idempotenza con corpo diverso' }, cors);
+          return sendJson(res, 200, prec.risposta, cors);
+        }
+      }
       const r = engine.creaSessione(auth.piattaforma.id, corpo);
       if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
       const s = store.get(r.sessione.id);
       inviaWebhook(s, 'sessione.creata', { checkpointCount: r.sessione.checkpointCount, corsisti: r.sessione.corsisti.length });
-      return sendJson(res, 201, { ok: true, sessione: r.sessione, tokens: r.tokens }, cors);
+      const risposta = { ok: true, sessione: r.sessione, tokens: r.tokens };
+      if (chiaveIdem) {
+        idempotenza[chiaveIdem] = { partnerId: auth.piattaforma.id, corpoHash: ingress.hashFile(JSON.stringify(corpo)), risposta, createdAt: Date.now() };
+        const chiavi = Object.keys(idempotenza);
+        if (chiavi.length > 1000) delete idempotenza[chiavi[0]];
+        salvaIdempotenza();
+      }
+      return sendJson(res, 201, risposta, cors);
     }
 
     if (req.method === 'GET' && percorso === '/api/v1/attend/sessioni') {
@@ -317,8 +361,58 @@ async function route(req, res) {
         if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
         return sendPdf(res, r.bytes, r.nomeFile);
       }
+      if (req.method === 'POST' && azione === 'presenze-video') {
+        const s = store.get(id);
+        if (!s || s.partnerId !== auth.piattaforma.id) return sendJson(res, 404, { ok: false, codice: 'sessione_non_trovata', error: 'Sessione non trovata' }, cors);
+        const corpo = await leggiCorpo(req, 2 * 1024 * 1024);
+        const soglia = Number(new URL(req.url, 'http://x').searchParams.get('sogliaVideoPercentuale'));
+        const pars = ingress.parsePresenzeVideoCsv(corpo.toString('utf8'));
+        if (!pars.ok) return sendJson(res, 400, { ok: false, codice: 'csv_non_valido', error: 'Nessuna presenza riconosciuta nel CSV', errori: pars.errori }, cors);
+        const report = ingress.riconcilia(s, pars, Number.isFinite(soglia) ? soglia : undefined);
+        engine.registraImporto(auth.piattaforma.id, id, { tipo: 'presenze_video', fileSha256: ingress.hashFile(corpo.toString('utf8')), righe: pars.presenze.length, nonAbbinate: pars.nonAbbinate.length });
+        return sendJson(res, 200, report, cors);
+      }
     }
     return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
+  }
+
+  /* ---------- Import da ente senza API (es. corso su Meet/Zoom) ----------
+   * ICS dell'invito Meet/Zoom: una sessione per evento con partecipanti. */
+  if (req.method === 'POST' && percorso === '/api/v1/attend/import/ics') {
+    const auth = autenticaPiattaforma(req);
+    if (!auth.ok) return sendJson(res, auth.stato, { ok: false, error: auth.error }, cors);
+    if (!piattaforme.size) return sendJson(res, 503, { ok: false, error: 'Nessuna piattaforma configurata (V6_ATTEND_PARTNERS)' }, cors);
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, 5 * 1024 * 1024)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+    const pars = ingress.parseIcs(corpo.ics || '');
+    if (!pars.ok) return sendJson(res, 400, { ok: false, codice: 'ics_non_valido', error: 'Nessun evento utilizzabile nell\u2019ICS', errori: pars.errori }, cors);
+    const create = [];
+    const scarti = [...pars.errori];
+    for (const ev of pars.eventi) {
+      if (ev.fineAt <= Date.now()) { scarti.push({ uid: ev.uid, motivo: 'evento gia\u2019 passato' }); continue; }
+      const r = engine.creaSessione(auth.piattaforma.id, {
+        corso: corpo.corsoOverride || ev.titolo,
+        inizioAt: ev.inizioAt,
+        fineAt: ev.fineAt,
+        tolleranzaMin: corpo.tolleranzaMin,
+        checkpointCount: corpo.checkpointCount,
+        sogliaPercentuale: corpo.sogliaPercentuale,
+        verificaIdentita: corpo.verificaIdentita === true,
+        webhookUrl: corpo.webhookUrl || '',
+        corsisti: ev.partecipanti.map((p) => ({ nome: p.nome || p.email.split('@')[0], email: p.email }))
+      });
+      if (r.ok) {
+        engine.registraImporto(auth.piattaforma.id, r.sessione.id, { tipo: 'ics', uid: ev.uid, fileSha256: ingress.hashFile(corpo.ics || '') });
+        create.push({ uid: ev.uid, sessione: r.sessione, tokens: r.tokens });
+        const s = store.get(r.sessione.id);
+        inviaWebhook(s, 'sessione.creata', { checkpointCount: r.sessione.checkpointCount, corsisti: r.sessione.corsisti.length, import: 'ics' });
+      } else {
+        scarti.push({ uid: ev.uid, motivo: r.error, codice: r.codice });
+      }
+    }
+    if (!create.length) return sendJson(res, 400, { ok: false, codice: 'nessuna_sessione_creata', error: 'Nessun evento ha prodotto una sessione', errori: scarti }, cors);
+    return sendJson(res, 201, { ok: true, create, scarti }, cors);
   }
 
   /* ---------- Endpoint corsista (token PWA) ---------- */

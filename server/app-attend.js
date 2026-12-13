@@ -840,6 +840,20 @@ function createAttendEngine(opts) {
     return { ok: valida, esito: x.esito, firma: x.firma, catenaHead: x.catenaHead };
   }
 
+  /* Voce di catena per un importo (file ICS/CSV dalla piattaforma o dall'ente):
+   * l'hash del file importato entra nella catena, cosi' il dossier di verifica
+   * dimostra quali dati sono entrati e quando. */
+  function registraImporto(partnerId, id, dettaglio) {
+    const s = store.get(id);
+    if (!s || s.partnerId !== String(partnerId || '')) {
+      return { ok: false, stato: 404, codice: 'sessione_non_trovata', error: 'Sessione non trovata' };
+    }
+    const d = dettaglio && typeof dettaglio === 'object' ? dettaglio : {};
+    const voce = pushVoce(s, 'importazione', JSON.stringify(d), nowFn());
+    store.persist();
+    return { ok: true, catenaN: voce.n, catenaTs: voce.ts, catenaLunghezza: s.catena.length };
+  }
+
   function salvaFirmeUltimo(partnerId, id, firme) {
     const s = store.get(id);
     if (s && s.partnerId === String(partnerId || '')) {
@@ -913,6 +927,7 @@ function createAttendEngine(opts) {
     registraEvidenza,
     scruta,
     resoconto,
+    registraImporto,
     chiudi,
     salvaFirmeUltimo,
     verificaEsito,

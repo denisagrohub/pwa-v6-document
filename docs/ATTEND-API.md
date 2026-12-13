@@ -156,6 +156,73 @@ La biometria (Face ID / impronta) **non lascia mai il telefono**: il server
 verifica solo la firma della chiave privata della passkey (Nessun dato
 biometrico trattato, vedi DPIA).
 
+## Dati in arrivo dalla piattaforma (Fase 3)
+
+Due profili di integrazione coprono tutti i clienti:
+
+### Profilo A — piattaforme con API (es. Formanext)
+
+Creazione sessioni via `POST /sessioni` come sopra, con **idempotenza** per
+il retry sicuro: header `Idempotency-Key` (max 128 caratteri, consigliato
+l'identificativo d'ordine/iscrizione del LMS).
+
+- stessa chiave + stesso corpo → replay della **stessa risposta** (200),
+  token corsista identici, mai rigenerati;
+- stessa chiave + corpo diverso → `409 chiave_idempotenza_riusata`;
+- stessa chiave da un'altra piattaforma → `409` (le chiavi non si condividono);
+- senza header → creazione normale (201), comportamento legacy invariato.
+
+Le chiavi sono persistite cifrate (30 giorni di TTL, max 1000 voci): il retry
+dopo un deploy non duplica la sessione.
+
+### Profilo B — enti senza API (es. corso su Meet/Zoom)
+
+#### POST /api/v1/attend/import/ics
+
+Corpo `{ ics, corsoOverride?, tolleranzaMin?, checkpointCount?,
+sogliaPercentuale?, verificaIdentita?, webhookUrl? }`: il file `.ics`
+dell'invito calendario (Meet/Zoom/Outlook/Google) diventa una sessione per
+evento con orario. Parser interno: unfold RFC 5545, `DTSTART`/`DTEND` UTC
+(`Z`), locali (`TZID`, DST gestito via `Intl`) e floating; partecipanti
+da `ATTENDEE`/`ORGANIZER` (nome dal `CN`, altrimenti localpart email).
+
+`201` → `{ ok, create: [{ uid, sessione, tokens }], scarti: [{ uid, motivo }]}`:
+gli eventi passati o senza orario (giornate intere) sono scartati con motivo,
+mai falliti in blocco. Ogni import lascia in catena una voce `importazione`
+con l'hash SHA-256 del file: l'ente mostra all'organo di vigilanza che le
+sessioni nascono esattamente dall'invito originale.
+
+#### POST /api/v1/attend/sessioni/:id/presenze-video?sogliaVideoPercentuale=70
+
+Corpo: CSV esportato da Meet/Zoom/Teams (colonne email + durata, oppure
+entrata/uscita; separatore `,` o `;`). Il server produce il **report di
+riconciliazione** tra video e checkpoint V6:
+
+```json
+{
+  "ok": true,
+  "righe": [{
+    "corsistaId": "...", "nome": "Antonio Esposito",
+    "email": "antonio@corsista.it",
+    "esitoV6": "presente", "continuita": 100,
+    "videoMinuti": 225, "videoPercentuale": 94, "videoOk": true,
+    "coerenza": "confermata"
+  }],
+  "riepilogo": { "confermata": 1, "soloCheckpoint": 0, "soloVideo": 0, "nessuna": 0, "videoSenzaCorsista": 1 },
+  "videoSenzaCorsista": [{ "email": "estraneo@fuori.it", "minuti": 240 }],
+  "nonAbbinate": [{ "nome": "Franca (telefono)", "minuti": 40 }]
+}
+```
+
+Coerenza per corsista: `confermata` (presente per entrambe le fonti),
+`solo_checkpoint`, `solo_video`, `nessuna`, `corso_in_corso` (sessione non
+ancora chiusa). Il video da solo non prova l'identità (uno schermo condiviso
+vale come presenza): i checkpoint V6 fanno da prova attiva, il report mostra
+dove le due fonti concordano e dove divergono. Righe senza email (accessi via
+telefono) finiscono in `nonAbbinate`, presenze fuori roster in
+`videoSenzaCorsista`. Anche qui la catena registra una voce `importazione`
+con hash del CSV.
+
 ## Configurazione del servizio
 
 | Env | Significato |
@@ -178,3 +245,12 @@ Avvia il servizio su porta di test con webhook loopback, esegue un ciclo
 completo (creazione → attivazione → evidenze presenti/in ritardo/mancanti →
 allarmi webhook → chiusura → resoconto → verifica catena → attestato) e
 verifica anche l'isolamento tra piattaforme.
+
+```bash
+node tests/e2e-attend-ingress.js
+```
+
+E2E dedicato alla Fase 3: idempotenza API (replay, 409), import ICS con fusi
+CEST/CET e scarti motivati, riconciliazione presenze video (404 cross-
+piattaforma, percentuali, fuori roster, righe non abbinate), voci
+`importazione` in catena verificabile.
