@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>V6 Attend — gestore</title>
+  <style>
+    :root { --bordo: rgba(0,0,0,0.08); --muto: #9aa0a6; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #202124; color: #e8eaed; }
+    .topbar { background: #171717; border-bottom: 1px solid var(--bordo); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .topbar h1 { font-size: 1.1rem; margin: 0; }
+    main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+    .card { background: #2b2c2f; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .card h2 { font-size: 1rem; margin: 0 0 12px; }
+    label { display: block; font-size: 0.85rem; color: #9aa0a6; margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 0.95rem; background: #202124; color: #e8eaed; }
+    button { background: #1a73e8; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button.secondario { background: #3c4043; color: #e8eaed; }
+    button.rosso { background: #b3261e; }
+    button.piccolo { padding: 6px 12px; font-size: 0.8rem; margin-top: 0; }
+    .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
+    .errore { background: #5c1a17; color: #f6aea9; }
+    .ok { background: #1e3a27; color: #a8dab5; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.08); vertical-align: middle; }
+    th { color: #9aa0a6; font-weight: 600; }
+    .muto { color: #9aa0a6; font-size: 0.83rem; }
+    .nascosto { display: none; }
+    .piano-riga { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px; align-items: end; border-top: 1px solid rgba(255,255,255,0.06); padding: 12px 0; }
+    .piano-riga input[type=checkbox] { width: auto; }
+    .piano-nome { font-weight: 700; }
+    .stat { display: inline-block; background: #3c4043; border-radius: 10px; padding: 8px 14px; margin: 4px 8px 4px 0; font-size: 0.85rem; }
+    .stat strong { font-size: 1.05rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>🛡️ V6 Attend — gestore proprietario</h1>
+    <button id="esci" class="secondario nascosto">Esci</button>
+  </header>
+
+  <main>
+    <section id="login" class="card">
+      <h2>Accesso gestore</h2>
+      <label for="login-chiave">Chiave amministratore</label>
+      <input type="password" id="login-chiave" placeholder="V6_ATTEND_ADMIN_KEY" autocomplete="off">
+      <button id="login-invia">Entra</button>
+      <div id="login-esito"></div>
+    </section>
+
+    <section id="pannello" class="nascosto">
+      <div class="card" id="card-stats"></div>
+
+      <div class="card">
+        <h2>Listino (piani e quote)</h2>
+        <p class="muto">Le modifiche valgono subito per tutti i partner, senza riavvii né deploy. Quote a 0 = illimitate.</p>
+        <div id="piani-editor"></div>
+        <button id="piani-salva">Salva listino</button>
+        <div id="piani-esito"></div>
+        <p class="muto" id="piani-aggiornato"></p>
+      </div>
+
+      <div class="card">
+        <h2>Aziende registrate</h2>
+        <div id="tabella-partner"></div>
+      </div>
+
+      <div class="card">
+        <h2>Sessioni recenti</h2>
+        <div id="tabella-sessioni"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    var CHIAVE = sessionStorage.getItem('v6at-admin') || '';
+    var Dati = null;
+
+    function $(id) { return document.getElementById(id); }
+    function mostra(elt, attivo) { elt.classList.toggle('nascosto', !attivo); }
+    function esito(elt, testo, classe) { elt.innerHTML = '<div class="avviso ' + classe + '">' + testo + '</div>'; }
+
+    function chiama(metodo, percorso, corpo) {
+      var opzioni = { method: metodo, headers: { 'Authorization': 'Bearer ' + CHIAVE } };
+      if (corpo !== undefined) {
+        opzioni.headers['Content-Type'] = 'application/json';
+        opzioni.body = JSON.stringify(corpo);
+      }
+      return fetch('/api/v1/attend' + percorso, opzioni).then(function (r) {
+        return r.json().then(function (j) { return { stato: r.status, json: j }; });
+      });
+    }
+
+    function carica() {
+      chiama('GET', '/admin').then(function (r) {
+        if (!r.json || !r.json.ok) {
+          sessionStorage.removeItem('v6at-admin');
+          CHIAVE = '';
+          esito($('login-esito'), (r.json && r.json.error) || 'Chiave non valida.', 'errore');
+          mostra($('pannello'), false);
+          mostra($('esci'), false);
+          return;
+        }
+        sessionStorage.setItem('v6at-admin', CHIAVE);
+        Dati = r.json;
+        disegna();
+      });
+    }
+
+    function disegna() {
+      mostra($('login'), false);
+      mostra($('pannello'), true);
+      mostra($('esci'), true);
+
+      var attive = Dati.partner.filter(function (p) { return p.stato === 'attiva'; }).length;
+      $('card-stats').innerHTML =
+        '<span class="stat">Aziende attive: <strong>' + attive + '</strong></span>'
+        + '<span class="stat">Sessioni totali: <strong>' + Dati.sessioni.length + '</strong></span>'
+        + '<span class="stat">Partner env: <strong>' + Dati.partnerEnv.length + '</strong></span>';
+
+      $('piani-aggiornato').textContent = 'Listino aggiornato il ' + new Date(Dati.pianiAggiornatiIl).toLocaleString('it-IT');
+      $('piani-editor').innerHTML = Dati.piani.map(function (p, i) {
+        return '<div class="piano-riga">'
+          + '<div><div class="piano-nome">' + p.nome + '</div><div class="muto">' + p.id + '</div></div>'
+          + '<div><label>Sessioni/mese (0=illim.)</label><input type="number" min="0" id="piano-' + i + '-sessioni" value="' + p.sessioniMese + '"></div>'
+          + '<div><label>Corsisti max (0=illim.)</label><input type="number" min="0" id="piano-' + i + '-corsisti" value="' + p.corsistiMax + '"></div>'
+          + '<div><label>Verifica identità</label><input type="checkbox" id="piano-' + i + '-identita"' + (p.verificaIdentita ? ' checked' : '') + '></div>'
+          + '</div>';
+      }).join('');
+
+      var righePartner = Dati.partner.map(function (p) {
+        var opzioni = Dati.piani.map(function (x) {
+          return '<option value="' + x.id + '"' + (x.id === p.piano ? ' selected' : '') + '>' + x.id + '</option>';
+        }).join('');
+        var quotaTxt = p.quota.limite === 0 ? p.quota.usate + ' (illim.)' : p.quota.usate + '/' + p.quota.limite;
+        return '<tr><td>' + p.azienda + '<br><span class="muto">' + p.email + '</span></td>'
+          + '<td>' + p.profilo + '</td>'
+          + '<td>' + quotaTxt + '</td>'
+          + '<td><select id="piano-partner-' + p.partnerId + '">' + opzioni + '</select> <button class="piccolo secondario" data-piano="' + p.partnerId + '">OK</button></td>'
+          + '<td>' + (p.stato === 'attiva' ? '<button class="piccolo rosso" data-revoca="' + p.partnerId + '">Revoca</button>' : '<span class="muto">revocata</span>') + '</td></tr>';
+      }).join('');
+      $('tabella-partner').innerHTML = Dati.partner.length
+        ? '<table><thead><tr><th>Azienda</th><th>Profilo</th><th>Quota mese</th><th>Piano</th><th></th></tr></thead><tbody>' + righePartner + '</tbody></table>'
+        : '<p class="muto">Nessuna azienda registrata ancora.</p>';
+
+      var righeSess = Dati.sessioni.slice(0, 20).map(function (s) {
+        return '<tr><td><code>' + s.id + '</code></td><td>' + s.corso + '</td><td>' + new Date(s.inizioAt).toLocaleString('it-IT') + '</td><td>' + s.status + '</td></tr>';
+      }).join('');
+      $('tabella-sessioni').innerHTML = righeSess
+        ? '<table><thead><tr><th>ID</th><th>Corso</th><th>Inizio</th><th>Stato</th></tr></thead><tbody>' + righeSess + '</tbody></table>'
+        : '<p class="muto">Nessuna sessione.</p>';
+    }
+
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.dataset && t.dataset.piano) {
+        var sel = $('piano-partner-' + t.dataset.piano);
+        if (sel) chiama('POST', '/admin/partner/' + t.dataset.piano + '/piano', { piano: sel.value }).then(function (r) { if (r.json.ok) carica(); });
+      }
+      if (t && t.dataset && t.dataset.revoca) {
+        chiama('POST', '/admin/partner/' + t.dataset.revoca + '/revoca', {}).then(function (r) { if (r.json.ok) carica(); });
+      }
+    });
+
+    $('login-invia').onclick = function () {
+      CHIAVE = $('login-chiave').value.trim();
+      if (!CHIAVE) { esito($('login-esito'), 'Inserisci la chiave.', 'errore'); return; }
+      carica();
+    };
+
+    $('esci').onclick = function () {
+      sessionStorage.removeItem('v6at-admin');
+      CHIAVE = '';
+      mostra($('pannello'), false);
+      mostra($('esci'), false);
+      mostra($('login'), true);
+    };
+
+    $('piani-salva').onclick = function () {
+      var corpo = {};
+      Dati.piani.forEach(function (p, i) {
+        corpo[p.id] = {
+          sessioniMese: Math.max(0, parseInt($('piano-' + i + '-sessioni').value, 10) || 0),
+          corsistiMax: Math.max(0, parseInt($('piano-' + i + '-corsisti').value, 10) || 0),
+          verificaIdentita: $('piano-' + i + '-identita').checked
+        };
+      });
+      chiama('POST', '/admin/impostazioni', { piani: corpo }).then(function (r) {
+        esito($('piani-esito'), r.json.ok ? 'Listino salvato: vale subito per tutti.' : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
+        if (r.json.ok) carica();
+      });
+    };
+
+    if (CHIAVE) carica();
+  })();
+  </script>
+</body>
+</html>

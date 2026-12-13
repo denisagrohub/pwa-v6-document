@@ -1,0 +1,257 @@
+/*
+ * E2E V6 Attend as a service — registrazione self-service, quote per piano
+ * e dashboard (azienda + gestore proprietario).
+ *
+ * Azienda: si registra da sola, riceve le chiavi, sceglie il profilo
+ * (API / Meet / entrambi), viene bloccata da quota, corsisti e piano.
+ * Gestore: regola il listino a runtime dalle impostazioni (niente env),
+ * cambia il piano di un partner, revoca.
+ *
+ * Avvio: node tests/e2e-attend-saas.js
+ */
+const PORT = 4170;
+process.env.PORT = String(PORT);
+process.env.V6_ATTEND_WEBHOOK_LOOPBACK = '1';
+process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT;
+process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6attend-saas-'));
+process.env.V6_ATTEND_PARTNERS = 'legacy:v6at_' + 'l'.repeat(48) + ':v6wh_' + 'l'.repeat(32);
+process.env.V6_ATTEND_ADMIN_KEY = 'admin-chiave-test';
+process.env.APP_TOKEN_SECRET = 'segreto-e2e-saas';
+/* Billing: Stripe finto locale (V6_ATTEND_STRIPE_MOCK_URL reindirizza le
+ * chiamate checkout) + webhook segreto per la firma. */
+const MOCK_PORT = 4196;
+process.env.STRIPE_SECRET_KEY = 'sk_test_e2e';
+process.env.STRIPE_PRICE_STARTER = 'price_starter';
+process.env.STRIPE_PRICE_BUSINESS = 'price_business';
+process.env.STRIPE_PRICE_ENTERPRISE = 'price_fail';
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_e2e';
+process.env.V6_ATTEND_STRIPE_MOCK_URL = 'http://127.0.0.1:' + MOCK_PORT + '/v1/checkout/sessions';
+
+const http = require('http');
+const crypto = require('crypto');
+const srv = require('../server/server-attend.js');
+
+let passed = 0, failures = 0;
+function ok(cond, msg) {
+  if (cond) { passed++; console.log('  \u2713 ' + msg); }
+  else { failures++; console.error('  \u2717 ' + msg); }
+}
+
+const KEY_LEGACY = 'v6at_' + 'l'.repeat(48);
+
+function richiesta(method, percorso, corpo, chiave, intestazioniExtra) {
+  return new Promise((risolvi, rifiuta) => {
+    const dati = corpo === undefined ? null : (typeof corpo === 'string' ? Buffer.from(corpo, 'utf8') : Buffer.from(JSON.stringify(corpo)));
+    const headers = Object.assign(
+      dati ? { 'Content-Type': 'application/json', 'Content-Length': dati.length } : {},
+      chiave ? { Authorization: 'Bearer ' + chiave } : {},
+      intestazioniExtra || {}
+    );
+    const req = http.request({ host: '127.0.0.1', port: PORT, method, path: percorso, headers }, (res) => {
+      const parti = [];
+      res.on('data', (c) => parti.push(c));
+      res.on('end', () => {
+        const buf = Buffer.concat(parti);
+        let json = {};
+        try { json = JSON.parse(buf.toString('utf8') || '{}'); } catch (_) { /* pagina */ }
+        risolvi({ status: res.statusCode, json, testo: buf.toString('utf8') });
+      });
+    });
+    req.on('error', rifiuta);
+    if (dati) req.end(dati); else req.end();
+  });
+}
+
+function icsSemplice() {
+  const base = new Date(Date.now() + 86400000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const giorno = base.getFullYear() + pad(base.getMonth() + 1) + pad(base.getDate());
+  return ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:saas-test@azienda', 'SUMMARY:Corso da ICS',
+    'DTSTART;TZID=Europe/Rome:' + giorno + 'T090000', 'DTEND;TZID=Europe/Rome:' + giorno + 'T130000',
+    'ATTENDEE;CN=Mario:mailto:mario@corsista.it', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+}
+
+(async () => {
+  await new Promise((r) => srv.server.listen(PORT, r));
+  const B = '/api/v1/attend';
+
+  console.log('\n[1] registrazione self-service');
+  const reg = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Rossi', email: 'info@rossi.it' });
+  ok(reg.status === 201 && reg.json.ok && reg.json.apiKey && reg.json.apiKey.startsWith('v6at_'), 'registrazione 201 con chiave API v6at_');
+  ok(reg.json.webhookSecret && reg.json.webhookSecret.startsWith('v6wh_'), 'webhook secret consegnato una sola volta');
+  ok(reg.json.piano === 'pilota' && reg.json.profilo === 'entrambi', 'piano pilota, profilo entrambi di default');
+  const KEY = reg.json.apiKey;
+  const reg2 = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Bianchi', email: 'info@bianchi.it' });
+  ok(reg2.status === 201 && reg2.json.partnerId !== reg.json.partnerId, 'seconda azienda: partnerId distinto (slug non condiviso)');
+  const reg3 = await richiesta('POST', B + '/registrazione', { azienda: 'X', email: 'non-una-email' });
+  ok(reg3.status === 400, 'validazione input (azienda corta, email malformata) \u2192 400');
+
+  console.log('\n[2] dashboard azienda');
+  const dash = await richiesta('GET', B + '/dashboard', undefined, KEY);
+  ok(dash.status === 200 && dash.json.ok && dash.json.azienda === 'Formazione Rossi', 'dashboard con i dati dell\u2019azienda');
+  ok(dash.json.quota.usate === 0 && dash.json.quota.limite === 2, 'quota pilota: 0/2 sessioni');
+  ok(Array.isArray(dash.json.pianiDisponibili) && dash.json.pianiDisponibili.length === 4, 'listino piani visibile (4 piani)');
+  const dashNoKey = await richiesta('GET', B + '/dashboard');
+  ok(dashNoKey.status === 401, 'dashboard senza chiave \u2192 401');
+  const pagina = await richiesta('GET', '/dashboard-attend');
+  ok(pagina.status === 200 && pagina.testo.includes('V6 Attend'), 'pagina dashboard azienda servita');
+
+  console.log('\n[3] limiti del piano');
+  const s1 = await richiesta('POST', B + '/sessioni', { corso: 'Sicurezza', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Mario', email: 'mario@x.it' }] }, KEY);
+  ok(s1.status === 201, 'sessione 1 creata (1/2)');
+  const sIdent = await richiesta('POST', B + '/sessioni', { corso: 'Con identita', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, verificaIdentita: true, corsisti: [{ nome: 'Mario', email: 'mario@x.it' }] }, KEY);
+  ok(sIdent.status === 403 && sIdent.json.codice === 'verifica_identita_non_inclusa', 'verifica identita su pilota \u2192 403 (piano non incluso)');
+  const sTanti = await richiesta('POST', B + '/sessioni', { corso: 'Tanti', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: Array.from({ length: 6 }, (_, i) => ({ nome: 'C' + i, email: 'c' + i + '@x.it' })) }, KEY);
+  ok(sTanti.status === 403 && sTanti.json.codice === 'corsisti_oltre_piano', '6 corsisti su pilota (max 5) \u2192 403 corsisti_oltre_piano');
+
+  console.log('\n[4] scelta profilo dalla dashboard');
+  const profiloBad = await richiesta('POST', B + '/dashboard/profilo', { profilo: 'fax' }, KEY);
+  ok(profiloBad.status === 400 && profiloBad.json.codice === 'profilo_non_valido', 'profilo inesistente \u2192 400');
+  const profiloMeet = await richiesta('POST', B + '/dashboard/profilo', { profilo: 'meet' }, KEY);
+  ok(profiloMeet.status === 200 && profiloMeet.json.profilo === 'meet', 'profilo meet salvato dalla dashboard');
+  const viaApi = await richiesta('POST', B + '/sessioni', { corso: 'Via API', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Mario', email: 'mario@x.it' }] }, KEY);
+  ok(viaApi.status === 403 && viaApi.json.codice === 'profilo_non_attivo', 'creazione via API con profilo meet \u2192 403 profilo_non_attivo');
+  const viaIcs = await richiesta('POST', B + '/import/ics', { ics: icsSemplice() }, KEY);
+  ok(viaIcs.status === 201 && viaIcs.json.create.length === 1, 'ICS importato col profilo meet (il canale giusto funziona, 2/2)');
+  const profiloApi = await richiesta('POST', B + '/dashboard/profilo', { profilo: 'api' }, KEY);
+  ok(profiloApi.status === 200, 'profilo api salvato');
+  const viaIcs2 = await richiesta('POST', B + '/import/ics', { ics: icsSemplice() }, KEY);
+  ok(viaIcs2.status === 403 && viaIcs2.json.codice === 'profilo_non_attivo', 'ICS col profilo api \u2192 403 (canale sbagliato bloccato)');
+  const entrambi = await richiesta('POST', B + '/dashboard/profilo', { profilo: 'entrambi' }, KEY);
+  ok(entrambi.status === 200, 'profilo entrambi salvato');
+
+  console.log('\n[5] quota esaurita');
+  const s2 = await richiesta('POST', B + '/sessioni', { corso: 'Sicurezza 2', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Anna', email: 'anna@x.it' }] }, KEY);
+  ok(s2.status === 402 && s2.json.codice === 'quota_esaurita', 'sessione oltre quota (2/2) \u2192 402 quota_esaurita');
+  const dash2 = await richiesta('GET', B + '/dashboard', undefined, KEY);
+  ok(dash2.json.quota.usate === 2 && dash2.json.quota.limite === 2, 'quota aggiornata in dashboard (2/2)');
+
+  console.log('\n[6] webhook e piano dalla dashboard');
+  const webhookBad = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'nota-un-url' }, KEY);
+  ok(webhookBad.status === 400 && webhookBad.json.codice === 'webhook_non_valido', 'webhook malformato \u2192 400');
+  const webhookOk = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'http://127.0.0.1:4999/hook' }, KEY);
+  ok(webhookOk.status === 200 && webhookOk.json.webhookUrl.includes('127.0.0.1'), 'webhook salvato (http ammesso solo in test con loopback)');
+  const pianoUp = await richiesta('POST', B + '/dashboard/piano', { piano: 'business' }, KEY);
+  ok(pianoUp.status === 402 && pianoUp.json.codice === 'upgrade_da_gestore', 'upgrade self-service \u2192 402 (serve il gestore/pagamento)');
+
+  console.log('\n[7] dashboard del gestore proprietario');
+  const adminNoKey = await richiesta('GET', B + '/admin');
+  ok(adminNoKey.status === 503 || adminNoKey.status === 401, 'admin senza chiave \u2192 rifiutato');
+  const adminBad = await richiesta('GET', B + '/admin', undefined, 'chiave-sbagliata');
+  ok(adminBad.status === 401, 'admin con chiave sbagliata \u2192 401');
+  const paginaAdmin = await richiesta('GET', '/admin-attend');
+  ok(paginaAdmin.status === 200 && paginaAdmin.testo.includes('gestore'), 'pagina gestore servita');
+  const admin = await richiesta('GET', B + '/admin', undefined, 'admin-chiave-test');
+  ok(admin.status === 200 && admin.json.partner.length >= 1, 'gestore vede le aziende registrate (' + admin.json.partner.length + ')');
+  ok(admin.json.partnerEnv.length === 1 && admin.json.partnerEnv[0].id === 'legacy', 'partner env (legacy) separati');
+  const pRossi = admin.json.partner.find((p) => p.azienda === 'Formazione Rossi');
+  ok(pRossi && pRossi.quota.usate === 2, 'quota dell\u2019azienda visibile al gestore (' + pRossi.quota.usate + ')');
+
+  console.log('\n[8] listino modificabile a runtime (niente env)');
+  const pianiBad = await richiesta('POST', B + '/admin/impostazioni', { piani: { pilota: { sessioniMese: -5 } } }, 'admin-chiave-test');
+  ok(pianiBad.status === 200 && pianiBad.json.piani.find((p) => p.id === 'pilota').sessioniMese >= 0, 'valore non valido corretto col default');
+  const pianiNew = await richiesta('POST', B + '/admin/impostazioni', { piani: { pilota: { sessioniMese: 4, verificaIdentita: true }, starter: { sessioniMese: 30 } } }, 'admin-chiave-test');
+  ok(pianiNew.status === 200 && pianiNew.json.piani.find((p) => p.id === 'pilota').sessioniMese === 4, 'listino aggiornato: pilota \u2192 4 sessioni');
+  const KEY_ROSSI = KEY;
+  const s4 = await richiesta('POST', B + '/sessioni', { corso: 'Sicurezza 4', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Sara', email: 'sara@x.it' }] }, KEY_ROSSI);
+  ok(s4.status === 201, 'dopo l\u2019aggiornamento del listino la terza sessione passa (3/4, senza riavvio)');
+  const sIdent2 = await richiesta('POST', B + '/sessioni', { corso: 'Con identita', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, verificaIdentita: true, corsisti: [{ nome: 'Sara', email: 'sara@x.it' }] }, KEY_ROSSI);
+  ok(sIdent2.status === 201, 'verifica identita ora inclusa nel piano pilota (scelta del gestore)');
+
+  console.log('\n[9] gestione partner dal gestore');
+  const pianoPartner = await richiesta('POST', B + '/admin/partner/' + pRossi.partnerId + '/piano', { piano: 'business' }, 'admin-chiave-test');
+  ok(pianoPartner.status === 200 && pianoPartner.json.piano === 'business', 'gestore sposta l\u2019azienda su business');
+  const corsistiTanti = await richiesta('POST', B + '/sessioni', { corso: 'Tanti su business', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: Array.from({ length: 6 }, (_, i) => ({ nome: 'C' + i, email: 'c' + i + '@x.it' })) }, KEY_ROSSI);
+  ok(corsistiTanti.status === 201, '6 corsisti su business (max 100) \u2192 201');
+  const pianoDown = await richiesta('POST', B + '/dashboard/piano', { piano: 'pilota' }, KEY_ROSSI);
+  ok(pianoDown.status === 200 && pianoDown.json.piano === 'pilota', 'downgrade dalla dashboard consentito senza gestore');
+  const revoca = await richiesta('POST', B + '/admin/partner/' + pRossi.partnerId + '/revoca', {}, 'admin-chiave-test');
+  ok(revoca.status === 200 && revoca.json.stato === 'revocata', 'gestore revoca l\u2019azienda');
+  const dashRevocata = await richiesta('GET', B + '/dashboard', undefined, KEY_ROSSI);
+  ok(dashRevocata.status === 401, 'chiave revocata \u2192 accesso negato');
+  const legacy = await richiesta('GET', B + '/dashboard', undefined, KEY_LEGACY);
+  ok(legacy.status === 200 && legacy.json.piano === 'enterprise' && legacy.json.registrata === false, 'partner env (legacy) intatto: enterprise, nessuna limitazione');
+
+  console.log('\n[10] checkout Stripe self-service (upgrade) e webhook firmato');
+  const mockStripe = http.createServer((req, res) => {
+    let corpo = '';
+    req.on('data', (c) => { corpo += c; });
+    req.on('end', () => {
+      if (corpo.includes('price_fail')) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'price_fail non attivo' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'cs_test_' + Date.now(), url: 'https://checkout.stripe.com/c/pay/cs_test_e2e', customer: 'cus_test' }));
+    });
+  });
+  await new Promise((r) => mockStripe.listen(MOCK_PORT, r));
+
+  const regCo = await richiesta('POST', B + '/registrazione', { azienda: 'Checkout SpA', email: 'pagamenti@checkout.it' });
+  ok(regCo.status === 201, 'azienda Checkout SpA registrata (pilota)');
+  const KEY_CO = regCo.json.apiKey, ID_CO = regCo.json.partnerId;
+  const dashCo = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashCo.json.billing && dashCo.json.billing.configurato === true, 'dashboard segnala billing configurato');
+
+  const checkoutOk = await richiesta('POST', B + '/dashboard/checkout', { piano: 'starter' }, KEY_CO);
+  ok(checkoutOk.status === 200 && checkoutOk.json.url && checkoutOk.json.url.includes('checkout.stripe.com'), 'checkout starter (pilota \u2192 upgrade) \u2192 200 con URL Stripe');
+  const checkoutPiano = await richiesta('POST', B + '/dashboard/checkout', { piano: 'pilota' }, KEY_CO);
+  ok(checkoutPiano.status === 400 && checkoutPiano.json.codice === 'piano_non_valido', 'checkout verso il piano attuale \u2192 400 (solo upgrade)');
+  const checkoutFail = await richiesta('POST', B + '/dashboard/checkout', { piano: 'enterprise' }, KEY_CO);
+  ok(checkoutFail.status === 502 && checkoutFail.json.codice === 'checkout_non_disponibile', 'Stripe in errore \u2192 502 checkout_non_disponibile');
+  const checkoutEnv = await richiesta('POST', B + '/dashboard/checkout', { piano: 'enterprise' }, KEY_LEGACY);
+  ok(checkoutEnv.status === 403 && checkoutEnv.json.codice === 'partner_env', 'checkout dal partner env \u2192 403 (configurato dal gestore)');
+
+  function firmaStripe(tsSec, corpo) {
+    const atteso = crypto.createHmac('sha256', 'whsec_e2e').update(tsSec + '.' + corpo).digest('hex');
+    return 't=' + tsSec + ',v1=' + atteso;
+  }
+  function eventoStripe(tipo, partnerId, piano, tsSec) {
+    return JSON.stringify({
+      id: 'evt_' + Date.now(), type: tipo,
+      data: { object: { client_reference_id: partnerId, metadata: { partnerId, piano } } }
+    });
+  }
+  async function webhookStripe(corpo, header) {
+    return richiesta('POST', B + '/webhook/stripe', corpo, undefined, { 'Stripe-Signature': header });
+  }
+  const tsNow = Math.floor(Date.now() / 1000);
+  const evOk = eventoStripe('checkout.session.completed', ID_CO, 'starter', tsNow);
+  const whOk = await webhookStripe(evOk, firmaStripe(tsNow, evOk));
+  ok(whOk.status === 200, 'webhook con firma valida \u2192 200');
+  const dashStarter = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashStarter.json.piano === 'starter', 'piano attivato dal pagamento: pilota \u2192 starter');
+
+  const evFirma = eventoStripe('checkout.session.completed', ID_CO, 'business', tsNow);
+  const whFirma = await webhookStripe(evFirma, firmaStripe(tsNow, evFirma) + 'x');
+  ok(whFirma.status === 400, 'webhook con firma manomessa \u2192 400');
+  const tsVecchio = tsNow - 3600;
+  const evReplay = eventoStripe('checkout.session.completed', ID_CO, 'business', tsVecchio);
+  const whReplay = await webhookStripe(evReplay, firmaStripe(tsVecchio, evReplay));
+  ok(whReplay.status === 400, 'webhook con timestamp vecchio (replay) \u2192 400');
+
+  const checkoutBiz = await richiesta('POST', B + '/dashboard/checkout', { piano: 'business' }, KEY_CO);
+  ok(checkoutBiz.status === 200, 'checkout business da starter \u2192 200');
+  const tsBiz = Math.floor(Date.now() / 1000);
+  const evBiz = eventoStripe('checkout.session.completed', ID_CO, 'business', tsBiz);
+  await webhookStripe(evBiz, firmaStripe(tsBiz, evBiz));
+  const dashBiz = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashBiz.json.piano === 'business', 'piano attivato: starter \u2192 business');
+  const checkoutGiu = await richiesta('POST', B + '/dashboard/checkout', { piano: 'starter' }, KEY_CO);
+  ok(checkoutGiu.status === 400, 'checkout di downgrade \u2192 400 (il downgrade resta dalla dashboard)');
+
+  const evDel = eventoStripe('customer.subscription.deleted', ID_CO, 'business', tsBiz);
+  const whDel = await webhookStripe(evDel, firmaStripe(tsBiz, evDel));
+  ok(whDel.status === 200, 'webhook abbonamento annullato \u2192 200');
+  const dashDel = await richiesta('GET', B + '/dashboard', undefined, KEY_CO);
+  ok(dashDel.json.piano === 'pilota', 'abbonamento annullato: piano \u2192 pilota');
+
+  mockStripe.close();
+  srv.server.close();
+  console.log('\nRisultato: ' + passed + ' ok, ' + failures + ' falliti');
+  process.exit(failures ? 1 : 0);
+})().catch((e) => {
+  console.error('E2E saas errore: ' + (e && e.stack || e));
+  process.exit(1);
+});

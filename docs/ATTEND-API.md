@@ -1,0 +1,413 @@
+# V6 Attend — API (MVP)
+
+Servizio standalone di verifica presenza ai corsi: le piattaforme terze (LMS,
+HR, gestionali) aprono sessioni via API REST con chiave `v6at_`, i corsisti
+rispondono ai checkpoint casuali dalla PWA `attend.html`, gli esiti sono
+firmati HMAC e le evidenze vivono in una catena di hash verificabile.
+
+Base URL del servizio dedicato (Render): `https://<servizio-attend>/`.
+
+Autenticazione piattaforma: `Authorization: Bearer v6at_...` (env
+`V6_ATTEND_PARTNERS = "id:chiave:webhookSecret[,...]"`; la chiave vive solo
+come hash). Autenticazione corsista: token monouso `v6atc_...` restituito una
+sola volta alla creazione della sessione (il server conserva solo l'hash).
+
+## Convenzioni
+
+- Orari in **millisecondi epoch** (UTC).
+- Errori strutturati: `{ ok: false, codice, error }` con `codice` stabile
+  (`sessione_non_trovata`, `gia_risposto`, `finestra_chiusa`, …).
+- Webhook firmati `X-V6-Signature: t=<ms>,v1=<hmac_hex>` su `"<t>.<corpo>"`
+  (schema Stripe-like, tolleranza replay 5 min), invio best-effort con retry
+  (1 min, 5 min).
+
+## API piattaforme
+
+### POST /api/v1/attend/sessioni
+
+Crea una sessione. La catena parte con la voce `genesi`; i checkpoint vengono
+programmati **a runtime** quando la sessione entra in finestra (scanner ogni
+60 s), con orari casuali uniformi all'interno della finestra utile.
+
+```json
+{
+  "corso": "Sicurezza sul lavoro — modulo base",
+  "inizioAt": 1735689600000,
+  "fineAt": 1735693200000,
+  "corsisti": [{ "nome": "Mario Rossi", "email": "mario@esempio.it" }],
+  "docente": { "nome": "Umana Formazione", "email": "corsi@umana.it" },
+  "firmeCorsisti": true,
+  "checkpointCount": 3,
+  "tolleranzaMin": 5,
+  "sogliaPercentuale": 70,
+  "webhookUrl": "https://lms.esempio.it/hooks/attend"
+}
+```
+
+`201` → `{ ok, sessione, tokens, docenteToken }` dove `tokens[i].token` è il
+codice corsista `v6atc_...` (mai più leggibile: conservarlo lato piattaforma)
+e `docenteToken` (se presente il docente) è la penna del registro `v6atd_...`.
+
+### Registro dei corsi (firme in catena)
+
+Il docente firma i 5 momenti del registro cartaceo **in ordine** (entrata,
+inizio, entrata pausa, uscita pausa, uscita); ogni firma è una voce
+`firma_registro` della catena di hash, quindi il registro è verificabile
+come le evidenze. I corsisti firmano la propria riga (entrata e uscita) solo
+se l'impostazione del corso `firmeCorsisti` è attiva (default `true`,
+disattivabile per webinar/meeting): il docente firma comunque. Il PDF del
+registro (`GET /sessioni/:id/registro`, sessione chiusa) contiene le firme,
+la griglia dei corsisti e la `catenaHead` per la verifica.
+
+- `POST /api/v1/attend/docente/:token/firma` — corpo `{ momento }`, token `v6atd_`
+- `POST /api/v1/attend/corsista/:token/firma` — corpo `{ momento }` (entrata/uscita)
+- `GET /api/v1/attend/sessioni/:id/registro` — PDF del registro (piattaforma)
+
+### GET /api/v1/attend/sessioni
+
+Lista sessioni della piattaforma (vista pubblica, senza token/segreti).
+
+### GET /api/v1/attend/sessioni/:id
+
+Stato completo: checkpoint programmati (con `catenaN`/`catenaTs` che li legano
+alla voce di catena), evidenze per corsista, esito se chiusa.
+
+### GET /api/v1/attend/sessioni/:id/resoconto
+
+Punteggio di continuità per corsista: `presente` = 1 punto, `in_ritardo` =
+0,5, assente = 0 → continuità % = punti/checkpoint. Esito `presente` se
+continuità ≥ `sogliaPercentuale`.
+
+### GET /api/v1/attend/sessioni/:id/verifica
+
+Integrità della catena: ricalcola ogni hash `(prev, n, ts, tipo, dettaglio)`
+dalla genesi (prev = id sessione) e segnala la prima rottura.
+
+### POST /api/v1/attend/sessioni/:id/chiudi
+
+Chiusura: esiti per corsista firmati HMAC-SHA256 con il segreto di sessione,
+voce `chiusura` in catena, webhook `sessione.chiusa`.
+
+### GET /api/v1/attend/sessioni/:id/attestato/:corsistaId
+
+Attestato di presenza PDF (richiede pdf-lib): esito, continuità, head della
+catena, firma dell'esito.
+
+## Endpoint corsista (PWA)
+
+### GET /api/v1/attend/corsista/:token
+
+Stato della sessione dal punto di vista del corsista + `prossimo` checkpoint
+aperto (con finestra di risposta). Se la sessione ha `verificaIdentita`, la
+risposta include anche `identita` (richiesta/registrata) e `sfida` (sfida
+WebAuthn single-use: di registrazione se la passkey manca, di checkpoint altrimenti).
+
+### POST /api/v1/attend/corsista/:token/credenziale
+
+Solo con `verificaIdentita: true`. Registra la **passkey** del dispositivo
+(WebAuthn, ES256): il token corsista da quel momento è legato al dispositivo.
+
+```json
+{
+  "clientDataJSON": "…",
+  "attestationObject": "…"
+}
+```
+
+Verifiche server: sfida di registrazione valida e non usata, `type`
+`webauthn.create`, `origin` uguale a `V6_ATTEND_ORIGIN`, flag UP+UV
+(biometria o PIN richiesti), chiave pubblica COSE ES256. La registrazione
+entra nella catena di hash (voce `credenziale`). Il token non trasferibile:
+rispondere da un altro dispositivo richiede un'altra passkey → vietato
+(una credenziale per corsista).
+
+### POST /api/v1/attend/corsista/:token/evidenza
+
+Senza `verificaIdentita`:
+
+```json
+{ "checkpoint": 2, "foto": "data:image/jpeg;base64,..." }
+```
+
+Con `verificaIdentita`: asserzione WebAuthn + **liveness multi-frame**:
+
+```json
+{
+  "checkpoint": 2,
+  "frames": ["data:image/jpeg;base64,...", "data:image/jpeg;base64,...", "data:image/jpeg;base64,..."],
+  "webauthn": { "id": "…", "clientDataJSON": "…", "authenticatorData": "…", "signature": "…" }
+}
+```
+
+Verifiche server: sfida del checkpoint valida e non usata, credenziale del
+corsista, flag UP+UV, contatore firma monotono (anti-clone), firma su
+`authenticatorData || SHA256(clientDataJSON)`, da 2 a 5 frame **distinti**
+(hash diversi). Esito immediato:
+
+- prima di `ts − tolleranzaMin` → `409 checkpoint_non_aperto`
+- entro `tolleranzaMin` dal checkpoint → `presente`
+- oltre la tolleranza, entro `2 × tolleranzaMin` → `in_ritardo`
+- oltre → `410 finestra_chiusa` (checkpoint mancato, allarme alla piattaforma)
+
+La sfida viene consumata alla prima evidenza accettata: niente replay.
+
+## Webhook verso la piattaforma
+
+| Evento | Quando | Payload extra |
+|---|---|---|
+| `sessione.creata` | creazione | `checkpointCount`, `corsisti` |
+| `checkpoint.mancato` | checkpoint scaduto senza evidenza | `checkpoint`, `corsisti[]` |
+| `sessione.chiusa` | chiusura (API o scanner) | `esiti[]` |
+
+## Test
+
+## Verifica identità (Fase 2): cosa garantisce
+
+| Meccanismo | Garanzia |
+|---|---|
+| Passkey WebAuthn con `userVerification: required` | chi risponde possiede il telefono del corsista ed è stato sbloccato con biometria o PIN; token intransferibile |
+| Sfide single-use + contatore firma | niente replay; rilevamento cloni della credenziale |
+| Liveness multi-frame | niente singola foto pre-scatto: servono più scatti distinti nel breve volto di finestra, firmati insieme all'asserzione |
+| `origin` configurata | le sfide valgono solo per il dominio della PWA |
+
+La biometria (Face ID / impronta) **non lascia mai il telefono**: il server
+verifica solo la firma della chiave privata della passkey (Nessun dato
+biometrico trattato, vedi DPIA).
+
+## Dati in arrivo dalla piattaforma (Fase 3)
+
+Due profili di integrazione coprono tutti i clienti:
+
+### Profilo A — piattaforme con API (es. Formanext)
+
+Creazione sessioni via `POST /sessioni` come sopra, con **idempotenza** per
+il retry sicuro: header `Idempotency-Key` (max 128 caratteri, consigliato
+l'identificativo d'ordine/iscrizione del LMS).
+
+- stessa chiave + stesso corpo → replay della **stessa risposta** (200),
+  token corsista identici, mai rigenerati;
+- stessa chiave + corpo diverso → `409 chiave_idempotenza_riusata`;
+- stessa chiave da un'altra piattaforma → `409` (le chiavi non si condividono);
+- senza header → creazione normale (201), comportamento legacy invariato.
+
+Le chiavi sono persistite cifrate (30 giorni di TTL, max 1000 voci): il retry
+dopo un deploy non duplica la sessione.
+
+### Profilo B — enti senza API (es. corso su Meet/Zoom)
+
+#### POST /api/v1/attend/import/ics
+
+Corpo `{ ics, corsoOverride?, tolleranzaMin?, checkpointCount?,
+sogliaPercentuale?, verificaIdentita?, firmeCorsisti?, webhookUrl? }`: il file `.ics`
+dell'invito calendario (Meet/Zoom/Outlook/Google) diventa una sessione per
+evento con orario. Parser interno: unfold RFC 5545, `DTSTART`/`DTEND` UTC
+(`Z`), locali (`TZID`, DST gestito via `Intl`) e floating; partecipanti
+da `ATTENDEE` (nome dal `CN`, altrimenti localpart email) mentre l'`ORGANIZER`
+è il **docente** (firmatario del registro, fuori dai corsisti).
+
+`201` → `{ ok, create: [{ uid, sessione, tokens, docenteToken }], scarti: [{ uid, motivo }]}`:
+gli eventi passati o senza orario (giornate intere) sono scartati con motivo,
+mai falliti in blocco. Ogni import lascia in catena una voce `importazione`
+con l'hash SHA-256 del file: l'ente mostra all'organo di vigilanza che le
+sessioni nascono esattamente dall'invito originale.
+
+#### POST /api/v1/attend/sessioni/:id/presenze-video?sogliaVideoPercentuale=70
+
+Corpo: CSV esportato da Meet/Zoom/Teams (colonne email + durata, oppure
+entrata/uscita; separatore `,` o `;`). Il server produce il **report di
+riconciliazione** tra video e checkpoint V6:
+
+```json
+{
+  "ok": true,
+  "righe": [{
+    "corsistaId": "...", "nome": "Antonio Esposito",
+    "email": "antonio@corsista.it",
+    "esitoV6": "presente", "continuita": 100,
+    "videoMinuti": 225, "videoPercentuale": 94, "videoOk": true,
+    "coerenza": "confermata"
+  }],
+  "riepilogo": { "confermata": 1, "soloCheckpoint": 0, "soloVideo": 0, "nessuna": 0, "videoSenzaCorsista": 1 },
+  "videoSenzaCorsista": [{ "email": "estraneo@fuori.it", "minuti": 240 }],
+  "nonAbbinate": [{ "nome": "Franca (telefono)", "minuti": 40 }]
+}
+```
+
+Coerenza per corsista: `confermata` (presente per entrambe le fonti),
+`solo_checkpoint`, `solo_video`, `nessuna`, `corso_in_corso` (sessione non
+ancora chiusa). Il video da solo non prova l'identità (uno schermo condiviso
+vale come presenza): i checkpoint V6 fanno da prova attiva, il report mostra
+dove le due fonti concordano e dove divergono. Righe senza email (accessi via
+telefono) finiscono in `nonAbbinate`, presenze fuori roster in
+`videoSenzaCorsista`. Anche qui la catena registra una voce `importazione`
+con hash del CSV.
+
+## Attend as a service: registrazione self-service
+
+Le aziende si registrano da sole, senza attivazione manuale, dalla landing
+`/attend-registrazione` (presentazione del servizio + form); il form chiama:
+
+```
+POST /api/v1/attend/registrazione   { azienda, email }
+```
+
+`201` → chiave API (`v6at_...`) e webhook secret (`v6wh_...`) **mostrate
+una sola volta** (sul server resta solo l'hash). Piano iniziale `pilota`,
+profilo `entrambi`. Dalla dashboard `/dashboard-attend` (accesso con la
+chiave API) l'azienda gestisce tutto:
+
+- **profilo di lavoro**: `api` (LMS con idempotenza), `meet` (ICS + CSV
+  presenze video) o `entrambi`; i canali non attivi rispondono
+  `403 profilo_non_attivo`;
+- **webhook**: URL https di callback per gli eventi firmati;
+- **quota**: sessioni del mese con barra di consumo e data di reset;
+- **piano**: downgrade immediato; l'upgrade risponde `402
+  upgrade_da_gestore` (checkout/pagamento lato gestore).
+
+I piani limitano quote, corsisti per sessione e verifica identità:
+`402 quota_esaurita`, `403 corsisti_oltre_piano`,
+`403 verifica_identita_non_inclusa`.
+
+Il canale NON si sceglie alla registrazione: si sceglie (e si cambia) dopo,
+dalla dashboard azienda. La registrazione e' generica e vale per entrambi
+i profili.
+
+### Dashboard del gestore proprietario (/admin-attend)
+
+Il gestore (chi opera V6 Attend) regola il listino a runtime dalle
+impostazioni: piani, quote mensili, corsisti massimi, inclusione verifica
+identità — **nessuna env per piani e quote, nessun riavvio**. Vede le
+aziende registrate con quota e profilo, ne cambia il piano e può revocare
+(la chiave revocata smette subito di autenticare). Le modifiche valgono
+subito per tutti i partner.
+
+I partner legacy dell'env `V6_ATTEND_PARTNERS` restano validi: piano
+`enterprise` implicito, nessuna limitazione di profilo.
+
+## Configurazione del servizio
+
+| Env | Significato |
+|---|---|
+| `PORT` | porta HTTP (default 8790) |
+| `V6_ATTEND_PARTNERS` | `"id:v6at_...:v6wh_...[,altro...]"` |
+| `V6_ATTEND_ORIGIN` | origine esatta della PWA (es. `https://attend.v6impresa.it`): le sfide WebAuthn valgono solo per questa |
+| `V6_ATTEND_WEBHOOK_LOOPBACK` | `1` solo nei test: webhook http su 127.0.0.1 |
+| `V6_ATTEND_ADMIN_KEY` | chiave del gestore proprietario (dashboard admin, listino e partner) |
+| `V6_DATA_DIR` | directory dati persistente (disco Render) |
+| `APP_TOKEN_SECRET` | sorgente della chiave di cifratura dati |
+| `CORS_ORIGINS` | origini ammesse per la PWA corsista |
+| `STRIPE_SECRET_KEY` | chiave del checkout: senza, il billing resta spento (503) |
+| `STRIPE_PRICE_STARTER` / `STRIPE_PRICE_BUSINESS` / `STRIPE_PRICE_ENTERPRISE` | price ID Stripe dei piani vendibili online |
+| `STRIPE_WEBHOOK_SECRET` | segreto della firma del webhook Stripe |
+
+## Billing: upgrade self-service (Stripe)
+
+L'azienda passa a un piano superiore dalla sua dashboard senza toccare il
+gestore:
+
+- `POST /api/v1/attend/dashboard/checkout` — corpo `{ piano }` (solo upgrade):
+  apre una sessione Stripe Checkout in abbonamento e ritorna `{ url }`; senza
+  Stripe configurato risponde 503, se Stripe fallisce 502;
+- `POST /api/v1/attend/webhook/stripe` — webhook firmato
+  (`Stripe-Signature: t=...,v1=...`, replay respinto): `checkout.session.completed`
+  attiva il piano, `customer.subscription.deleted` riporta l'azienda sul pilota.
+
+Il downgrade resta gratuito dalla dashboard (`/dashboard/piano`). Il modulo
+billing è sottile apposta: quando i pagamenti passeranno tramite Odoo si
+sostituisce il connettore, le rotte restano le stesse.
+
+## Test
+
+```bash
+node tests/e2e-attend.js
+```
+
+Avvia il servizio su porta di test con webhook loopback, esegue un ciclo
+completo (creazione → attivazione → evidenze presenti/in ritardo/mancanti →
+allarmi webhook → chiusura → resoconto → verifica catena → attestato) e
+verifica anche l'isolamento tra piattaforme.
+
+```bash
+node tests/e2e-attend-ingress.js
+```
+
+E2E dedicato alla Fase 3: idempotenza API (replay, 409), import ICS con fusi
+CEST/CET e scarti motivati, riconciliazione presenze video (404 cross-
+piattaforma, percentuali, fuori roster, righe non abbinate), voci
+`importazione` in catena verificabile.
+
+```bash
+node tests/e2e-attend-saas.js
+```
+
+E2E dedicato ad Attend as a service: registrazione self-service (chiavi
+una sola volta), dashboard azienda (profilo API/Meet/entrambi, webhook,
+piano con upgrade bloccato), quote per piano (402), limiti corsisti e
+verifica identità (403), dashboard del gestore (listino a runtime senza
+env, cambio piano, revoca), integrità dei partner legacy dell'env.
+
+```bash
+node tests/conformita-formanext-attend.js
+```
+
+Conformità dal punto di vista di una piattaforma esterna con LMS proprio
+(es. Formanext): usa SOLO le API documentate — landing, self-registrazione,
+scelta profilo, idempotenza, webhook ricevuti con firma HMAC verificata,
+presenze video, chiusura con esiti firmati, attestato PDF, quota pilota.
+
+```bash
+node tests/carico-attend.js [N]
+```
+
+Carico con N aziende (default 30) enterprise in parallelo + 4 pilota:
+cicli completi (sessioni API, ICS, presenze, chiusure, resoconti) e verifica
+che ogni webhook arrivi ESATTAMENTE una volta, senza duplicati né perdite,
+con firme valide; riporta latenze per tipo di chiamata.
+
+```bash
+node tests/scenario-umana-formanext.js
+```
+
+Scenario realistico con due aziende reali in parallelo: Umana (ente
+Meet/Zoom) importa un ICS con 1 corso su Meet + 2 su Zoom da 15 partecipanti,
+carica i report presenze video e chiude il corso Meet; Formanext (LMS)
+crea 10 corsi via API con media 12 alunni e chiavi di idempotenza, chiude
+i 5 finiti. Il gestore assegna il piano business a entrambe; verifica di
+webhook esatti (13 creata, 6 chiusa), firme per azienda, isolamento, quote.
+
+```bash
+node tests/registro-firme.js
+```
+
+Registro dei corsi: l'ORGANIZER dell'ICS diventa il docente (token `v6atd_`,
+fuori dai corsisti); il docente firma i 5 momenti in ordine (salti, duplicati
+e momenti inventati rifiutati), i corsisti firmano entrata/uscita (con
+`firmeCorsisti: false` la firma è rifiutata 403 e il docente firma comunque);
+ogni firma è voce `firma_registro` in catena, il PDF del registro ha le
+firme e la `catenaHead` (32 verifiche).
+
+```bash
+node tests/carico-registro.js
+```
+
+Carico del registro con firme simultanee: 6 aule da 50 corsisti + aula di
+stress, 930 firme HTTP reali in ~2 s. Onde simultanee: i 5 momenti del
+docente sparati insieme (i vincitori formano sempre un prefisso della
+sequenza, mai buchi), 50 entrate corsista nello stesso istante, doppii
+invii + uscite insieme (una sola firma per momento per corsista), doppio
+click esatto (1 x 200 + 1 x 409), uscite senza entrata respinte; conteggi
+esatti, catena integra, 7 PDF registro validi, latenze riportate
+(p95 firma ~100 ms).
+
+```bash
+node tests/attestati-pdf.js
+```
+
+Filiera completa degli attestati PDF: due aziende (Umana via ICS con 3
+corsi da 16 corsisti, Formanext via API con 10 corsi da chiudere), tutte
+le 13 sessioni chiuse e OGNI attestato scaricato e validato (168/168:
+200, application/pdf, intestazione %PDF, trailer %%EOF, nome file con
+sessione e corsista); determinismo del doppio scarico (byte identici) e
+PDF distinti tra loro; negativi: chiave valida di un'altra azienda → 404
+sessione_non_trovata, chiave inventata → 401, corsista inesistente → 404,
+sessione ancora aperta → 409.

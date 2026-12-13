@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="V6 Attend as a Service — presenza certificata ai corsi con checkpoint casuali, passkey e catena di hash verificabile. Registra l'azienda e scegli dopo come lavorare: API del tuo LMS o corso su Meet/Zoom.">
+  <title>V6 Attend as a Service — registra la tua azienda</title>
+  <style>
+    :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; --blu: #1a73e8; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #f6f8fb; color: #202124; }
+    main { max-width: 720px; margin: 0 auto; padding: 32px 16px 56px; }
+    .brand { text-align: center; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.78rem; color: var(--muto); font-weight: 600; margin-bottom: 4px; }
+    h1 { text-align: center; font-size: 1.7rem; margin: 0 0 8px; }
+    .sotto { text-align: center; color: var(--muto); margin: 0 auto 22px; max-width: 520px; line-height: 1.55; }
+    .badge { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 22px; }
+    .badge span { display: inline-flex; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(26,115,232,0.08); color: var(--blu); border: 1px solid rgba(26,115,232,0.22); }
+    .passi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 22px; }
+    .passi > div { text-align: center; padding: 14px 10px; border-radius: 14px; background: rgba(26,115,232,0.05); border: 1px solid rgba(26,115,232,0.12); }
+    .passi strong { display: block; font-size: 1.3rem; color: var(--blu); margin-bottom: 4px; }
+    .passi small { color: var(--muto); font-size: 0.8rem; line-height: 1.4; display: block; }
+    @media (max-width: 520px) { .passi { grid-template-columns: 1fr; } }
+    .card { background: #fff; border: 1px solid var(--bordo); border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .card h2 { font-size: 1rem; margin: 0 0 12px; }
+    label { display: block; font-size: 0.85rem; color: var(--muto); margin: 10px 0 4px; }
+    input { width: 100%; padding: 10px 12px; border: 1px solid var(--bordo); border-radius: 10px; font-size: 0.95rem; }
+    button { background: var(--blu); color: #fff; border: 0; border-radius: 10px; padding: 11px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; width: 100%; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
+    .errore { background: #fce8e6; color: #c5221f; }
+    .ok { background: #e6f4ea; color: #137333; }
+    .chiavi { background: #fef7e0; border: 1px solid #f9ab00; border-radius: 10px; padding: 12px 14px; font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
+    .muto { color: var(--muto); font-size: 0.83rem; }
+    .nascosto { display: none; }
+    .scelte { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    @media (max-width: 520px) { .scelte { grid-template-columns: 1fr; } }
+    .scelte a { display: block; text-align: center; text-decoration: none; border-radius: 10px; padding: 12px 10px; font-weight: 600; font-size: 0.9rem; }
+    .scelte .principale { background: var(--blu); color: #fff; }
+    .scelte .secondaria { background: #e8eaed; color: #202124; }
+    .legale { text-align: center; color: var(--muto); font-size: 0.78rem; margin-top: 26px; line-height: 1.6; }
+    .legale a { color: var(--blu); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">V6 Impresa &middot; Attend as a Service</div>
+    <h1>Presenza certificata ai corsi, come servizio.</h1>
+    <p class="sotto">I corsisti rispondono a checkpoint casuali dalla PWA con una foto e la passkey del telefono: tu ottieni attestati, resoconti e una catena di hash verificabile dall'organo di vigilanza. Registri l'azienda e scegli <strong>dopo</strong> come lavorare.</p>
+
+    <div class="badge">
+      <span>&#128274; Catena di hash SHA-256 verificabile</span>
+      <span>&#128248; Liveness multi-frame</span>
+      <span>&#128374;&#65039; Passkey (Face ID / impronta)</span>
+      <span>&#128737;&#65039; DPIA incluso</span>
+      <span>&#9889; Attivazione immediata</span>
+    </div>
+
+    <div class="passi">
+      <div><strong>1</strong><small>Registri l'azienda e ricevi le chiavi</small></div>
+      <div><strong>2</strong><small>Dalla dashboard scegli il canale: API del tuo LMS oppure Meet/Zoom (ICS + CSV)</small></div>
+      <div><strong>3</strong><small>I corsisti rispondono dalla PWA, tu scarichi attestati e report di riconciliazione</small></div>
+    </div>
+
+    <div class="card" id="modulo">
+      <h2>Registra la tua azienda</h2>
+      <p class="muto">Il piano Pilota è gratuito e attivo subito. Le chiavi vengono generate ora e mostrate <strong>una sola volta</strong>: conservale nel tuo gestore di segreti. Sul server resta solo un'impronta non reversibile.</p>
+      <label for="azienda">Ragione sociale</label>
+      <input type="text" id="azienda" maxlength="120" placeholder="Es. Umana Formazione" autocomplete="organization">
+      <label for="email">Email di riferimento</label>
+      <input type="email" id="email" inputmode="email" placeholder="formazione@azienda.it" autocomplete="email">
+      <button id="invia">Registra l'azienda (piano Pilota gratuito)</button>
+      <div id="stato"></div>
+    </div>
+
+    <div class="card nascosto" id="esito">
+      <h2>Azienda registrata</h2>
+      <p class="muto">Credenziali d'accesso. <strong>Questa schermata non verrà più visualizzata.</strong></p>
+      <label>Chiave API
+        <div class="chiavi" id="out-apikey"></div>
+      </label>
+      <label>Webhook secret
+        <div class="chiavi" id="out-secret"></div>
+      </label>
+      <div class="avviso ok">Prossimo passo: entra nella dashboard e <strong>scegli come lavorare</strong> — API del tuo LMS, corso su Meet/Zoom, o entrambi. Puoi cambiarlo quando vuoi.</div>
+      <div class="scelte">
+        <a class="principale" href="/dashboard-attend">Apri la dashboard azienda</a>
+        <a class="secondaria" href="/docs/ATTEND-API.md" target="_blank" rel="noopener">Documentazione API</a>
+      </div>
+      <p class="muto" style="margin-top:12px">Il corsista usa solo la PWA: <a href="/attend.html">/attend.html</a> — nessun account, nessuno store.</p>
+    </div>
+
+    <p class="legale">
+      V6 Attend as a Service — presenza ai corsi con tracciabilità completa: ogni sessione produce resoconto firmato e catena di hash verificabile.<br>
+      Per volumi enterprise, brand dedicato (whitelabel), multi-ente o SLA: <a href="mailto:info@v6impresa.it">info@v6impresa.it</a>
+    </p>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    var stato = function (testo, tipo) {
+      var el = document.getElementById('stato');
+      el.innerHTML = '<div class="avviso ' + (tipo || '') + '">' + testo + '</div>';
+    };
+    document.getElementById('invia').addEventListener('click', function () {
+      var azienda = document.getElementById('azienda').value.trim();
+      var email = document.getElementById('email').value.trim();
+      if (azienda.length < 2) { stato('Inserisci la ragione sociale.', 'errore'); return; }
+      if (!email || email.indexOf('@') === -1) { stato('Inserisci l\u2019email di riferimento.', 'errore'); return; }
+      stato('\u23f3 Generazione delle chiavi\u2026');
+      var btn = this;
+      btn.disabled = true;
+      fetch('/api/v1/attend/registrazione', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ azienda: azienda, email: email })
+      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }).then(function (res) {
+        if (!res.ok || !res.d.ok) {
+          btn.disabled = false;
+          stato('\u274c ' + (res.d.error || 'Registrazione non riuscita.'), 'errore');
+          return;
+        }
+        document.getElementById('out-apikey').textContent = res.d.apiKey;
+        document.getElementById('out-secret').textContent = res.d.webhookSecret;
+        document.getElementById('modulo').classList.add('nascosto');
+        document.getElementById('esito').classList.remove('nascosto');
+        window.scrollTo(0, 0);
+      }).catch(function () {
+        btn.disabled = false;
+        stato('\u274c Server non raggiungibile: riprova tra poco.', 'errore');
+      });
+    });
+  })();
+  </script>
+</body>
+</html>

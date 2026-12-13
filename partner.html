@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>V6 Sign as a Service — Attivazione account API</title>
-  <meta name="description" content="Firma elettronica con certificazione a catena di hash come servizio: attiva l'account API della tua piattaforma in un minuto.">
+  <title>V6 Sign as a Service — registra la tua azienda</title>
+  <meta name="description" content="Firma elettronica con certificazione a catena di hash come servizio: registra la tua azienda in un minuto e scegli dopo come lavorare: via API o direttamente dalla dashboard aziendale.">
   <link rel="stylesheet" href="/styles.css">
   <style>
     .partner-wrap { max-width: 640px; margin: 0 auto; padding: 32px 16px 56px; }
@@ -88,7 +88,7 @@
   <main class="partner-wrap">
     <div class="partner-brand">V6 Impresa &middot; Sign as a Service</div>
     <h1 class="partner-title">Firma elettronica certificata, come servizio.</h1>
-    <p class="partner-sub">Aggiungi la firma documentale con certificato a catena di hash alla tua piattaforma con una singola API REST. I tuoi utenti firmano su un link dedicato, senza account e senza installare nulla.</p>
+    <p class="partner-sub">Aggiungi la firma documentale con certificato a catena di hash al tuo lavoro: via API REST del tuo software oppure inviando i documenti direttamente dalla tua dashboard aziendale. I firmatari firmano su un link dedicato, senza account e senza installare nulla.</p>
 
     <div class="partner-trust">
       <span>&#128274; Certificato a catena di hash SHA-256</span>
@@ -101,13 +101,13 @@
     </div>
 
     <div class="partner-steps">
-      <div><strong>1</strong><small>Attivi l'account API e ricevi le credenziali</small></div>
-      <div><strong>2</strong><small>Invii PDF e firmatari con una POST</small></div>
-      <div><strong>3</strong><small>Ricevi gli esiti firmati via webhook e il documento completo</small></div>
+      <div><strong>1</strong><small>Registri l'azienda e ricevi le credenziali</small></div>
+      <div><strong>2</strong><small>Scegli come lavorare: API del tuo software o invio diretto dalla dashboard</small></div>
+      <div><strong>3</strong><small>I firmatari firmano sul link dedicato; esiti e certificato arrivano a te</small></div>
     </div>
 
     <div id="modulo" class="card">
-      <h2>Attivazione account</h2>
+      <h2>Registra la tua azienda</h2>
       <p class="hint">Le credenziali vengono generate ora e mostrate <strong>una sola volta</strong>: conservale nel tuo gestore di segreti. Sul server resta solo un'impronta non reversibile.</p>
       <label>Ragione sociale
         <input id="azienda" type="text" maxlength="120" placeholder="Es. Formanext S.r.l." autocomplete="organization">
@@ -119,14 +119,14 @@
         <input id="callback" type="url" inputmode="url" placeholder="https://api.azienda.it/v6sign/hook">
       </label>
       <p class="hint">Sul webhook ricevi, firmati HMAC-SHA256 con anti-replay, l'esito di ogni firma e il completamento del documento.</p>
-      <button id="btn-registra" class="btn btn-primary btn-wide">Attiva l'account API</button>
+      <button id="btn-registra" class="btn btn-primary btn-wide">Registra l'azienda (piano gratuito)</button>
       <div id="stato" class="status hidden"></div>
       <p class="hint" style="margin-top:10px">Attivando accetti il trattamento dei dati firmatari come responsabile autorizzato, limitatamente al ciclo di firma documentale.</p>
     </div>
 
     <div id="esito" class="card hidden">
-      <h2>Account attivato</h2>
-      <p class="hint">Credenziali di accesso all'API V6 Sign. <strong>Questa schermata non verr&agrave; pi&ugrave; visualizzata.</strong></p>
+      <h2>Azienda registrata</h2>
+      <p class="hint">Credenziali d'accesso. <strong>Questa schermata non verr&agrave; pi&ugrave; visualizzata.</strong></p>
       <label>Partner ID
         <div id="out-partnerid" class="partner-key"></div>
       </label>
@@ -137,10 +137,12 @@
         <div id="out-secret" class="partner-key"></div>
       </label>
       <div class="partner-note"><strong>Da fare ora:</strong> archivia le credenziali nel tuo vault. La chiave non &egrave; recuperabile in seguito; in caso di compromissione chiedi la revoca all'amministrazione V6.</div>
+      <p class="hint" style="margin-top:14px"><strong>Scegli come lavorare</strong> (puoi usare entrambi i canali, cambiare quando vuoi):</p>
       <div class="row">
-        <button id="btn-copia" class="btn btn-secondary">Copia le credenziali</button>
-        <a class="btn btn-ghost" href="/docs/SIGN-AS-A-SERVICE.md" target="_blank" rel="noopener">Documentazione API</a>
+        <a class="btn btn-primary" href="/myv6sign" style="text-align:center;text-decoration:none">Dashboard aziendale &mdash; invia e firma senza integrare nulla</a>
+        <a class="btn btn-ghost" href="/docs/SIGN-AS-A-SERVICE.md" target="_blank" rel="noopener">Via API &mdash; documentazione</a>
       </div>
+      <p class="hint" style="margin-top:10px">Dalla dashboard: carica il modello PDF, scegli le parti e invia in firma dal menu &ldquo;Invia documento&rdquo;. Con l'API: apri una envelope con una POST e ricevi esiti e webhook nel tuo software.</p>
     </div>
 
     <p class="partner-legal">
@@ -173,7 +175,7 @@
       }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }).then(function (res) {
         if (!res.ok || !res.d.ok) {
           btn.disabled = false;
-          stato('\u274c ' + (res.d.error || 'Attivazione non riuscita.'), 'err');
+          stato('\u274c ' + (res.d.error || 'Registrazione non riuscita.'), 'err');
           return;
         }
         document.getElementById('out-partnerid').textContent = res.d.partnerId;
