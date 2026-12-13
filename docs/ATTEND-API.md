@@ -307,3 +307,21 @@ una sola volta), dashboard azienda (profilo API/Meet/entrambi, webhook,
 piano con upgrade bloccato), quote per piano (402), limiti corsisti e
 verifica identità (403), dashboard del gestore (listino a runtime senza
 env, cambio piano, revoca), integrità dei partner legacy dell'env.
+
+```bash
+node tests/conformita-formanext-attend.js
+```
+
+Conformità dal punto di vista di una piattaforma esterna con LMS proprio
+(es. Formanext): usa SOLO le API documentate — landing, self-registrazione,
+scelta profilo, idempotenza, webhook ricevuti con firma HMAC verificata,
+presenze video, chiusura con esiti firmati, attestato PDF, quota pilota.
+
+```bash
+node tests/carico-attend.js [N]
+```
+
+Carico con N aziende (default 30) enterprise in parallelo + 4 pilota:
+cicli completi (sessioni API, ICS, presenze, chiusure, resoconti) e verifica
+che ogni webhook arrivi ESATTAMENTE una volta, senza duplicati né perdite,
+con firme valide; riporta latenze per tipo di chiamata.

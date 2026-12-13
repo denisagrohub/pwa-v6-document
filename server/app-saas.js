@@ -808,48 +808,83 @@ function createWebhookQueue(opts) {
   const onEsito = (opts && typeof opts.onEsito === 'function' && opts.onEsito) || null;
   const coda = new Map();
   let timer = null;
+  /* Pool a concorrenza limitata: prima la coda lanciava un nuovo ciclo a ogni
+   * accoda durante l'await degli invii, e i cicli concorrenti ritravano gli
+   * stessi item (webhook duplicati) o li perdevano (item cancellato da un
+   * altro ciclo). Qui ogni item viene rimosso dalla coda SINCRONAMENTE prima
+   * dell'invio: un solo ciclo puo' prenderlo, quindi mai duplicati; il limite
+   * di lavoratori evita che un endpoint lento blocchi tutti gli altri. */
+  const LAVORATORI = (opts && Number.isFinite(opts.lavoratori) && opts.lavoratori > 0) ? opts.lavoratori : 5;
+  let attivi = 0;
 
   function pianifica() {
-    if (timer) return;
     let prossimo = null;
     for (const item of coda.values()) {
       if (prossimo === null || item.nextAt < prossimo) prossimo = item.nextAt;
     }
     if (prossimo === null) return;
+    if (timer) {
+      if (timer._prossimoAt !== undefined && timer._prossimoAt <= prossimo) return;
+      clearTimeout(timer);
+      timer = null;
+    }
     timer = setTimeout(() => {
       timer = null;
-      lavora().catch(() => { timer = null; });
+      lavora();
     }, Math.max(0, prossimo - now()));
+    timer._prossimoAt = prossimo;
     if (timer.unref) timer.unref();
   }
 
-  async function lavora() {
+  function prossimoItem() {
     const ora = now();
-    for (const [chiave, item] of [...coda.entries()]) {
-      if (item.nextAt > ora) continue;
-      coda.delete(chiave);
-      const esito = await invia(item.url, item.body, item.secret);
-      if (onEsito) {
-        try { onEsito({ evento: item.evento, envelopeId: item.envelopeId, ok: !!esito.ok, motivo: esito.reason || null, status: esito.status || null, tentativi: item.tentativi + 1, esitoIl: now() }); } catch (_) { /* mai bloccare la coda */ }
+    for (const [chiave, item] of coda.entries()) {
+      if (item.nextAt <= ora) {
+        coda.delete(chiave);
+        return [chiave, item];
       }
-      if (esito.ok) {
-        log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' inviato (tentativo ' + (item.tentativi + 1) + ')');
-        continue;
-      }
-      if (WEBHOOK_NON_RITENTABILI.includes(esito.reason)) {
-        log('error', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' scartato: ' + esito.reason);
-        continue;
-      }
-      if (item.tentativi >= ritardi.length) {
-        log('error', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' abbandonato dopo ' + (item.tentativi + 1) + ' tentativi (' + (esito.reason || esito.status) + ')');
-        continue;
-      }
-      item.tentativi += 1;
-      item.nextAt = now() + ritardi[item.tentativi - 1];
-      coda.set(chiave, item);
-      log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' fallito (' + (esito.reason || esito.status) + '), ritento tra ' + Math.round(ritardi[item.tentativi - 1] / 1000) + 's');
     }
-    pianifica();
+    return null;
+  }
+
+  async function lavora() {
+    while (attivi < LAVORATORI) {
+      const preso = prossimoItem();
+      if (!preso) break;
+      attivi += 1;
+      eseguiItem(preso[0], preso[1]).finally(() => {
+        attivi -= 1;
+        pianifica();
+      });
+    }
+  }
+
+  async function eseguiItem(chiave, item) {
+    let esito;
+    try {
+      esito = await invia(item.url, item.body, item.secret);
+    } catch (_) {
+      esito = { ok: false, reason: 'rete' };
+    }
+    if (onEsito) {
+      try { onEsito({ evento: item.evento, envelopeId: item.envelopeId, ok: !!esito.ok, motivo: esito.reason || null, status: esito.status || null, tentativi: item.tentativi + 1, esitoIl: now() }); } catch (_) { /* mai bloccare la coda */ }
+    }
+    if (esito.ok) {
+      log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' inviato (tentativo ' + (item.tentativi + 1) + ')');
+      return;
+    }
+    if (WEBHOOK_NON_RITENTABILI.includes(esito.reason)) {
+      log('error', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' scartato: ' + esito.reason);
+      return;
+    }
+    if (item.tentativi >= ritardi.length) {
+      log('error', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' abbandonato dopo ' + (item.tentativi + 1) + ' tentativi (' + (esito.reason || esito.status) + ')');
+      return;
+    }
+    item.tentativi += 1;
+    item.nextAt = now() + ritardi[item.tentativi - 1];
+    coda.set(chiave, item);
+    log('log', 'SaaS webhook ' + item.evento + ' per ' + item.envelopeId + ' fallito (' + (esito.reason || esito.status) + '), ritento tra ' + Math.round(ritardi[item.tentativi - 1] / 1000) + 's');
   }
 
   return {
@@ -869,11 +904,16 @@ function createWebhookQueue(opts) {
     size() {
       return coda.size;
     },
-    /* Per i test: ritenta subito tutto cio' che e' in coda. */
+    /* Per i test: ritenta subito tutto cio' che e' in coda e attendi il termine. */
     async _lavora() {
       if (timer) { clearTimeout(timer); timer = null; }
       for (const item of coda.values()) item.nextAt = now();
       await lavora();
+      while (coda.size || attivi > 0) {
+        for (const item of coda.values()) item.nextAt = now();
+        await new Promise((r) => setTimeout(r, 5));
+        await lavora();
+      }
     },
     ferma() {
       if (timer) { clearTimeout(timer); timer = null; }
