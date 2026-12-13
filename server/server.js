@@ -63,6 +63,21 @@ if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
  * Se mancano, /api/app/login risponde 503 e il client ricade sul controllo locale. */
 const APP_TOKEN_SECRET = process.env.APP_TOKEN_SECRET;
 const APP_TOKEN_DAYS = Number(process.env.APP_TOKEN_DAYS || auth.TOKEN_DAYS_DEFAULT);
+/* Epoch di sessione: incrementandolo si invalidano TUTTI i token emessi prima
+ * ("esci da tutti i dispositivi"). Persistito: sopravvive al riavvio. */
+const SESSION_EPOCH_FILE = 'v6-sign-session-epoch.json';
+let sessionEpoch = Number(persist.leggiJson(SESSION_EPOCH_FILE) && persist.leggiJson(SESSION_EPOCH_FILE).ep) || 0;
+function sessioneValida(access) {
+  if (!access || !access.ok) return false;
+  /* I token senza ep (emessi prima della funzione) valgono 0: dopo la prima
+   * revoca anche quelli smettono di valere, nessuna eccezione. */
+  return (access.ep || 0) === sessionEpoch;
+}
+function revocaTutteLeSessioni() {
+  sessionEpoch += 1;
+  persist.salvaJsonAtomico(SESSION_EPOCH_FILE, { ep: sessionEpoch, quando: Date.now() });
+  return sessionEpoch;
+}
 
 /* Fase 2 — verifica dell'identita' (SPID/CIE) via proxy OIDC.
  * Con il connettore configurato l'health mostra "identity": true e l'admin puo'
@@ -200,7 +215,7 @@ async function handleAppLogin(req, res) {
   }
   loginFailures.delete(ip);
   const soggetto = emailTarget && !login.emailMatches(APP_LOGIN_EMAIL, emailTarget) ? emailTarget : null;
-  const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS, undefined, soggetto);
+  const token = auth.signToken(APP_TOKEN_SECRET, APP_TOKEN_DAYS, undefined, soggetto, sessionEpoch);
   console.log(`Accesso app concessa da ${ip} (metodo ${method}${soggetto ? ', azienda ' + soggetto : ''})`);
   return sendJson(res, 200, {
     ok: true,
@@ -526,11 +541,22 @@ function accessOk(req, res) {
     return false;
   }
   const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
-  if (!access.ok) {
-    sendJson(res, 401, { ok: false, error: 'Autorizzazione richiesta (accesso azienda)' });
+  if (!sessioneValida(access)) {
+    sendJson(res, 401, { ok: false, error: 'Sessione revocata: effettua di nuovo l\u2019accesso' });
     return false;
   }
   return true;
+}
+
+/* Revoca di TUTTE le sessioni: incrementa l'epoch, ogni token emesso prima
+ * (operatore e aziende) smette di valere subito. Azione di emergenza
+ * dell'operatore V6 (es. sospetto furono di un dispositivo). */
+async function handleRevocaSessioni(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const ep = revocaTutteLeSessioni();
+  console.log('Sicurezza: tutte le sessioni revocate (epoch ' + ep + ')');
+  return sendJson(res, 200, { ok: true, epoch: ep });
 }
 
 /* ─── Multi-tenant: chi ha effettuato l'accesso ───
@@ -2800,10 +2826,10 @@ function sendGooglePagina(res, ok, messaggio) {
     + '<p style="font-size:18px">' + messaggio + '</p>'
     + '<p style="color:#9b8fc0">Puoi chiudere questa finestra e tornare in V6 Chat.</p>'
     + '</body></html>';
-  res.writeHead(ok ? 200 : 400, {
+  res.writeHead(ok ? 200 : 400, Object.assign({
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Length': Buffer.byteLength(body)
-  });
+  }, securityHeaders('text/html')));
   res.end(body);
 }
 
@@ -3599,12 +3625,42 @@ const MIME = {
   '.ico': 'image/x-icon'
 };
 
+/* Header di sicurezza su tutte le risposte: la CSP vale per le pagine HTML
+ * (gli script inline restano permessi: le pagine della PWA li usano; i CDN
+ * esterni sono solo unpkg e cdnjs, dove vivono pdf-lib e pdf.js). */
+const CSP_HTML = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "worker-src 'self' blob: https://cdnjs.cloudflare.com",
+  "frame-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'"
+].join('; ');
+
+function securityHeaders(contentType) {
+  const h = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin'
+  };
+  if (String(contentType || '').startsWith('text/html')) {
+    h['Content-Security-Policy'] = CSP_HTML;
+    h['X-Frame-Options'] = 'DENY';
+  }
+  return h;
+}
+
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, {
+  res.writeHead(status, Object.assign({
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body)
-  });
+  }, securityHeaders('application/json')));
   res.end(body);
 }
 
@@ -3619,10 +3675,11 @@ function serveStatic(req, res) {
   }
   fs.readFile(filePath, (err, data) => {
     if (err) return sendJson(res, 404, { error: 'Non trovato' });
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+    const tipo = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+    res.writeHead(200, Object.assign({
+      'Content-Type': tipo,
       'Cache-Control': urlPath.startsWith('/icons/') ? 'public, max-age=604800' : 'no-cache'
-    });
+    }, securityHeaders(tipo)));
     res.end(data);
   });
 }
@@ -3992,6 +4049,9 @@ const server = http.createServer((req, res) => {
   const saasEnv = /^\/api\/saas\/v1\/envelopes\/([a-f0-9]{6,40})$/.exec(pathname);
   if (saasEnv && req.method === 'GET') {
     return handleSaasStatus(req, res, saasEnv[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/revoca-sessioni') {
+    return handleRevocaSessioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/saas/v1/registrazione') {
     return handleSaasRegistrazione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

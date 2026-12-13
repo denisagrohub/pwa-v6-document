@@ -1314,8 +1314,12 @@
       '<label>avvocato <input id="sys-ca" type="number" min="0" value="' + esc(pr.certificata && pr.certificata.avvocato) + '" style="width:90px"></label></div>' +
       '<button class="btn mini" id="sys-salva" type="button" style="margin-top:10px">💾 Salva preferenze</button></div></div>' +
       '<div class="riga"><div class="principale"><strong>🧱 Configurazione strutturale (sola lettura)</strong>' + righeConf +
-      '<span class="dettaglio"><strong>Piani:</strong> ' + pianiTxt + '</span></div></div>';
+      '<span class="dettaglio"><strong>Piani:</strong> ' + pianiTxt + '</span></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🚪 Sessioni</strong>' +
+      '<span class="dettaglio">Revoca immediata di <strong>tutti</strong> i token attivi (operatore e aziende): dopo la revoca ogni dispositivo deve rifare l\'accesso. Azione di emergenza, ad esempio in caso di furto di un dispositivo.</span>' +
+      '<button class="btn mini" id="sys-revoca" type="button" style="margin-top:10px">🚪 Esci da tutti i dispositivi</button></div></div>';
     $('sys-salva').addEventListener('click', salvaSistema);
+    $('sys-revoca').addEventListener('click', revocaSessioni);
   }
 
   function salvaSistema() {
@@ -1336,6 +1340,17 @@
       stato('✅ Preferenze di sistema salvate.');
       carica();
     }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+  }
+
+  function revocaSessioni() {
+    if (!window.confirm('Revocare TUTTE le sessioni? Nessun dispositivo (tuo o delle aziende) resterà connesso: ognuno dovrà rifare l\'accesso.')) return;
+    stato('⏳ Revoco tutte le sessioni…');
+    richiedi('/api/app/gestione/revoca-sessioni', { method: 'POST' })
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Revoca non riuscita');
+        stato('✅ Tutte le sessioni revocate (epoch ' + esc(String(data.epoch)) + '). Effettua di nuovo l\'accesso…');
+        setTimeout(function () { location.replace('/myv6sign'); }, 1200);
+      }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
   }
 
   /* Onboarding: checklist a 3 passi per l'azienda appena registrata, visibile

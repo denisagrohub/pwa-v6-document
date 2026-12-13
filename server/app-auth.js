@@ -7,7 +7,8 @@
 const crypto = require('crypto');
 
 const TOKEN_TYPE = 'v6-app';
-const TOKEN_DAYS_DEFAULT = 30;
+/* 7 giorni: un token di firma rubato non deve restare valido un mese. */
+const TOKEN_DAYS_DEFAULT = 7;
 
 function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
@@ -51,12 +52,17 @@ function appConfigured(env) {
  * Il payload non contiene dati sensibili: tipo, emissione, scadenza e (per le
  * aziende tenant) il soggetto: l'email con cui l'azienda ha effettuato
  * l'accesso. Senza soggetto il token resta quello dell'operatore V6. */
-function signToken(secret, days, now, soggetto) {
+function signToken(secret, days, now, soggetto, epoch) {
   const t = Number.isFinite(now) ? now : Date.now();
   const exp = t + (Number(days) > 0 ? Number(days) : TOKEN_DAYS_DEFAULT) * 86400000;
   const claims = { typ: TOKEN_TYPE, iat: t, exp };
   const sub = String(soggetto || '').trim().toLowerCase();
   if (sub) claims.sub = sub;
+  /* Epoch di sessione: SEMPRE nel payload, anche a 0 (prima revoca), così
+   * incrementarlo sul server invalida TUTTI i token emessi prima
+   * ("esci da tutti i dispositivi"), senza eccezioni. */
+  claims.ep = Number.isFinite(epoch) && epoch > 0 ? epoch : 0;
+  claims.jti = crypto.randomBytes(8).toString('hex');
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   const mac = crypto.createHmac('sha256', String(secret)).update(payload).digest('base64url');
   return payload + '.' + mac;
@@ -76,7 +82,7 @@ function verifyToken(token, secret, now) {
   }
   if (!payload || payload.typ !== TOKEN_TYPE) return { ok: false, reason: 'tipo' };
   if (!Number.isFinite(payload.exp) || t > payload.exp) return { ok: false, reason: 'scaduto' };
-  return { ok: true, exp: payload.exp, sub: typeof payload.sub === 'string' && payload.sub ? payload.sub : null };
+  return { ok: true, exp: payload.exp, ep: Number(payload.ep) || 0, sub: typeof payload.sub === 'string' && payload.sub ? payload.sub : null };
 }
 
 module.exports = {

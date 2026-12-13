@@ -37,7 +37,8 @@ const PdfLib = require('../server/node_modules/pdf-lib');
 
 for (const f of ['v6-saas-partner.json', 'v6-sign-modelli.json', 'v6-saas-envelope.json',
   'v6-sign-professionisti.json', 'v6-sign-richieste-revisione.json', 'v6-sign-impostazioni.json',
-  'v6-sign-impostazioni-sistema.json', 'v6-sign-doc-firmati.json', 'v6-sign-partner-registrati.json']) {
+  'v6-sign-impostazioni-sistema.json', 'v6-sign-doc-firmati.json', 'v6-sign-partner-registrati.json',
+  'v6-sign-session-epoch.json']) {
   fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
 for (const f of fs.readdirSync(os.tmpdir())) {

@@ -536,11 +536,43 @@ function webhookPayload(envelope, event, extra) {
   }, extra && typeof extra === 'object' ? extra : {}));
 }
 
+/* Anti-SSRF: il callbackUrl e' scelto dal partner, quindi il server non deve
+ * mai contattare indirizzi interni (metadata cloud, servizi privati). Si
+ * risolve il DNS e si bloccano i range riservati; la connessione parte verso
+ * l'IP verificato (servername resta il dominio, per il SNI/TLS). */
+function ipPrivato(ip) {
+  if (ip.includes(':')) {
+    const pulito = ip.toLowerCase().split('%')[0];
+    return pulito === '::1' || pulito === '::' || pulito.startsWith('fc') || pulito.startsWith('fd') || pulito.startsWith('fe80');
+  }
+  const parti = ip.split('.').map(Number);
+  if (parti.length !== 4 || parti.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parti;
+  return a === 0 || a === 10 || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 192 && b === 0 && parti[2] === 2)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224;
+}
+
+function ipPubblici(hostname, dnsMod) {
+  const dns = dnsMod || require('dns');
+  return new Promise((risolvi) => {
+    dns.lookup(hostname, { all: true, verbatim: true }, (err, indirizzi) => {
+      if (err || !indirizzi || !indirizzi.length) return risolvi([]);
+      risolvi(indirizzi.map((i) => i.address));
+    });
+  });
+}
+
 /* Invio webhook best-effort: ritorna una promessa che non lancia mai
  * (l'esito va nei log del chiamante); timeout fisso, nessun retry automatico
  * in v0 (la piattaforma puo' rileggere lo stato via GET). */
-function dispatchWebhook(url, body, secret, httpsMod) {
-  return new Promise((resolve) => {
+async function dispatchWebhook(url, body, secret, httpsMod, dnsMod) {
+  return await new Promise(async (resolve) => {
     let target;
     try {
       target = new URL(url);
@@ -548,16 +580,20 @@ function dispatchWebhook(url, body, secret, httpsMod) {
       return resolve({ ok: false, reason: 'url' });
     }
     if (target.protocol !== 'https:') return resolve({ ok: false, reason: 'protocollo' });
+    const indirizzi = await ipPubblici(target.hostname, dnsMod);
+    if (!indirizzi.length || indirizzi.some(ipPrivato)) return resolve({ ok: false, reason: 'host' });
     const mod = httpsMod || require('https');
     const payload = Buffer.from(String(body || ''), 'utf8');
     const req = mod.request({
-      hostname: target.hostname,
+      host: indirizzi[0],
+      servername: target.hostname,
       port: target.port || 443,
       path: target.pathname + target.search,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': payload.length,
+        'Host': target.host,
         'X-V6-Signature': webhookSignature(secret, payload.toString('utf8'))
       },
       timeout: 10000
@@ -579,7 +615,7 @@ function dispatchWebhook(url, body, secret, httpsMod) {
  * sostituisce quello ancora in coda. */
 
 const WEBHOOK_RETRY_RITARDI = [60000, 300000, 1800000];
-const WEBHOOK_NON_RITENTABILI = ['url', 'protocollo'];
+const WEBHOOK_NON_RITENTABILI = ['url', 'protocollo', 'host'];
 
 /* ---------- Billing (Stripe Checkout, v0) ----------
  * I prezzi live vivono in Stripe: l'env STRIPE_PRICE_<PIANO> contiene il price
@@ -755,6 +791,8 @@ module.exports = {
   createRegistrazioniStore,
   generaChiavi,
   slugifyPartnerId,
+  ipPrivato,
+  ipPubblici,
   validateEnvelopeInput,
   PIANI,
   validateRegistrazioneInput,
