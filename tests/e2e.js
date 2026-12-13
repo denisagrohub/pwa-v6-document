@@ -298,6 +298,25 @@ function assert(cond, msg) {
   const env3 = await req('POST', '/api/saas/v1/envelopes', { name: 'E3.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g3' }, apiKey);
   assert(env3.status === 429, 'terza envelope gratuita -> 429 quota esaurita');
 
+  /* Timeline nella dashboard: le parti dell'invio in ordine con lo stato. */
+  const docList = await req('GET', '/api/app/gestione/documenti', null, tok);
+  const docTimeline = (docList.json().documenti || []).find((d) => (d.parti || []).some((p) => p.email === 'antonio@esempio.it'));
+  assert(docTimeline && Array.isArray(docTimeline.parti) && docTimeline.parti.length === 2
+    && docTimeline.parti[0].email === 'antonio@esempio.it' && docTimeline.parti[0].stato === 'in_attesa'
+    && docTimeline.parti[1].email === 'maria@esempio.it' && docTimeline.parti[1].stato === 'in_attesa',
+    'timeline: le parti dell\u2019invio compaiono in ordine con lo stato (in attesa)');
+
+  /* Osservabilita: fotografia del sistema per la console di amministrazione. */
+  const oss = await req('GET', '/api/app/gestione/osservabilita', null, tok);
+  assert(oss.status === 200 && oss.json().ok && Array.isArray(oss.json().aziende)
+    && oss.json().aziende.some((a) => a.partnerId === partnerId && a.envelopeTotali >= 2 && a.webhook === true),
+    'osservabilita: aziende SaaS con envelope e webhook configurato');
+  assert(oss.json().webhook && typeof oss.json().webhook.inCoda === 'number' && typeof oss.json().webhook.consegnati === 'number'
+    && oss.json().inviti && typeof oss.json().inviti.docs === 'number'
+    && oss.json().storage && typeof oss.json().storage.modelli === 'number' && typeof oss.json().storage.envelope === 'number'
+    && oss.json().email && typeof oss.json().email.inviate === 'number',
+    'osservabilita: webhook, inviti, storage ed email fotografati');
+
   const piano = await req('POST', '/api/app/gestione/partners/' + partnerId + '/piano', { piano: 'starter' }, tok);
   assert(piano.status === 200 && piano.json().partner.piano === 'starter', 'cambio piano gratuito -> starter');
   const env4 = await req('POST', '/api/saas/v1/envelopes', { name: 'E4.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g4' }, apiKey);

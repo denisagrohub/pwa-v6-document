@@ -11,6 +11,7 @@ let documenti = [];
 let partners = [];
 let professionisti = [];
 let richieste = [];
+let osservabilita = null;
 
 const RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
 
@@ -95,25 +96,69 @@ function fmtSize(n) {
 }
 
 function setGestTab(next) {
-  tab = next === 'documenti' || next === 'modelli' ? next : 'dashboard';
+  tab = next === 'documenti' || next === 'modelli' || next === 'osservabilita' ? next : 'dashboard';
   renderTab();
 }
 
 function renderTab() {
   const isDash = tab === 'dashboard';
   const isMod = tab === 'modelli';
+  const isOss = tab === 'osservabilita';
   $('gest-tab-dashboard').classList.toggle('active', isDash);
   $('gest-tab-modelli').classList.toggle('active', isMod);
-  $('gest-tab-documenti').classList.toggle('active', !isDash && !isMod);
+  $('gest-tab-documenti').classList.toggle('active', !isDash && !isMod && !isOss);
+  $('gest-tab-osservabilita').classList.toggle('active', isOss);
   $('gest-pane-dashboard').classList.toggle('hidden', !isDash);
   $('gest-pane-modelli').classList.toggle('hidden', !isMod);
-  $('gest-pane-documenti').classList.toggle('hidden', isDash || isMod);
+  $('gest-pane-documenti').classList.toggle('hidden', isDash || isMod || isOss);
+  $('gest-pane-osservabilita').classList.toggle('hidden', !isOss);
   renderDashboard();
   renderModelli();
   renderDocumenti();
   renderPartners();
   renderProfessionisti();
   renderRichiesteRevisione();
+  renderOsservabilita();
+}
+
+/* Console di amministrazione: fotografia del sistema Sign-as-a-Service
+ * (aziende, webhook, inviti, storage, email) letta dal server in una chiamata. */
+function renderOsservabilita() {
+  const wrapA = $('gest-oss-aziende');
+  const wrapW = $('gest-oss-webhook');
+  const wrapS = $('gest-oss-sistema');
+  if (!wrapA || !wrapW || !wrapS) return;
+  if (!osservabilita) {
+    wrapA.innerHTML = '<p class="hint">Dati non ancora caricati.</p>';
+    wrapW.innerHTML = '';
+    wrapS.innerHTML = '';
+    return;
+  }
+  if (!osservabilita.aziende || !osservabilita.aziende.length) {
+    wrapA.innerHTML = '<p class="hint">Nessuna azienda SaaS registrata: quelle che si attivano su /partner.html compaiono qui con envelope e ultimo utilizzo.</p>';
+  } else {
+    const righe = osservabilita.aziende.map((a) =>
+      '<tr><td><strong>' + esc(a.azienda) + '</strong><br><span class="hint">' + esc(a.email) + '</span></td>' +
+      '<td>' + esc(PIANO_LABEL[a.piano] || a.piano) + (a.stato === 'attiva' ? ' <span class="gest-badge gest-badge-ok">Attiva</span>' : ' <span class="gest-badge gest-badge-err">Revocata</span>') + '</td>' +
+      '<td>' + a.envelopeTotali + ' totali<br><span class="hint">' + a.envelope7gg + ' negli ultimi 7 giorni</span></td>' +
+      '<td>' + a.envelopeComplete + ' complete</td>' +
+      '<td>' + (a.webhook ? '\u2705 configurato' : '\u2796 no') + '</td>' +
+      '<td>' + fmtDate(a.ultimaAttivita) + '</td></tr>').join('');
+    wrapA.innerHTML = '<h3 class="gest-subtitle">Aziende SaaS</h3><div class="gest-table-wrap"><table class="gest-table"><thead><tr><th>Azienda</th><th>Piano</th><th>Envelope</th><th>Completate</th><th>Webhook</th><th>Ultima attivit\u00e0</th></tr></thead><tbody>' + righe + '</tbody></table></div>';
+  }
+  const w = osservabilita.webhook || {};
+  const u = w.ultimo || null;
+  wrapW.innerHTML = '<h3 class="gest-subtitle">Consegne webhook</h3><p class="hint">In coda adesso: <strong>' + (w.inCoda || 0) + '</strong> \u00b7 consegnati: <strong>' + (w.consegnati || 0) + '</strong> \u00b7 falliti (in retry): <strong>' + (w.falliti || 0) + '</strong> \u00b7 scartati: <strong>' + (w.scartati || 0) + '</strong>' +
+    (u ? '<br>Ultimo tentativo: ' + esc(u.evento) + ' per ' + esc(u.envelopeId) + ' \u2014 ' + (u.ok ? 'consegnato' : 'fallito (' + esc(u.motivo || ('HTTP ' + u.status)) + ')') + ' al ' + fmtDate(u.esitoIl) : '') + '</p>';
+  const inv = osservabilita.inviti || {};
+  const st = osservabilita.storage || {};
+  const em = osservabilita.email || {};
+  wrapS.innerHTML = '<h3 class="gest-subtitle">Sistema</h3><p class="hint">' +
+    'Inviti vivi: <strong>' + (inv.docs || 0) + '</strong> \u00b7 consumati: <strong>' + (inv.consumed || 0) + '</strong><br>' +
+    'Documenti in archivio: <strong>' + (st.docs || 0) + '</strong> \u00b7 firme raccolte: <strong>' + (st.entries || 0) + '</strong> \u00b7 firmati completi: <strong>' + (st.finals || 0) + '</strong><br>' +
+    'Modelli in libreria: <strong>' + (st.modelli || 0) + '</strong> \u00b7 envelope SaaS: <strong>' + (st.envelope || 0) + '</strong><br>' +
+    'Email inviate dal boot: <strong>' + (em.inviate || 0) + '</strong> \u00b7 errori: <strong>' + (em.errori || 0) + '</strong>' +
+    (em.ultimoErrore ? '<br>Ultimo errore email: ' + esc(em.ultimoErrore) + ' (' + fmtDate(em.ultimoErroreIl) + ')' : '') + '</p>';
 }
 
 function renderPartners() {
@@ -488,18 +533,20 @@ function renderDocumenti() {
 async function refreshGestione() {
   const st = $('gest-status');
   try {
-    const [m, d, p, prof, rev] = await Promise.all([
+    const [m, d, p, prof, rev, oss] = await Promise.all([
       gestFetch('/api/app/gestione/modelli').then((r) => r.json()),
       gestFetch('/api/app/gestione/documenti').then((r) => r.json()),
       gestFetch('/api/app/gestione/partners').then((r) => r.json()).catch(() => ({})),
       gestFetch('/api/app/gestione/professionisti').then((r) => r.json()).catch(() => ({})),
-      gestFetch('/api/app/gestione/revisioni').then((r) => r.json()).catch(() => ({}))
+      gestFetch('/api/app/gestione/revisioni').then((r) => r.json()).catch(() => ({})),
+      gestFetch('/api/app/gestione/osservabilita').then((r) => r.json()).catch(() => null)
     ]);
     modelli = m.modelli || [];
     documenti = d.documenti || [];
     partners = p.partners || [];
     professionisti = prof.professionisti || [];
     richieste = rev.richieste || [];
+    osservabilita = oss && oss.ok ? oss : null;
     renderTab();
   } catch (err) {
     if (err.needLogin) { renderGestione(); return; }

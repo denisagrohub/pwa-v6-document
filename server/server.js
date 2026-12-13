@@ -569,9 +569,56 @@ async function handleGestioneModelloRevisione(req, res, id) {
   return sendJson(res, 200, { ok: true, modello: aggiornato });
 }
 
+/* Console di amministrazione: fotografia del sistema (aziende SaaS, consegne
+ * webhook, inviti vivi, storage, errori email) per gestire l'infrastruttura
+ * senza aprire i log di Render. */
+async function handleGestioneOsservabilita(req, res) {
+  if (!accessOk(req, res)) return;
+  const ora = Date.now();
+  const aziende = saasRegistrazioni.list().map((r) => {
+    const envs = saasEnvelopes.list(r.partnerId);
+    return {
+      partnerId: r.partnerId,
+      azienda: r.azienda,
+      email: r.email,
+      piano: r.piano,
+      stato: r.stato,
+      creatoIl: r.createdAt || null,
+      webhook: !!r.callbackUrl,
+      envelopeTotali: envs.length,
+      envelope7gg: envs.filter((e) => e.createdAt >= ora - 7 * 86400000).length,
+      envelopeComplete: envs.filter((e) => e.status === 'completa').length,
+      ultimaAttivita: envs.length ? Math.max.apply(null, envs.map((e) => e.createdAt)) : null
+    };
+  });
+  return sendJson(res, 200, {
+    ok: true,
+    aziende,
+    webhook: Object.assign({ inCoda: saasWebhookQueue.size() }, webhookStats),
+    inviti: inviteStore.sizes(),
+    storage: Object.assign(signedStore.sizes(), { modelli: modelStore.list().length, envelope: saasEnvelopes.sizes().envelopes }),
+    email: emailStats
+  });
+}
+
 async function handleGestioneDocumenti(req, res) {
   if (!accessOk(req, res)) return;
-  return sendJson(res, 200, { ok: true, documenti: signedStore.list() });
+  /* Timeline per firmatario: l'ordine e lo stato arrivano dall'invio (le
+   * "parti" dell'envelope), cosi' la dashboard mostra chi deve ancora firmare
+   * senza indovinare dal conteggio. */
+  const documenti = signedStore.list().map((d) => {
+    const env = saasEnvelopes.byDoc(d.doc);
+    const firme = d.firme || [];
+    let parti;
+    if (env) {
+      parti = env.signers.map((s) => ({ email: s.email, stato: s.status === 'firmato' ? 'firmata' : 'in_attesa', firmatoIl: s.signedAt || null }));
+    } else {
+      parti = firme.map((f) => ({ email: f.email, stato: 'firmata', firmatoIl: f.il || null }))
+        .concat(Array.from({ length: Math.max(0, (d.totale || 0) - firme.length) }, () => ({ email: '', stato: 'in_attesa', firmatoIl: null })));
+    }
+    return Object.assign({}, d, { parti });
+  });
+  return sendJson(res, 200, { ok: true, documenti });
 }
 
 /* ─── Spinta al professionista (flusso v1) ───
@@ -1013,6 +1060,7 @@ async function handleSaasCreate(req, res) {
   const created = saasEnvelopes.create(v, { partnerId: auth.partnerId, tokens, urls });
   if (!created.ok) return sendJson(res, 409, { ok: false, error: created.error });
   salvaEnvelopes();
+  saasWebhookDispatch(created.envelope, 'envelope.creata');
   console.log('SaaS: envelope ' + created.envelope.id + ' creata da ' + auth.partnerId + ' (' + v.signers.length + ' firmatari, ' + v.name + ')');
   return sendJson(res, 200, { ok: true, envelope: created.envelope, signers: v.signers.map((email) => ({ email, url: urls[email] })) });
 }
@@ -2091,7 +2139,17 @@ function saasAuthOk(req, res) {
 
 /* Coda webhook con retry: un callback perso non perde la notifica, ritenta
  * con backoff (1 min, 5 min, 30 min) finche' la piattaforma risponde 2xx. */
-const saasWebhookQueue = saas.createWebhookQueue({});
+/* Osservabilita delle consegne webhook: il coda segnala ogni tentativo e qui
+ * teniamo i contatori e l'ultimo esito per la console di amministrazione. */
+const webhookStats = { consegnati: 0, falliti: 0, scartati: 0, ultimo: null };
+const saasWebhookQueue = saas.createWebhookQueue({
+  onEsito(info) {
+    if (info.ok) webhookStats.consegnati += 1;
+    else if (info.motivo === 'url' || info.motivo === 'protocollo') webhookStats.scartati += 1;
+    else webhookStats.falliti += 1;
+    webhookStats.ultimo = { evento: info.evento, envelopeId: info.envelopeId, ok: info.ok, motivo: info.motivo, status: info.status, tentativi: info.tentativi, esitoIl: info.esitoIl };
+  }
+});
 function saasWebhookDispatch(envelope, event) {
   const partner = saasPartners.get(envelope.partnerId);
   if (!envelope.callbackUrl || !partner || !partner.webhookSecret) return;
@@ -3091,6 +3149,21 @@ async function handleChatElimina(req, res) {
   return sendJson(res, 200, { ok: true, kicked: esito.kicked });
 }
 
+/* Wrapper con contatori per la console: ogni invio incrementa le statistiche
+ * (successo o errore) senza toccare i punti di chiamata. */
+async function sendEmail(mail) {
+  try {
+    const out = await sendEmailInvio(mail);
+    emailStats.inviate += 1;
+    return out;
+  } catch (err) {
+    emailStats.errori += 1;
+    emailStats.ultimoErrore = String(err.message || err).slice(0, 200);
+    emailStats.ultimoErroreIl = Date.now();
+    throw err;
+  }
+}
+
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,
@@ -3101,7 +3174,10 @@ const transporter = nodemailer.createTransport({
 /* Invio email unico: con BREVO_API_KEY passa dall'API HTTPS di Brevo, altrimenti
  * dal trasporto SMTP classico. Accetta i messaggi nel formato nodemailer
  * { from, to, subject, text, html?, attachments? } e ritorna { messageId }. */
-async function sendEmail(mail) {
+/* Contatori email per la console di amministrazione: il trasporto puo' fallire
+ * (Brevo giu', SMTP irraggiungibile) e senza contatori l'errore resta solo nei log. */
+const emailStats = { inviate: 0, errori: 0, ultimoErrore: null, ultimoErroreIl: null };
+async function sendEmailInvio(mail) {
   if (!BREVO_API_KEY) return transporter.sendMail(mail);
   const bareEmail = (s) => {
     const m = /<([^>]+)>/.exec(String(s || ''));
@@ -3489,6 +3565,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/revisioni') {
     return handleGestioneRevisioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/osservabilita') {
+    return handleGestioneOsservabilita(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/servizio-revisione' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneServizioRevisione(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

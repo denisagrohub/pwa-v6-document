@@ -191,6 +191,17 @@
     .laterale:hover .voce-testo, .laterale:hover .laterale-titolo .nome { opacity: 1; }
     .testa, .contenuto { margin-left: 76px; }
   }
+  .timeline { margin-top: 6px; }
+  .tl-passi { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+  .tl-passo { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border: 1px solid var(--bordo, #d8dbe0); border-radius: 999px; font-size: 12.5px; color: #5a6472; background: #fff; }
+  .tl-punto { width: 9px; height: 9px; border-radius: 50%; background: #c7ccd4; flex: 0 0 auto; }
+  .tl-passo.fatto { color: #1d7a46; border-color: #bfe3cd; background: #f2fbf5; }
+  .tl-passo.fatto .tl-punto { background: #2ba05f; }
+  .tl-frecchia { color: #a8b0ba; font-size: 12px; }
+  .onboard { border: 1px solid #cfd6e0; border-radius: 12px; padding: 16px 18px; margin-bottom: 18px; background: linear-gradient(180deg, #f8fafc, #f2f5f9); }
+  .onboard ol { margin: 10px 0 0; padding-left: 22px; }
+  .onboard li { margin: 6px 0; }
+  .onboard .fatto { color: #1d7a46; }
   @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } .finestra { padding: 16px 14px 22px; } }
 </style>
 </head>
@@ -232,6 +243,15 @@
     <button class="btn ghost" id="btn-indietro" type="button" style="display:none">← Torna alla panoramica</button>
 
     <section id="sec-panoramica">
+      <div class="onboard nascosto" id="onboard">
+        <strong>🚀 Inizia con V6 Sign in 3 passi</strong>
+        <ol>
+          <li data-passo="modello">Carica un modello PDF nella <a href="#libreria">libreria</a>.</li>
+          <li data-passo="invio">Invialo in firma: scegli le parti, assegna i campi, il sistema gestisce le email.</li>
+          <li data-passo="servizio">Quando serve, attiva il <a href="#servizio">servizio di revisione professionale</a> (opzionale).</li>
+        </ol>
+        <button class="btn mini ghost" id="onboard-chiudi" type="button" style="margin-top:10px">Ho capito, nascondi</button>
+      </div>
       <section class="kpi-grid" id="kpi-grid" aria-label="KPI documenti"></section>
       <section id="allerte" aria-label="Avvisi di scadenza"></section>
     </section>
@@ -436,12 +456,11 @@
       return ka - kb || (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0);
     });
     ordinati.forEach(function (d) {
-      var nomi = (d.firme || []).map(function (f) { return esc(f.email); }).join(', ') || 'nessun firmatario ancora';
       var riga = document.createElement('div');
       riga.className = 'riga';
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(d.name || 'Documento senza nome') + '</strong>' +
-        '<span class="dettaglio">Firmano: ' + nomi + '</span>' +
+        timelineFirmatari(d) +
         '<span class="dettaglio">Inviato il ' + fmtDate(d.aggiuntoIl) + ' · scade il ' + fmtDate(d.scadenza) + '</span></div>' +
         '<div class="azioni">' + badgeStatoDocumento(d) +
         (d.finale ? '<button class="btn mini" type="button">⬇️ Scarica firmato</button>' : '') + '</div>';
@@ -449,6 +468,23 @@
       if (btn) btn.addEventListener('click', function () { scaricaFirmato(d.doc, d.name); });
       wrap.appendChild(riga);
     });
+  }
+
+  /* Timeline di firma: un passo per firmatario nell'ordine di invio, con lo
+   * stato (firmata / in attesa) e la data: si vede a colpo d'occhio a che
+   * step è il documento, come nei software enterprise di firma. */
+  function timelineFirmatari(d) {
+    var parti = d.parti || (d.firme || []).map(function (f) { return { email: f.email, stato: 'firmata', firmatoIl: f.il || null }; });
+    if (!parti.length) return '<span class="dettaglio">Nessun firmatario registrato</span>';
+    var passi = parti.map(function (p) {
+      var firmata = p.stato === 'firmata';
+      var etichetta = p.email || 'firmatario';
+      return '<span class="tl-passo' + (firmata ? ' fatto' : '') + '" title="' + esc(etichetta) + (firmata ? ' — firmato il ' + fmtDate(p.firmatoIl) : ' — in attesa') + '">' +
+        '<span class="tl-punto"></span>' + esc(etichetta.length > 22 ? etichetta.slice(0, 21) + '…' : etichetta) +
+        (firmata ? ' · ' + fmtDate(p.firmatoIl) : '') + '</span>';
+    }).join('<span class="tl-frecchia">→</span>');
+    var rimasti = parti.filter(function (p) { return p.stato !== 'firmata'; }).length;
+    return '<div class="timeline"><span class="dettaglio">' + (parti.length - rimasti) + '/' + parti.length + ' firme' + (rimasti ? ' · mancano ' + rimasti : ' · completa') + '</span><div class="tl-passi">' + passi + '</div></div>';
   }
 
   function renderRevisioni() {
@@ -930,6 +966,7 @@
     renderRevisioni();
     renderServizio();
     renderMieApi();
+    aggiornaOnboarding();
   }
 
   /* ── Operazioni ─────────────────────────────────────────── */
@@ -1088,6 +1125,30 @@
     $('btn-servizio-toggle').addEventListener('click', toggleServizio);
   }
 
+  /* Onboarding: checklist a 3 passi per l'azienda appena registrata, visibile
+   * finche' libreria e archivio sono vuoti; ogni passo si spunta da solo. */
+  function aggiornaOnboarding() {
+    var box = $('onboard');
+    if (!box) return;
+    var chiuso = false;
+    try { chiuso = localStorage.getItem('v6-sign-onboard-chiuso') === '1'; } catch (_) { /* ignora */ }
+    var vuota = !modelli.length && !documenti.length;
+    box.classList.toggle('nascosto', !vuota || chiuso);
+    if (box.classList.contains('nascosto')) return;
+    var segni = { modello: modelli.length > 0, invio: documenti.length > 0, servizio: servizioOn };
+    box.querySelectorAll('li[data-passo]').forEach(function (li) {
+      var fatto = segni[li.getAttribute('data-passo')];
+      li.classList.toggle('fatto', !!fatto);
+      var spunta = li.querySelector('.spunta');
+      if (!spunta) {
+        spunta = document.createElement('span');
+        spunta.className = 'spunta';
+        li.insertBefore(spunta, li.firstChild);
+      }
+      spunta.textContent = fatto ? '✅ ' : '';
+    });
+  }
+
   function toggleServizio() {
     stato(servizioOn ? '⏳ Disattivo il servizio…' : '⏳ Attivo il servizio…');
     richiedi('/api/app/gestione/servizio-revisione', {
@@ -1125,6 +1186,10 @@
   $('btn-crea-api').addEventListener('click', creaChiaveApi);
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
+  $('onboard-chiudi').addEventListener('click', function () {
+    try { localStorage.setItem('v6-sign-onboard-chiuso', '1'); } catch (_) { /* ignora */ }
+    $('onboard').classList.add('nascosto');
+  });
 
   /* ── Menu laterale: drawer su telefono, rail espandibile su PC ── */
 

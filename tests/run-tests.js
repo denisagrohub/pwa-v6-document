@@ -1195,6 +1195,23 @@ const t22dAsync = (async () => {
   codaUnica.accoda({ url: 'https://x.example/h', body: '2', secret: 's', evento: 'envelope.aggiornata', envelopeId: 'env4' });
   ok(codaUnica.size() === 1, 'webhook: lo stesso evento per la stessa envelope e collassato allultimo stato');
   codaUnica.ferma();
+
+  /* Hook onEsito per la console di amministrazione: ogni tentativo segnala l'esito. */
+  const esiti = [];
+  let nTent = 0;
+  const codaOss = saas.createWebhookQueue({
+    invia: async () => { nTent += 1; return nTent === 1 ? { ok: false, reason: 'timeout' } : { ok: true, status: 200 }; },
+    ritardi: [5],
+    log: () => {},
+    onEsito: (info) => esiti.push(info)
+  });
+  codaOss.accoda({ url: 'https://oss.example/hook', body: '{}', secret: 'v6wh_x', evento: 'envelope.creata', envelopeId: 'env5' });
+  await codaOss._lavora();
+  await codaOss._lavora();
+  ok(esiti.length === 2 && esiti[0].ok === false && esiti[0].motivo === 'timeout' && esiti[1].ok === true && esiti[1].status === 200
+    && esiti[1].evento === 'envelope.creata' && esiti[1].envelopeId === 'env5' && esiti[1].tentativi === 2 && typeof esiti[1].esitoIl === 'number',
+    'webhook: onEsito segnala ogni tentativo (motivo, status, tentativi) per la console');
+  codaOss.ferma();
 })();
 
 console.log('\n[22e] Professionisti, richieste di revisione e billing Stripe');
