@@ -503,6 +503,23 @@ function assert(cond, msg) {
   const auditVer = await req('GET', '/api/app/gestione/audit/verifica', null, tok);
   assert(auditVer.status === 200 && auditVer.json().integrita.ok === true, 'audit: verifica della catena hash -> integra');
 
+  /* [F3] Pagina Sviluppatore: terminale del server, solo amministrazione V6. */
+  const devNoTok = await req('GET', '/api/app/gestione/sviluppatore');
+  assert(devNoTok.status === 401, 'sviluppatore senza token -> 401');
+  const devAz = await req('GET', '/api/app/gestione/sviluppatore', null, tokAz);
+  assert(devAz.status === 403, 'sviluppatore del tenant -> 403 (solo amministrazione V6)');
+  const devOk = await req('GET', '/api/app/gestione/sviluppatore?n=50', null, tok);
+  assert(devOk.status === 200 && devOk.json().ok && Array.isArray(devOk.json().log) && devOk.json().log.length > 0
+    && Number.isFinite(devOk.json().stato.uptimeSec) && String(devOk.json().stato.nodo).startsWith('v'),
+    'sviluppatore: terminale con log del server e stato del processo (uptime, memoria, nodo)');
+  const devErr = await req('GET', '/api/app/gestione/sviluppatore?n=50&errori=1', null, tok);
+  assert(devErr.status === 200 && Array.isArray(devErr.json().log)
+    && devErr.json().log.every((v) => v.livello === 'warn' || v.livello === 'error'),
+    'sviluppatore: filtro errori restituisce solo avvisi ed errori');
+  const devHtml = await req('GET', '/dashboard');
+  assert(devHtml.buf.toString('utf8').includes('sec-sviluppatore') && devHtml.buf.toString('utf8').includes('dev-log'),
+    'dashboard: pagina Sviluppatore con terminale presente');
+
   /* [F] Piu' aziende insieme: ognuna con i suoi dati, nessuna vede quelli
    * delle altre; l'operatore supervisiona tutto. */
   const NUM_AZ = 5;

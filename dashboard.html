@@ -228,6 +228,18 @@
     .kpi strong { font-size: 22px; }
     body.menu-aperto { overflow: hidden; }
   }
+  .terminale {
+    background: #070d1a; border: 1px solid rgba(255,255,255,.12); border-radius: 12px;
+    color: #c8d6e5; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 14px; margin-top: 12px; max-height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  }
+  .terminale .riga-log { display: block; }
+  .terminale .ora { color: #5c6f8a; }
+  .terminale .lv-warn { color: #e6b45c; }
+  .terminale .lv-error { color: #ff7b72; }
+  .terminale .lv-log { color: #c8d6e5; }
+  .dev-stato { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; }
+  .dev-filtri { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
   @media (max-width: 560px) { .testa { padding: 16px; } .contenuto { padding: 20px 14px 50px; } .finestra { padding: 16px 14px 22px; } }
   @supports (padding: max(0px)) { .laterale { padding-bottom: max(18px, env(safe-area-inset-bottom)); } }
 </style>
@@ -243,6 +255,7 @@
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
     <button class="voce-laterale" data-vai="sec-impostazioni" type="button" id="voce-impostazioni" style="display:none"><span class="ico">⚙️</span><span class="voce-testo">Impostazioni</span></button>
     <button class="voce-laterale" data-vai="sec-sistema" type="button" id="voce-sistema"><span class="ico">🖥️</span><span class="voce-testo">Sistema</span></button>
+    <button class="voce-laterale" data-vai="sec-sviluppatore" type="button" id="voce-sviluppatore"><span class="ico">🧑‍💻</span><span class="voce-testo">Sviluppatore</span></button>
     <hr class="laterale-separatore">
     <button class="voce-laterale" id="menu-invia" type="button"><span class="ico">📤</span><span class="voce-testo">Invia documento</span></button>
     <button class="voce-laterale" id="menu-aggiorna" type="button"><span class="ico">🔄</span><span class="voce-testo">Aggiorna dati</span></button>
@@ -325,6 +338,23 @@
       <div class="intestazione"><h2>⚙️ Impostazioni</h2></div>
       <p class="vuoto">I dati della tua azienda, il tuo piano e come vuoi ricevere i documenti completati. Le sezioni operative (chiavi API, servizio di revisione) restano nelle loro pagine.</p>
       <div id="box-impostazioni"></div>
+    </section>
+
+    <section class="sezione" id="sec-sviluppatore">
+      <div class="intestazione">
+        <h2>🧑‍💻 Sviluppatore</h2>
+        <div style="display:flex;gap:6px">
+          <button class="btn mini" id="dev-ricarica" type="button">🔄 Ricarica</button>
+          <button class="btn mini ghost" id="dev-pausa" type="button">⏸ Pausa</button>
+        </div>
+      </div>
+      <p class="vuoto">Terminale del server: log in tempo reale, avvisi, errori e stato del processo. Sola lettura — il registro circolare vive in memoria e riparte vuoto a ogni riavvio (il log persistente resta quello della piattaforma).</p>
+      <div class="dev-stato dettaglio" id="dev-stato"></div>
+      <div class="dev-filtri">
+        <button class="btn mini" id="dev-tutti" type="button">Tutto</button>
+        <button class="btn mini ghost" id="dev-errori" type="button">Solo avvisi ed errori</button>
+      </div>
+      <pre class="terminale" id="dev-log" aria-live="polite">⏳ Collego il terminale…</pre>
     </section>
 
     <section class="sezione" id="sec-sistema">
@@ -1359,6 +1389,52 @@
       } });
   }
 
+  /* Pagina Sviluppatore: terminale del server (solo amministrazione V6).
+   * Auto-aggiornamento ogni 5 secondi, pausa manuale, filtro problemi. */
+  var devPausa = false, devErrori = false, devTimer = null;
+  function caricaSviluppatore() {
+    richiedi('/api/app/gestione/sviluppatore?n=300' + (devErrori ? '&errori=1' : ''))
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Terminale non disponibile');
+        var st = data.stato || {};
+        var statoBox = $('dev-stato');
+        if (statoBox) {
+          var up = st.uptimeSec >= 86400 ? Math.floor(st.uptimeSec / 86400) + 'g ' + Math.floor((st.uptimeSec % 86400) / 3600) + 'h'
+            : st.uptimeSec >= 3600 ? Math.floor(st.uptimeSec / 3600) + 'h ' + Math.floor((st.uptimeSec % 3600) / 60) + 'm'
+            : Math.floor(st.uptimeSec / 60) + 'm ' + (st.uptimeSec % 60) + 's';
+          statoBox.innerHTML = '<span>\u23F1 Uptime: <strong>' + esc(up) + '</strong></span>' +
+            '<span>\u{1F4BE} Memoria: <strong>' + esc(st.memoriaMb) + ' MB</strong> (heap ' + esc(st.heapMb) + ' MB)</span>' +
+            '<span>\u2699 Node ' + esc(st.nodo) + '</span>' +
+            '<span>\u{1F9EE} ' + esc(st.voci) + ' righe nel registro (tetto ' + esc(st.tetto) + ')</span>';
+        }
+        var box = $('dev-log');
+        if (!box) return;
+        var vicinaAlFondo = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        box.innerHTML = (data.log || []).map(function (v) {
+          var quando = v.ts ? new Date(v.ts).toLocaleTimeString('it-IT', { hour12: false }) : '--:--:--';
+          var lv = v.livello === 'error' ? 'error' : (v.livello === 'warn' ? 'warn' : 'log');
+          var etichetta = lv === 'error' ? 'ERR ' : (lv === 'warn' ? 'WARN' : 'log');
+          return '<span class="riga-log"><span class="ora">[' + esc(quando) + ']</span> <span class="lv-' + lv + '">' + etichetta + ' ' + esc(v.testo) + '</span></span>';
+        }).join('\n') || 'Nessuna riga nel registro.';
+        if (vicinaAlFondo) box.scrollTop = box.scrollHeight;
+      }); }).catch(function (err) {
+        if (err.message === 'sessione scaduta') return;
+        var box = $('dev-log');
+        if (box) box.textContent = 'Terminale non disponibile: ' + err.message;
+      });
+  }
+  function impostaFiltriDev() {
+    var t = $('dev-tutti'), e = $('dev-errori');
+    if (t) t.className = 'btn mini' + (devErrori ? ' ghost' : '');
+    if (e) e.className = 'btn mini' + (devErrori ? '' : ' ghost');
+  }
+  function avviaDevTimer() {
+    if (devTimer) clearInterval(devTimer);
+    devTimer = setInterval(function () {
+      if (!devPausa && location.hash === '#sviluppatore') caricaSviluppatore();
+    }, 5000);
+  }
+
   function salvaSistema() {
     stato('⏳ Salvo le preferenze di sistema…');
     richiedi('/api/app/gestione/sistema', {
@@ -1552,7 +1628,7 @@
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
-  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema'];
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema', 'sec-sviluppatore'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
     PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
@@ -1564,7 +1640,7 @@
       var sec = document.getElementById(id);
       if (sec) sec.style.display = 'none';
     });
-    ['link-classica', 'link-classica-testa', 'voce-sistema'].forEach(function (id) {
+    ['link-classica', 'link-classica-testa', 'voce-sistema', 'voce-sviluppatore'].forEach(function (id) {
       var el = $(id);
       if (el) el.style.display = 'none';
     });
@@ -1582,6 +1658,7 @@
       v.classList.toggle('attiva', v.getAttribute('data-vai') === id);
     });
     $('btn-indietro').style.display = (id && id !== 'sec-panoramica') ? 'inline-flex' : 'none';
+    if (!TENANT && id === 'sec-sviluppatore') caricaSviluppatore();
     if ($('laterale').classList.contains('aperta')) chiudiMenu();
     window.scrollTo(0, 0);
   }
@@ -1598,6 +1675,27 @@
   });
   window.addEventListener('hashchange', vaiAPagina);
   vaiAPagina();
+
+  if (!TENANT) {
+    var devRic = $('dev-ricarica');
+    if (devRic) devRic.addEventListener('click', function () {
+      devPausa = false;
+      var p = $('dev-pausa');
+      if (p) p.textContent = '\u23F8 Pausa';
+      caricaSviluppatore();
+    });
+    var devPa = $('dev-pausa');
+    if (devPa) devPa.addEventListener('click', function () {
+      devPausa = !devPausa;
+      devPa.textContent = devPausa ? '\u25B6 Riprendi' : '\u23F8 Pausa';
+    });
+    var devTu = $('dev-tutti');
+    if (devTu) devTu.addEventListener('click', function () { devErrori = false; impostaFiltriDev(); caricaSviluppatore(); });
+    var devEr = $('dev-errori');
+    if (devEr) devEr.addEventListener('click', function () { devErrori = true; impostaFiltriDev(); caricaSviluppatore(); });
+    impostaFiltriDev();
+    avviaDevTimer();
+  }
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();

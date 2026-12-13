@@ -1866,6 +1866,26 @@ const auditD = auditMod.createAudit({ load: [], save: () => {}, clock: () => aud
 for (let i = 0; i < 12; i++) auditD.append('attore', 'evento-' + i, null);
 ok(auditD.totale() === 5 && auditD.verifica().ok === true, 'audit: tetto max voci rispettato con catena integra');
 
+/* Registro sviluppatore (console circolare in memoria). */
+const devlogMod = require('../server/app-devlog.js');
+{
+  const logOriginale = console.log, warnOriginale = console.warn, errorOriginale = console.error;
+  const devlogT = devlogMod.install({ max: 5 });
+  console.log('riga informativa');
+  console.warn('primo avviso');
+  console.error(new Error('errore di prova'));
+  const vociT = devlogT.ultime(50);
+  ok(vociT.length === 3 && vociT[0].livello === 'log' && vociT[2].livello === 'error', 'devlog: i tre livelli arrivano nel registro con timestamp');
+  ok(vociT[2].testo.includes('errore di prova'), 'devlog: gli Error vengono registrati col messaggio');
+  ok(devlogT.ultime(50, true).every((v) => v.livello !== 'log'), 'devlog: filtro problemi esclude i log informativi');
+  for (let i = 0; i < 10; i++) console.log('riempimento-' + i);
+  ok(devlogT.totale() === 5 && devlogT.ultime(50)[4].testo.includes('riempimento-9'), 'devlog: tetto circolare rispettato (ultime 5 righe)');
+  const statoT = devlogT.stato();
+  ok(Number.isFinite(statoT.uptimeSec) && statoT.nodo.startsWith('v') && Number.isFinite(statoT.memoriaMb), 'devlog: stato del processo (uptime, nodo, memoria)');
+  devlogT.disinstalla();
+  ok(console.log === logOriginale && console.warn === warnOriginale && console.error === errorOriginale, 'devlog: disinstalla ripristina la console originale');
+}
+
 /* TSA RFC 3161 (async, TSA finta su loopback). */
 const p2Async = (async () => {
   const tsaMod = require('../server/app-tsa.js');

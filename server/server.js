@@ -19,6 +19,7 @@ const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
 const tsa = require('./app-tsa.js');
+const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 
 const PORT = process.env.PORT || 8787;
@@ -616,6 +617,17 @@ async function handleAuditVerifica(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
   return sendJson(res, 200, { ok: true, integrita: audit.verifica() });
+}
+
+/* Pagina Sviluppatore: il terminale del server (log circolare + stato del
+ * processo), sola lettura e solo per l'amministrazione V6. */
+async function handleSviluppatore(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const q = new URL(req.url, 'http://x').searchParams;
+  const n = Number(q.get('n')) || 200;
+  const soloErrori = q.get('errori') === '1';
+  return sendJson(res, 200, { ok: true, stato: devlog.stato(), log: devlog.ultime(n, soloErrori) });
 }
 
 /* 2FA self-service: attivazione con QR (segreto mostrato una volta), conferma
@@ -4218,6 +4230,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/audit/verifica') {
     return handleAuditVerifica(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/sviluppatore') {
+    return handleSviluppatore(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/totp') {
     return handleTotpStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
