@@ -50,12 +50,26 @@
     <div id="v6-offline" class="v6-offline" role="status" hidden>⚠️ Sei offline: la console richiede la rete. Riprova quando la connessione torna.</div>
     <section id="login" class="card">
       <h2>Accesso gestore</h2>
-      <form id="login-form">
-        <label for="login-chiave">Chiave amministratore</label>
-        <input type="password" id="login-chiave" placeholder="V6_ATTEND_ADMIN_KEY" autocomplete="off" aria-describedby="login-esito">
-        <button id="login-invia" type="submit">Entra</button>
+      <p class="muto">Con la tua email autorizzata: ti mandiamo un codice a 6 cifre.</p>
+      <form id="login-email-form">
+        <label for="login-email">Email del gestore</label>
+        <input type="email" id="login-email" autocomplete="email" required>
+        <button id="login-email-invia" type="submit">Invia il codice</button>
+      </form>
+      <form id="login-codice-form" class="nascosto" style="margin-top:10px">
+        <label for="login-codice">Codice a 6 cifre</label>
+        <input type="text" id="login-codice" inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-describedby="login-esito">
+        <button id="login-codice-invia" type="submit">Entra</button>
       </form>
       <div id="login-esito" role="status" aria-live="polite"></div>
+      <details style="margin-top:14px">
+        <summary class="muto">Chiave amministratore (per script e automazioni)</summary>
+        <form id="login-form" style="margin-top:10px">
+          <label for="login-chiave">Chiave amministratore</label>
+          <input type="password" id="login-chiave" placeholder="V6_ATTEND_ADMIN_KEY" autocomplete="off" aria-describedby="login-esito">
+          <button id="login-invia" type="submit">Entra con la chiave</button>
+        </form>
+      </details>
     </section>
 
     <section id="pannello" class="nascosto">
@@ -181,6 +195,43 @@
       }
     });
 
+    /* Accesso email + codice: la via del gestore. */
+    var emailGestore = '';
+    $('login-email-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      emailGestore = $('login-email').value.trim().toLowerCase();
+      if (!emailGestore) { esito($('login-esito'), 'Inserisci la tua email.', 'errore'); return; }
+      var b = $('login-email-invia'); b.disabled = true;
+      fetch('/api/v1/attend/admin/accesso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailGestore }) })
+        .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+        .then(function (r) {
+          b.disabled = false;
+          if (!r.j.ok) { esito($('login-esito'), r.j.error || 'Invio del codice non riuscito.', 'errore'); return; }
+          esito($('login-esito'), 'Codice inviato a ' + emailGestore + ' (vale ' + (r.j.ttlMin || 10) + ' minuti).', 'ok');
+          mostra($('login-codice-form'), true);
+          $('login-codice').focus();
+        })
+        .catch(function () { b.disabled = false; esito($('login-esito'), 'Rete non disponibile: riprova.', 'errore'); });
+    });
+    $('login-codice-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var codice = $('login-codice').value.trim();
+      if (!codice) { esito($('login-esito'), 'Inserisci il codice ricevuto.', 'errore'); return; }
+      var b = $('login-codice-invia'); b.disabled = true;
+      fetch('/api/v1/attend/admin/accesso/verifica', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailGestore, codice: codice }) })
+        .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+        .then(function (r) {
+          b.disabled = false;
+          if (!r.j.ok) { esito($('login-esito'), r.j.error || 'Codice non valido o scaduto.', 'errore'); return; }
+          CHIAVE = r.j.token;
+          sessionStorage.setItem('v6at-admin', CHIAVE);
+          esito($('login-esito'), '', 'ok');
+          carica();
+        })
+        .catch(function () { b.disabled = false; esito($('login-esito'), 'Rete non disponibile: riprova.', 'errore'); });
+    });
+
+    /* Chiave admin: la via delle automazioni. */
     $('login-form').addEventListener('submit', function (e) {
       e.preventDefault();
       CHIAVE = $('login-chiave').value.trim();
