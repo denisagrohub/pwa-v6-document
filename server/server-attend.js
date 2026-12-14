@@ -132,6 +132,8 @@ function salvaPartner() {
 }
 partnerStore.hydrate(persist.leggiJsonCifrato(PARTNER_FILE) || []);
 
+const pushAttend = require('./app-attend-push.js');
+
 const IMPOSTAZIONI_FILE = 'v6-attend-impostazioni.json';
 const impostazioni = attendSaas.createImpostazioniStore();
 impostazioni.hydrate(persist.leggiJsonCifrato(IMPOSTAZIONI_FILE) || null);
@@ -506,6 +508,16 @@ function inviaWebhook(sessione, evento, extra) {
 function scrutaEInvia() {
   try {
     const esito = engine.scruta();
+    /* Notifiche Web Push ai corsisti: sessione attiva e checkpoint aperto.
+     * Fire-and-forget: la consegna non deve bloccare lo scanner. */
+    for (const a of esito.attivazioni) {
+      const s = store.get(a.id);
+      if (s) void pushAttend.inviaASessione(process.env, s, 'Il corso è iniziato', 'Sei in aula? Rispondi ai checkpoint nell\'app V6 Attend.', '/attend');
+    }
+    for (const a of esito.aperti) {
+      const s = store.get(a.sessioneId);
+      if (s) void pushAttend.inviaASessione(process.env, s, 'Checkpoint ' + a.checkpoint + ' aperto', 'Hai tempo fino alle ' + new Date(a.scadenzaTs).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) + ': apri l\'app e rispondi.', '/attend');
+    }
     for (const allarme of esito.allarmi) {
       const s = store.get(allarme.sessioneId);
       if (s) inviaWebhook(s, 'checkpoint.mancato', { checkpoint: allarme.checkpoint, corsisti: allarme.corsisti });
@@ -1159,6 +1171,12 @@ async function route(req, res) {
     return sendJson(res, 201, { ok: true, create, scarti }, cors);
   }
 
+  /* ---------- Chiave VAPID pubblica per la PWA corsista ---------- */
+  if (req.method === 'GET' && percorso === '/api/v1/attend/push/chiave') {
+    const k = pushAttend.chiavePubblica(process.env);
+    return sendJson(res, k ? 200 : 503, k ? { ok: true, publicKey: k } : { ok: false, codice: 'push_non_configurato', error: 'Notifiche push non configurate sul server' }, cors);
+  }
+
   /* ---------- Endpoint docente (token PWA, firme del registro) ---------- */
   const mDocente = /^\/api\/v1\/attend\/docente\/([A-Za-z0-9_-]+)\/(firma|sfida)$/.exec(percorso);
   if (mDocente && req.method === 'POST') {
@@ -1178,7 +1196,7 @@ async function route(req, res) {
   }
 
   /* ---------- Endpoint corsista (token PWA) ---------- */
-  const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza|\/credenziale|\/firma)?$/.exec(percorso);
+  const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza|\/credenziale|\/firma|\/push)?$/.exec(percorso);
   if (mCorsista) {
     const limitato = limita(req, res, rateCorsista);
     if (limitato) return limitato;
@@ -1210,6 +1228,13 @@ async function route(req, res) {
       try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
       catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
       const r = engine.firmaRegistroCorsista(token, corpo.momento);
+      return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
+    }
+    if (req.method === 'POST' && mCorsista[2] === '/push') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 16 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
+      const r = engine.registraPushCorsista(token, corpo.abbonamento || corpo);
       return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
     }
   }

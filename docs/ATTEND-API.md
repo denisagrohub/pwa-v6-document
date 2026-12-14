@@ -260,6 +260,47 @@ corsista, flag UP+UV, contatore firma monotono (anti-clone), firma su
 
 La sfida viene consumata alla prima evidenza accettata: niente replay.
 
+### POST /api/v1/attend/corsista/:token/push
+
+Registra l'abbonamento Web Push del dispositivo per ricevere gli avvisi
+("il corso è iniziato", "checkpoint N aperto"). Corpo:
+
+```json
+{
+  "abbonamento": {
+    "endpoint": "https://fcm.googleapis.com/fcm/send/…",
+    "keys": { "p256dh": "…", "auth": "…" }
+  }
+  // oppure l'abbonamento direttamente come oggetto di primo livello
+}
+```
+
+Il token deve appartenere a una sessione ancora aperta; tetto di **3
+dispositivi** per corsista, dedupe per `endpoint` (riregistrarsi aggiorna le
+chiavi senza consumare posti). Errori: `400 abbonamento_non_valido`,
+`400 troppi_dispositivi`.
+
+### GET /api/v1/attend/push/chiave
+
+Pubblica: ritorna `{ "ok": true, "publicKey": "…" }` (chiave VAPID da
+passare a `pushManager.subscribe`) oppure `503 {"error":"push_non_configurato"}`
+se le chiavi non sono impostate.
+
+## Notifiche push (Web Push)
+
+Lo scanner che gira ogni minuto, quando apre un checkpoint o avvia la
+sessione, spinta una notifica a tutti i dispositivi registrati dei corsisti
+della sessione (fire-and-forget: un errore di push non blocca lo scanner).
+Gli abbonamenti morti (404/410 dal push service) vengono rimossi
+automaticamente al primo tentativo fallito.
+
+Chiavi VAPID: `V6_ATTEND_VAPID_PUBLIC_KEY` e `V6_ATTEND_VAPID_PRIVATE_KEY`
+(generate con `web-push generate-vapid-keys`); se assenti, fallback sulle
+chiavi della chat `V6CHAT_VAPID_PUBLIC_KEY`/`V6CHAT_VAPID_PRIVATE_KEY`.
+Facoltativo `V6_ATTEND_VAPID_SUBJECT` (es. `mailto:info@v6impresa.it`).
+Senza chiavi la rotta `/push/chiave` risponde 503 e le spinte vengono
+saltate: il servizio resta pienamente funzionante.
+
 ## Webhook verso la piattaforma
 
 | Evento | Quando | Payload extra |
@@ -449,6 +490,8 @@ di integrità inclusa.
 | `V6_ATTEND_FOTO_RETENTION_GIORNI` | giorni di conservazione delle foto dopo la chiusura della sessione (default 90, 0 = retention disattivata) |
 | `V6_ATTEND_VERSIONE` | versione riportata da `/healthz` (facoltativa) |
 | `V6_ATTEND_WEBHOOK_LOOPBACK` | `1` solo nei test: webhook http su 127.0.0.1 |
+| `V6_ATTEND_VAPID_PUBLIC_KEY` / `V6_ATTEND_VAPID_PRIVATE_KEY` | chiavi VAPID per le notifiche Web Push ai corsisti (fallback: `V6CHAT_VAPID_*`) |
+| `V6_ATTEND_VAPID_SUBJECT` | contatto `mailto:` dichiarato al push service (facoltativo) |
 | `V6_ATTEND_ADMIN_KEY` | chiave del gestore proprietario (dashboard admin, listino e partner) |
 | `V6_DATA_DIR` | directory dati persistente (disco Render) |
 | `APP_TOKEN_SECRET` | sorgente della chiave di cifratura dati |
