@@ -52,13 +52,27 @@
   <main>
     <div id="v6-offline" class="v6-offline" role="status" hidden>⚠️ Sei offline: la dashboard richiede la rete. Riprova quando la connessione torna.</div>
     <section id="login" class="card">
-      <h2>Hai già le chiavi? Accedi</h2>
-      <form id="login-form">
-        <label for="login-chiave">Chiave API (v6at_...)</label>
-        <input type="password" id="login-chiave" placeholder="v6at_..." autocomplete="off" aria-describedby="login-esito">
-        <button id="login-invia" type="submit">Entra nella dashboard</button>
+      <h2>Accedi alla dashboard</h2>
+      <p class="muto">Con l'email dell'azienda registrata: ti mandiamo un codice a 6 cifre. Niente password da ricordare, niente chiavi da incollare.</p>
+      <form id="login-email-form">
+        <label for="login-email">Email azienda</label>
+        <input type="email" id="login-email" autocomplete="email" required>
+        <button id="login-email-invia" type="submit">Invia il codice</button>
+      </form>
+      <form id="login-codice-form" class="nascosto" style="margin-top:10px">
+        <label for="login-codice">Codice a 6 cifre</label>
+        <input type="text" id="login-codice" inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-describedby="login-esito">
+        <button id="login-codice-invia" type="submit">Entra nella dashboard</button>
       </form>
       <div id="login-esito" role="status" aria-live="polite"></div>
+      <details style="margin-top:14px">
+        <summary class="muto">Hai una chiave API? (servizio per integrazioni LMS/webhook)</summary>
+        <form id="login-form" style="margin-top:10px">
+          <label for="login-chiave">Chiave API (v6at_...)</label>
+          <input type="password" id="login-chiave" placeholder="v6at_..." autocomplete="off" aria-describedby="login-esito">
+          <button id="login-invia" type="submit">Entra con la chiave</button>
+        </form>
+      </details>
     </section>
 
     <section id="pannello" class="nascosto">
@@ -203,6 +217,43 @@
       }).join('');
     }
 
+    /* Accesso email + codice: la via delle persone. */
+    var emailLogin = '';
+    $('login-email-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      emailLogin = $('login-email').value.trim().toLowerCase();
+      if (!emailLogin) { esito($('login-esito'), 'Inserisci l\u2019email dell\u2019azienda.', 'errore'); return; }
+      var b = $('login-email-invia'); b.disabled = true;
+      fetch('/api/v1/attend/dashboard/accesso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailLogin }) })
+        .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+        .then(function (r) {
+          b.disabled = false;
+          if (!r.j.ok) { esito($('login-esito'), r.j.error || 'Invio del codice non riuscito.', 'errore'); return; }
+          esito($('login-esito'), 'Codice inviato a ' + emailLogin + ': controlla la posta (vale ' + (r.j.ttlMin || 10) + ' minuti).', 'ok');
+          mostra($('login-codice-form'), true);
+          $('login-codice').focus();
+        })
+        .catch(function () { b.disabled = false; esito($('login-esito'), 'Rete non disponibile: riprova.', 'errore'); });
+    });
+    $('login-codice-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var codice = $('login-codice').value.trim();
+      if (!codice) { esito($('login-esito'), 'Inserisci il codice ricevuto.', 'errore'); return; }
+      var b = $('login-codice-invia'); b.disabled = true;
+      fetch('/api/v1/attend/dashboard/accesso/verifica', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailLogin, codice: codice }) })
+        .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+        .then(function (r) {
+          b.disabled = false;
+          if (!r.j.ok) { esito($('login-esito'), r.j.error || 'Codice non valido o scaduto.', 'errore'); return; }
+          CHIAVE = r.j.token;
+          sessionStorage.setItem('v6at-dash', CHIAVE);
+          esito($('login-esito'), '', 'ok');
+          carica();
+        })
+        .catch(function () { b.disabled = false; esito($('login-esito'), 'Rete non disponibile: riprova.', 'errore'); });
+    });
+
+    /* Chiave API: la via delle integrazioni (LMS, webhook). */
     $('login-form').addEventListener('submit', function (e) {
       e.preventDefault();
       CHIAVE = $('login-chiave').value.trim();

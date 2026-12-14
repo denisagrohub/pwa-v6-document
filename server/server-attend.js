@@ -31,6 +31,8 @@ const ingress = require('./app-attend-ingress.js');
 const attendSaas = require('./app-attend-saas.js');
 const persist = require('./store-persist.js');
 const ratelimit = require('./app-ratelimit.js');
+const auth = require('./app-auth.js');
+const login = require('./app-login.js');
 
 const PORT = Number(process.env.PORT || 8790);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -157,13 +159,16 @@ const stripeBilling = saas.createStripeBilling({
  * impostazioni del listino e la vista dei partner. */
 const ADMIN_KEY = (process.env.V6_ATTEND_ADMIN_KEY || '').trim();
 function autenticaAdmin(req) {
-  if (!ADMIN_KEY) return { ok: false, stato: 503, error: 'Amministrazione non configurata (V6_ATTEND_ADMIN_KEY)' };
+  if (!ADMIN_KEY && !process.env.V6_ATTEND_ADMIN_EMAIL) return { ok: false, stato: 503, error: 'Amministrazione non configurata (V6_ATTEND_ADMIN_KEY o V6_ATTEND_ADMIN_EMAIL)' };
   const h = String(req.headers.authorization || '');
   const key = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-  if (!key || !ADMIN_KEY || key.length !== ADMIN_KEY.length || !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_KEY))) {
-    return { ok: false, stato: 401, error: 'Chiave amministratore non valida' };
-  }
-  return { ok: true };
+  if (!key) return { ok: false, stato: 401, error: 'Chiave amministratore non valida' };
+  /* Chiave admin (per script e automazioni). */
+  if (ADMIN_KEY && key.length === ADMIN_KEY.length && crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_KEY))) return { ok: true };
+  /* Token sessione del login email del gestore: soggetto dedicato. */
+  const v = auth.verifyToken(key, process.env.APP_TOKEN_SECRET || '');
+  if (v.ok && v.sub === 'attend-gestore') return { ok: true };
+  return { ok: false, stato: 401, error: 'Chiave amministratore non valida' };
 }
 
 /* ---------- Osservabilita' e hardening ----------
@@ -198,6 +203,17 @@ function limita(req, res, limiter) {
   return true;
 }
 
+/* Accesso delle persone alla dashboard: email + codice a 6 cifre (come
+ * My V6 Sign). La chiave API resta lo strumento delle integrazioni
+ * (LMS, Zoom/ICS), non il login dell'azienda. Il token sessione che
+ * nasce dal codice vale come Bearer su tutte le rotte dashboard. */
+const rateAccesso = ratelimit.createRateLimit({ max: leggiRateEnv('V6_ATTEND_RATE_ACCESSO', 10), finestraMs: 600000 });
+const emailCodeStore = login.createEmailCodeStore({
+  ttlMs: Math.max(1, Number(process.env.APP_LOGIN_CODE_TTL_MIN) || 10) * 60000
+});
+let emailSender = null;
+function setEmailSender(fn) { emailSender = typeof fn === 'function' ? fn : null; }
+
 /* Unifica i partner dell'env (enterprise implicito, nessuna limitazione di
  * profilo) con quelli registrati (piano/profilo/quote dallo store). */
 function piattaformaDaAuth(piattaformaAuth) {
@@ -209,7 +225,18 @@ function piattaformaDaAuth(piattaformaAuth) {
 function autenticaPiattaforma(req) {
   const h = String(req.headers.authorization || '');
   const key = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-  if (!key.startsWith(attend.API_KEY_PREFIX)) return { ok: false, stato: 401, error: 'Chiave piattaforma mancante o malformata (Bearer v6at_...)' };
+  if (!key.startsWith(attend.API_KEY_PREFIX)) {
+    /* Non e' una chiave API: puo' essere il token sessione del login email. */
+    const v = auth.verifyToken(key, process.env.APP_TOKEN_SECRET || '');
+    if (v.ok && v.sub) {
+      const rec = partnerStore.get(v.sub);
+      if (rec && rec.stato === 'attiva') {
+        return { ok: true, piattaforma: Object.assign({}, { id: rec.partnerId, keyHash: rec.keyHash, webhookSecret: rec.webhookSecret }, rec, { registrata: true, piano: partnerStore.pianoValido(rec.piano) }) };
+      }
+      return { ok: false, stato: 401, error: 'Sessione non riconosciuta: accedi di nuovo' };
+    }
+    return { ok: false, stato: 401, error: 'Chiave o sessione mancante o malformata (email + codice in dashboard, oppure Bearer v6at_... per le integrazioni)' };
+  }
   const keyHash = saas.sha256hex(key);
   for (const p of piattaforme.values()) {
     if (keyHash === p.keyHash) return { ok: true, piattaforma: piattaformaDaAuth(p) };
@@ -563,6 +590,70 @@ async function route(req, res) {
   }
 
   /* ---------- Dashboard azienda (autenticata con la chiave API) ---------- */
+  /* Accesso email: fase 1, richiesta del codice a 6 cifre. */
+  if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/accesso') {
+    if (limita(req, res, rateAccesso)) return;
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, 16 * 1024)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'Corpo non valido' }, cors); }
+    const email = String((corpo && corpo.email) || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return sendJson(res, 400, { ok: false, error: 'Email non valida' }, cors);
+    }
+    const partner = partnerStore.perEmail(email);
+    if (!partner) {
+      return sendJson(res, 403, { ok: false, error: 'Nessuna azienda registrata con questa email: passa da Registrazione' }, cors);
+    }
+    if (emailCodeStore.pending(email)) {
+      return sendJson(res, 429, { ok: false, error: 'Un codice e gia in viaggio: controlla la posta (e lo spam)' }, cors);
+    }
+    const codice = emailCodeStore.issue(email);
+    if (!codice) return sendJson(res, 500, { ok: false, error: 'Generazione del codice fallita' }, cors);
+    const ttlMin = Math.round(emailCodeStore.ttlMs / 60000);
+    if (process.env.APP_EMAIL_CODE_ECHO === '1') {
+      /* Solo nei test: il codice torna nella risposta invece che via email. */
+      return sendJson(res, 200, { ok: true, inviata: true, ttlMin, codiceTest: codice }, cors);
+    }
+    if (!emailSender) {
+      return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' }, cors);
+    }
+    try {
+      await emailSender({
+        from: process.env.SMTP_FROM,
+        to: email,
+        subject: 'Codice di accesso V6 Attend',
+        text: 'Il tuo codice di accesso a V6 Attend e: ' + codice + '\n\nVale ' + ttlMin + ' minuti e puo essere usato una sola volta.\nSe non eri tu a richiederlo, ignora questa email.\n\nV6 Impresa'
+      });
+    } catch (_) {
+      return sendJson(res, 503, { ok: false, error: 'Invio del codice non riuscito: riprova tra poco' }, cors);
+    }
+    return sendJson(res, 200, { ok: true, inviata: true, ttlMin }, cors);
+  }
+
+  /* Accesso email: fase 2, verifica del codice e token sessione. */
+  if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/accesso/verifica') {
+    if (limita(req, res, rateAccesso)) return;
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, 16 * 1024)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'Corpo non valido' }, cors); }
+    const email = String((corpo && corpo.email) || '').trim().toLowerCase();
+    const codice = String((corpo && corpo.codice) || '');
+    const partner = partnerStore.perEmail(email);
+    if (!partner || !emailCodeStore.verify(email, codice)) {
+      return sendJson(res, 401, { ok: false, error: 'Codice non valido o scaduto' }, cors);
+    }
+    const giorni = Math.max(1, Number(process.env.APP_TOKEN_DAYS) || 7);
+    const token = auth.signToken(process.env.APP_TOKEN_SECRET || '', giorni, Date.now(), partner.partnerId);
+    audit.append(partner.partnerId, 'accesso_dashboard', { via: 'email', email });
+    return sendJson(res, 200, {
+      ok: true,
+      token,
+      partnerId: partner.partnerId,
+      azienda: partner.azienda,
+      piano: partner.piano
+    }, cors);
+  }
+
   if (percorso === '/api/v1/attend/dashboard' || percorso.startsWith('/api/v1/attend/dashboard/')) {
     const auth = autenticaPiattaforma(req);
     if (!auth.ok) return sendJson(res, auth.stato, { ok: false, error: auth.error }, cors);
@@ -714,6 +805,65 @@ async function route(req, res) {
 
   /* ---------- Dashboard del gestore proprietario ----------
    * Listino (piani, quote, prezzi), partner registrati, revoca. */
+  /* Accesso email del gestore (stesso modello della dashboard azienda).
+   * L'email autorizzata e' in V6_ATTEND_ADMIN_EMAIL; la chiave admin resta
+   * per script e automazioni. */
+  if (req.method === 'POST' && percorso === '/api/v1/attend/admin/accesso') {
+    if (limita(req, res, rateAccesso)) return;
+    const emailAdmin = String(process.env.V6_ATTEND_ADMIN_EMAIL || '').trim().toLowerCase();
+    if (!emailAdmin) return sendJson(res, 503, { ok: false, error: 'Accesso gestore non configurato (V6_ATTEND_ADMIN_EMAIL)' }, cors);
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, 16 * 1024)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'Corpo non valido' }, cors); }
+    const email = String((corpo && corpo.email) || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return sendJson(res, 400, { ok: false, error: 'Email non valida' }, cors);
+    }
+    if (email !== emailAdmin) {
+      return sendJson(res, 403, { ok: false, error: 'Email non autorizzata per la console gestore' }, cors);
+    }
+    if (emailCodeStore.pending('admin:' + email)) {
+      return sendJson(res, 429, { ok: false, error: 'Un codice e gia in viaggio: controlla la posta (e lo spam)' }, cors);
+    }
+    const codice = emailCodeStore.issue('admin:' + email);
+    if (!codice) return sendJson(res, 500, { ok: false, error: 'Generazione del codice fallita' }, cors);
+    const ttlMin = Math.round(emailCodeStore.ttlMs / 60000);
+    if (process.env.APP_EMAIL_CODE_ECHO === '1') {
+      return sendJson(res, 200, { ok: true, inviata: true, ttlMin, codiceTest: codice }, cors);
+    }
+    if (!emailSender) {
+      return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' }, cors);
+    }
+    try {
+      await emailSender({
+        from: process.env.SMTP_FROM,
+        to: email,
+        subject: 'Codice di accesso console V6 Attend',
+        text: 'Il tuo codice per la console gestore di V6 Attend e: ' + codice + '\n\nVale ' + ttlMin + ' minuti e puo essere usato una sola volta.\nSe non eri tu a richiederlo, ignora questa email.\n\nV6 Impresa'
+      });
+    } catch (_) {
+      return sendJson(res, 503, { ok: false, error: 'Invio del codice non riuscito: riprova tra poco' }, cors);
+    }
+    return sendJson(res, 200, { ok: true, inviata: true, ttlMin }, cors);
+  }
+  if (req.method === 'POST' && percorso === '/api/v1/attend/admin/accesso/verifica') {
+    if (limita(req, res, rateAccesso)) return;
+    const emailAdmin = String(process.env.V6_ATTEND_ADMIN_EMAIL || '').trim().toLowerCase();
+    if (!emailAdmin) return sendJson(res, 503, { ok: false, error: 'Accesso gestore non configurato (V6_ATTEND_ADMIN_EMAIL)' }, cors);
+    let corpo;
+    try { corpo = JSON.parse((await leggiCorpo(req, 16 * 1024)).toString('utf8') || '{}'); }
+    catch (_) { return sendJson(res, 400, { ok: false, error: 'Corpo non valido' }, cors); }
+    const email = String((corpo && corpo.email) || '').trim().toLowerCase();
+    const codice = String((corpo && corpo.codice) || '');
+    if (email !== emailAdmin || !emailCodeStore.verify('admin:' + email, codice)) {
+      return sendJson(res, 401, { ok: false, error: 'Codice non valido o scaduto' }, cors);
+    }
+    const giorni = Math.max(1, Number(process.env.APP_TOKEN_DAYS) || 7);
+    const token = auth.signToken(process.env.APP_TOKEN_SECRET || '', giorni, Date.now(), 'attend-gestore');
+    audit.append('gestore', 'accesso_admin', { via: 'email' });
+    return sendJson(res, 200, { ok: true, token }, cors);
+  }
+
   if (percorso === '/api/v1/attend/admin' || percorso.startsWith('/api/v1/attend/admin/')) {
     const limitato = limita(req, res, rateAdmin);
     if (limitato) return limitato;
@@ -1046,4 +1196,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, route, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit };
+module.exports = { server, route, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit, setEmailSender, emailCodeStore };

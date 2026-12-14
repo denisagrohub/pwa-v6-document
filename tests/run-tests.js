@@ -2002,8 +2002,10 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(pagRegistrazione.includes('#4338ca') && !pagRegistrazione.includes(blu) && !pagRegistrazione.includes(rgbaBlu), 'contratto registrazione: tema indigo, nessun residuo blu legacy');
 
   const pagDashboard = leggiPagina('dashboard-attend.html');
-  ok(conta(pagDashboard, '<form id="login-form">') === 1, 'contratto dashboard-attend: form login presente');
-  ok(conta(pagDashboard, 'type="submit"') === 1, 'contratto dashboard-attend: pulsante submit (Invio funziona)');
+  ok(conta(pagDashboard, 'id="login-form"') === 1, 'contratto dashboard-attend: form login presente');
+  ok(conta(pagDashboard, 'type="submit"') >= 3, 'contratto dashboard-attend: pulsanti submit (Invio funziona)');
+  ok(conta(pagDashboard, 'id="login-email-form"') === 1 && conta(pagDashboard, 'id="login-codice-form"') === 1, 'contratto dashboard-attend: accesso email + codice (la via delle persone)');
+  ok(conta(pagDashboard, 'autocomplete="one-time-code"') === 1 && conta(pagDashboard, '<details') === 1, 'contratto dashboard-attend: OTP autocomplete e chiave API relegata alle integrazioni');
   ok(conta(pagDashboard, 'id="login-esito" role="status" aria-live="polite"') === 1, 'contratto dashboard-attend: esito login aria-live');
   ok(conta(pagDashboard, 'scope="col"') >= 3, 'contratto dashboard-attend: intestazioni tabella con scope=col');
   ok(conta(pagDashboard, 'id="v6-offline"') === 1 && conta(pagDashboard, "addEventListener('offline'") === 1, 'contratto dashboard-attend: banner offline reattivo');
@@ -2011,8 +2013,9 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(pagDashboard.includes('#4338ca') && !pagDashboard.includes(blu) && !pagDashboard.includes(rgbaBlu), 'contratto dashboard-attend: tema indigo, nessun residuo blu legacy');
 
   const pagAdmin = leggiPagina('admin-attend.html');
-  ok(conta(pagAdmin, '<form id="login-form">') === 1, 'contratto admin-attend: form login presente');
-  ok(conta(pagAdmin, 'type="submit"') === 1, 'contratto admin-attend: pulsante submit (Invio funziona)');
+  ok(conta(pagAdmin, 'id="login-form"') === 1, 'contratto admin-attend: form login presente');
+  ok(conta(pagAdmin, 'type="submit"') >= 3, 'contratto admin-attend: pulsanti submit (Invio funziona)');
+  ok(conta(pagAdmin, 'id="login-email-form"') === 1 && conta(pagAdmin, 'autocomplete="one-time-code"') === 1, 'contratto admin-attend: accesso email + codice del gestore');
   ok(conta(pagAdmin, 'id="login-esito" role="status" aria-live="polite"') === 1, 'contratto admin-attend: esito login aria-live');
   ok(conta(pagAdmin, 'id="v6-offline"') === 1 && conta(pagAdmin, "addEventListener('offline'") === 1, 'contratto admin-attend: banner offline reattivo');
   ok(conta(pagAdmin, 'button.rosso') === 1 && conta(pagAdmin, 'data-revoca') === 1, 'contratto admin-attend: azione revoca partner presente');
