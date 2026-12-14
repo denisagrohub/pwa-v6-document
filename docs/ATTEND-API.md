@@ -5,7 +5,12 @@ HR, gestionali) aprono sessioni via API REST con chiave `v6at_`, i corsisti
 rispondono ai checkpoint casuali dalla PWA `attend.html`, gli esiti sono
 firmati HMAC e le evidenze vivono in una catena di hash verificabile.
 
-Base URL del servizio dedicato (Render): `https://<servizio-attend>/`.
+Base URL del servizio: `https://v6-document-api.onrender.com/` — il servizio
+Attend è montato dentro `server.js` (stesso web service Render di V6 Sign e
+V6Chat; lo `/healthz` dedicato resta su `:PORTA` solo se avviato standalone).
+Le pagine canoniche (registrazione, dashboard azienda, gestore, PWA corsista)
+stanno su V6 Impresa (`www.v6impresa.it/attend*`): qui vivono i dati
+(`/api/v1/attend/*`) e le pagine di riserva.
 
 Autenticazione piattaforma: `Authorization: Bearer v6at_...` (env
 `V6_ATTEND_PARTNERS = "id:chiave:webhookSecret[,...]"`; la chiave vive solo

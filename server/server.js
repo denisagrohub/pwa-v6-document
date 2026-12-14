@@ -18,6 +18,16 @@ const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
+/* V6 Attend (stesso servizio Render): le pagine canoniche stanno su
+ * www.v6impresa.it/attend*, ma i dati (/api/v1/attend/*) e le pagine di
+ * riserva passano da qui. Il modulo monta anche lo scanner periodico. */
+const attendSrv = require('./server-attend.js');
+const ATTEND_PAGINE = new Set([
+  '/attend', '/attend.html', '/attend-landing', '/attend-landing.html',
+  '/attend-registrazione', '/attend-registrazione.html',
+  '/admin-attend', '/admin-attend.html',
+  '/dashboard-attend', '/dashboard-attend.html'
+]);
 const tsa = require('./app-tsa.js');
 const pdfpool = require('./app-pdfpool.js');
 const devlog = require('./app-devlog.js').install();
@@ -4726,6 +4736,12 @@ const server = http.createServer((req, res) => {
       res.writeHead(204);
       return res.end();
     }
+  }
+  if (pathname.startsWith('/api/v1/attend/') || ATTEND_PAGINE.has(pathname)) {
+    return attendSrv.route(req, res).catch((e) => {
+      console.error('Attend route: ' + ((e && e.message) || e));
+      try { sendJson(res, 500, { ok: false, error: 'Errore interno' }); } catch (_) { /* chiusa */ }
+    });
   }
   if (req.method === 'GET' && pathname === '/api/health') {
     /* Sweeper dei promemoria call (debrief): girato al piu' ogni 60s a ogni
