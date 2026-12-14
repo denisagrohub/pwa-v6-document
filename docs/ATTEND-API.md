@@ -386,6 +386,21 @@ I piani limitano quote, corsisti per sessione e verifica identità:
 `402 quota_esaurita`, `403 corsisti_oltre_piano`,
 `403 verifica_identita_non_inclusa`.
 
+#### Listino (default, modificabile a runtime dal gestore)
+
+| Piano | Prezzo | Sessioni/mese | Corsisti max | Verifica identità | Sfida numero | Registro audit-ready |
+|---|---|---|---|---|---|---|
+| **Pilota** | **0 €** | 2 | 5 | — | policy libera | sì (marca TSA best-effort) |
+| **Starter** | **39 €/mese** | 20 | 30 | — | policy libera | sì |
+| **Business** | **129 €/mese** | 100 | 100 | ✅ (passkey + liveness) | policy libera | sì |
+| **Enterprise** | **da 499 €/mese** | illimitate | illimitati | ✅ | policy libera | sì + DPIA per-tenant, SLA, whitelabel |
+
+Il prezzo è un **default**: il gestore lo cambia dalle impostazioni della
+dashboard amministrativa (`POST /admin/impostazioni`, campo `prezzoMese`) e
+la modifica vale subito per tutti, senza riavvio. Il checkout Stripe usa i
+price ID `STRIPE_PRICE_STARTER|BUSINESS|ENTERPRISE`; senza `STRIPE_SECRET_KEY`
+il cambio piano resta manuale dall'admin.
+
 Il canale NON si sceglie alla registrazione: si sceglie (e si cambia) dopo,
 dalla dashboard azienda. La registrazione e' generica e vale per entrambi
 i profili.

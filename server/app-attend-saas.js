@@ -30,10 +30,10 @@ function sha256hex(buf) {
 /* ---------- Piani ---------- */
 
 const PIANI_DEFAULT = {
-  pilota:     { nome: 'Pilota',     sessioniMese: 2,   verificaIdentita: false, corsistiMax: 5 },
-  starter:    { nome: 'Starter',    sessioniMese: 20,  verificaIdentita: false, corsistiMax: 30 },
-  business:   { nome: 'Business',   sessioniMese: 100, verificaIdentita: true,  corsistiMax: 100 },
-  enterprise: { nome: 'Enterprise', sessioniMese: 0,   verificaIdentita: true,  corsistiMax: 0 }
+  pilota:     { nome: 'Pilota',     sessioniMese: 2,   verificaIdentita: false, corsistiMax: 5,   prezzoMese: 0 },
+  starter:    { nome: 'Starter',    sessioniMese: 20,  verificaIdentita: false, corsistiMax: 30,  prezzoMese: 39 },
+  business:   { nome: 'Business',   sessioniMese: 100, verificaIdentita: true,  corsistiMax: 100, prezzoMese: 129 },
+  enterprise: { nome: 'Enterprise', sessioniMese: 0,   verificaIdentita: true,  corsistiMax: 0,   prezzoMese: 499 }
 };
 
 const ORDINE_PIANI = ['pilota', 'starter', 'business', 'enterprise'];
@@ -54,6 +54,7 @@ function createImpostazioniStore({ load, save, clock } = {}) {
       const p = Object.assign({}, PIANI_DEFAULT[id], base[id] || {});
       p.nome = String(p.nome || PIANI_DEFAULT[id].nome).slice(0, 40);
       p.sessioniMese = Number.isInteger(p.sessioniMese) && p.sessioniMese >= 0 ? p.sessioniMese : PIANI_DEFAULT[id].sessioniMese;
+      p.prezzoMese = Number.isInteger(p.prezzoMese) && p.prezzoMese >= 0 ? p.prezzoMese : PIANI_DEFAULT[id].prezzoMese;
       p.verificaIdentita = p.verificaIdentita === true;
       p.corsistiMax = Number.isInteger(p.corsistiMax) && p.corsistiMax >= 0 ? p.corsistiMax : PIANI_DEFAULT[id].corsistiMax;
       pianiOk[id] = p;
