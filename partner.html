@@ -203,7 +203,18 @@
   </main>
 
   <script>
-    var base = (location.origin && location.origin.indexOf('http') === 0) ? location.origin : '';
+    /* Base API: di default l'API Render (la pagina canonica vive su
+     * www.v6impresa.it/sign-landing e chiama cross-origin; qui sull'API
+     * e' comunque lo stesso dominio). Override locale per i test. */
+    var API_DEFAULT = 'https://v6-document-api.onrender.com';
+    function apiBase() {
+      try {
+        var custom = (localStorage.getItem('v6-sign-api') || '').trim().replace(/\/+$/, '');
+        if (custom) return custom;
+      } catch (_) {}
+      return API_DEFAULT;
+    }
+    var base = apiBase();
     function stato(testo, tipo) {
       var el = document.getElementById('stato');
       el.classList.remove('hidden');

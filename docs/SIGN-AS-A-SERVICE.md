@@ -1,7 +1,8 @@
 # Sign-as-a-Service — firma documenti come servizio
 
 Contratto implementato dal server (`server/app-saas.js` + routing in `server/server.js`).
-L'azienda si registra una volta (`/partner.html`) e poi **sceglie come lavorare**:
+L'azienda si registra una volta (canonica `https://www.v6impresa.it/sign-landing`,
+fallback `/partner.html` sull'API) e poi **sceglie come lavorare**:
 via **dashboard aziendale** (invio diretto dal menu "Invia documento", senza
 integrare nulla) oppure via **API** — le piattaforme terze (LMS/HR/gestionali come
 Formanext) aprono **envelope di firma**: un PDF + l'elenco dei firmatari. I due
@@ -34,7 +35,8 @@ enterprise del prodotto e gli stessi metodi di accesso del lucchetto:
 - Se la sessione è già attiva sul dispositivo, la pagina offre il pulsante
   "Apri la dashboard aziendale" e l'uscita dal dispositivo.
 - Dalla pagina si raggiungono anche l'app completa (`/`) e la registrazione
-  Sign-as-a-Service per piattaforme terze (`/partner.html`).
+  Sign-as-a-Service per piattaforme terze (`/sign-landing` su
+  `www.v6impresa.it`, fallback `/partner.html` sull'API).
 
 ## Autenticazione
 
@@ -46,7 +48,10 @@ Confronto a tempo costante sull'hash; la chiave in chiaro non è mai persistita.
 
 ### Registrazione self-service
 
-La pagina pubblica **`/partner.html`** permette a un'azienda di registrarsi senza
+La pagina pubblica di registrazione — canonica
+**`https://www.v6impresa.it/sign-landing`** (file statico
+`public/sign/partner/index.html` su V6 Impresa, come per tutte le landing V6),
+fallback **`/partner.html`** sull'API — permette a un'azienda di registrarsi senza
 intermediazione. La registrazione è **generica**: non si sceglie ora COME usare
 V6 Sign, si sceglie dopo — e si può cambiare quando vuoi:
 
