@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>V6 Sign — Revisione professionista</title>
+<meta name="theme-color" content="#1e1b4b">
 <style>
-  :root { --blu:#0b1426; --oro:#9a7b1f; --oro-vivo:#e2c25c; --bordo:#e3e8ef; --errore:#b3261e; --ok:#1e7d43; }
+  :root { --blu:#1e1b4b; --oro:#9a7b1f; --oro-vivo:#e2c25c; --bordo:#e3e8ef; --errore:#b3261e; --ok:#1e7d43; }
   * { box-sizing: border-box; }
   body { margin:0; font-family:'Segoe UI',system-ui,-apple-system,sans-serif; background:#f4f6f9; color:var(--blu); }
   .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
-  .badge { display:inline-flex; align-items:center; gap:8px; background:linear-gradient(180deg,#12203a,var(--blu)); color:#fff; padding:6px 14px; border-radius:999px; font-size:13px; letter-spacing:.4px; box-shadow:0 2px 8px rgba(11,20,38,.25); }
+  .badge { display:inline-flex; align-items:center; gap:8px; background:linear-gradient(180deg,#312e81,var(--blu)); color:#fff; padding:6px 14px; border-radius:999px; font-size:13px; letter-spacing:.4px; box-shadow:0 2px 8px rgba(20,18,46,.3); }
   .badge b { color: var(--oro-vivo); }
   h1 { font-size: 24px; margin: 18px 0 6px; }
   .sotto { color:#5b6b7c; margin:0 0 22px; font-size:14px; }
@@ -17,7 +18,7 @@
   .etichetta { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:#5b6b7c; margin-bottom:4px; }
   .valore { font-size:16px; font-weight:600; }
   .pdf { width:100%; height:640px; border:1px solid var(--bordo); border-radius:10px; background:#525659; }
-  .apri-pdf { display:block; margin-top:8px; font-size:14px; color:#1d4ed8; }
+  .apri-pdf { display:block; margin-top:8px; font-size:14px; color:#4338ca; }
   label { display:block; font-size:14px; font-weight:600; margin:14px 0 6px; }
   select, textarea { width:100%; padding:10px 12px; border:1px solid var(--bordo); border-radius:8px; font-size:15px; font-family:inherit; }
   textarea { min-height:90px; resize:vertical; }
@@ -78,7 +79,7 @@
       </select>
       <label for="note">Note del parere</label>
       <textarea id="note" maxlength="300" placeholder="Osservazioni, condizioni, riferimenti normativi… (max 300 caratteri)"></textarea>
-      <div class="nota-errore" id="errore-parere"></div>
+      <div class="nota-errore" id="errore-parere" role="alert"></div>
       <div class="esiti">
         <button class="ok" onclick="invia('approvato')">Firma approvato</button>
         <button class="mod" onclick="invia('modifiche')">Invia con modifiche richieste</button>
@@ -91,7 +92,7 @@
       <div id="editor-campi"></div>
       <label for="note-cert">Nota di revisione</label>
       <textarea id="note-cert" maxlength="800" rows="4" placeholder="Cosa avete corretto e perché, riferimenti normativi… (max 800 caratteri)"></textarea>
-      <div class="nota-errore" id="errore-cert"></div>
+      <div class="nota-errore" id="errore-cert" role="alert"></div>
       <div class="esiti">
         <button class="ok" id="btn-certifica" type="button" onclick="inviaCertificata()">✅ Invia revisione certificata</button>
       </div>
@@ -166,6 +167,8 @@
       libPromise = new Promise(function (resolve, reject) {
         var s = document.createElement('script');
         s.src = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+        s.integrity = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
+        s.crossOrigin = 'anonymous';
         s.onload = function () { resolve(window.PDFLib); };
         s.onerror = function () { reject(new Error('pdf-lib non caricata')); };
         document.head.appendChild(s);

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex">
   <title>V6 Attend — dashboard azienda</title>
+  <meta name="theme-color" content="#1e1b4b">
   <style>
     .v6-offline { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 99; background: #b06000; color: #fff; border-radius: 12px; padding: 11px 14px; font-size: 13.5px; font-weight: 600; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
     .copia-chiave { border: 1px solid rgba(0,0,0,0.2); background: #fff; color: #333; border-radius: 8px; padding: 5px 12px; font-size: .78rem; font-weight: 600; cursor: pointer; margin-left: 8px; }
@@ -277,19 +278,23 @@
     });
 
     $('chiave-rota').onclick = function () {
-      if (!confirm('Rigenerare la chiave API? La chiave attuale smetterà di funzionare all\u2019istante: aggiorna LMS e integrazioni.')) return;
+v6Conferma('Rigenerare la chiave API?', 'La chiave attuale smetter\u00e0 di funzionare all\u2019istante: aggiorna LMS e integrazioni.', { conferma: 'Rigenera', pericoloso: true }).then(function (si) {
+      if (!si) return;
       chiama('POST', '/dashboard/chiave/rota', {}).then(function (r) {
         if (!r.json.ok) { esito($('sicurezza-esito'), r.json.error || 'Errore', 'errore'); return; }
         sessionStorage.setItem('v6at-dash', r.json.apiKey);
         esito($('sicurezza-esito'), 'Nuova chiave (mostrata solo ora, conservala): <code>' + r.json.apiKey + '</code>'
           + ' <button type="button" class="copia-chiave" data-copia-chiave="' + r.json.apiKey + '">Copia</button>', 'ok');
       });
+      });
     };
 
     $('foto-elimina').onclick = function () {
-      if (!confirm('Eliminare subito tutte le foto dei checkpoint delle tue sessioni? Gli esiti firmati restano (solo hash).')) return;
+v6Conferma('Eliminare tutte le foto?', 'Verranno eliminate subito le foto dei checkpoint delle tue sessioni. Gli esiti firmati restano (solo hash).', { conferma: 'Elimina foto', pericoloso: true }).then(function (si) {
+      if (!si) return;
       chiama('POST', '/dashboard/foto/elimina', {}).then(function (r) {
         esito($('sicurezza-esito'), r.json.ok ? 'Foto eliminate: ' + r.json.eliminate + '.' : (r.json.error || 'Errore'), r.json.ok ? 'ok' : 'errore');
+      });
       });
     };
 
@@ -346,5 +351,67 @@
     aggiorna();
   })();
   </script>
+<style>
+  .v6-dialog { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(30,27,75,.55); }
+  .v6-dialog[hidden] { display: none; }
+  .v6-dialog-card { background: #fff; border-radius: 16px; border-top: 3px solid #d4af37; box-shadow: 0 24px 64px rgba(30,27,75,.35); padding: 22px; max-width: 440px; width: 100%; }
+  .v6-dialog-card h2 { margin: 0 0 8px; font-size: 18px; color: #1e1b4b; }
+  .v6-dialog-card p { margin: 0 0 18px; font-size: 14px; color: #3f3d63; line-height: 1.5; }
+  .v6-dialog-azioni { display: flex; gap: 10px; justify-content: flex-end; }
+  .v6-dialog-azioni button { padding: 10px 18px; border-radius: 10px; border: 1px solid #e3e3f2; background: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .v6-dialog-azioni #v6-dialog-si { background: linear-gradient(120deg, #4338ca, #312e81); border: 0; color: #fff; }
+  .v6-dialog-azioni #v6-dialog-si.pericoloso { background: linear-gradient(120deg, #b91c1c, #7f1d1d); }
+  .v6-dialog-azioni button:focus-visible { outline: 2px solid #d4af37; outline-offset: 2px; }
+</style>
+<div id="v6-dialog" class="v6-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="v6-dialog-titolo" aria-describedby="v6-dialog-testo">
+  <div class="v6-dialog-card">
+    <h2 id="v6-dialog-titolo"></h2>
+    <p id="v6-dialog-testo"></p>
+    <div class="v6-dialog-azioni">
+      <button type="button" id="v6-dialog-no">Annulla</button>
+      <button type="button" id="v6-dialog-si">Conferma</button>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var dlg = document.getElementById('v6-dialog');
+  var btnSi = document.getElementById('v6-dialog-si');
+  var btnNo = document.getElementById('v6-dialog-no');
+  var risolvi = function () {};
+  var focusPrecedente = null;
+  function chiudi(risposta) {
+    dlg.hidden = true;
+    if (focusPrecedente && focusPrecedente.focus) focusPrecedente.focus();
+    risolvi(risposta);
+  }
+  document.addEventListener('keydown', function (e) {
+    if (dlg.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); chiudi(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); chiudi(true); }
+    else if (e.key === 'Tab') {
+      var ordine = [btnNo, btnSi];
+      var i = ordine.indexOf(document.activeElement);
+      e.preventDefault();
+      var n = e.shiftKey ? (i <= 0 ? ordine.length - 1 : i - 1) : (i === ordine.length - 1 ? 0 : i + 1);
+      ordine[n].focus();
+    }
+  }, true);
+  window.v6Conferma = function (titolo, testo, opzioni) {
+    opzioni = opzioni || {};
+    document.getElementById('v6-dialog-titolo').textContent = titolo;
+    document.getElementById('v6-dialog-testo').textContent = testo;
+    btnSi.textContent = opzioni.conferma || 'Conferma';
+    btnSi.classList.toggle('pericoloso', !!opzioni.pericoloso);
+    focusPrecedente = document.activeElement;
+    dlg.hidden = false;
+    btnSi.focus();
+    return new Promise(function (ris) { risolvi = ris; });
+  };
+  btnSi.addEventListener('click', function () { chiudi(true); });
+  btnNo.addEventListener('click', function () { chiudi(false); });
+  dlg.addEventListener('click', function (e) { if (e.target === dlg) chiudi(false); });
+})();
+</script>
 </body>
 </html>

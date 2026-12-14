@@ -2043,6 +2043,38 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(conta(pagSign, 'id="stato" role="status" aria-live="polite"') === 1, 'contratto myv6sign: stato firma aria-live');
   ok(conta(pagSign, 'id="stato-chiavi" role="status" aria-live="polite"') === 1, 'contratto myv6sign: stato chiavi aria-live');
   ok(conta(pagSign, "e.key === 'Enter'") === 1 && conta(pagSign, 'entra-codice') >= 1, 'contratto myv6sign: i metodi di accesso rispondono a Invio');
+
+  const pagHub = leggiPagina('index.html');
+  ok(conta(pagHub, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto hub sign: theme-color indigo');
+  ok(conta(pagHub, 'integrity="sha384-') === 1 && conta(pagHub, 'crossorigin="anonymous"') === 1, 'contratto hub sign: pdf-lib da CDN con SRI');
+  ok(!pagHub.includes(blu), 'contratto hub sign: nessun residuo blu legacy');
+
+  ok(conta(pagDash, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto dashboard sign: theme-color indigo');
+  ok(conta(pagDash, 'id="v6-dialog"') === 1 && conta(pagDash, 'window.v6Conferma') === 1, 'contratto dashboard sign: finestra di conferma di marca');
+  ok(!pagDash.includes('window.confirm') && !pagDash.includes('!confirm('), 'contratto dashboard sign: nessun confirm() nativo');
+  ok(conta(pagDash, "caricaScript('https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js', 'sha384-") === 1, 'contratto dashboard sign: pdf-lib caricata con SRI');
+  ok(conta(pagDash, "pdf.min.js', 'sha384-") === 1, 'contratto dashboard sign: pdf.js caricata con SRI');
+
+  ok(conta(pagDashboard, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto dashboard-attend: theme-color indigo');
+  ok(conta(pagDashboard, 'id="v6-dialog"') === 1 && conta(pagDashboard, 'window.v6Conferma') === 1, 'contratto dashboard-attend: finestra di conferma di marca');
+  ok(!pagDashboard.includes('window.confirm') && !pagDashboard.includes('!confirm('), 'contratto dashboard-attend: nessun confirm() nativo');
+
+  ok(conta(pagSign, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto myv6sign: theme-color indigo');
+  ok(pagSign.includes('#1e1b4b') && !pagSign.includes('#070d1a') && !pagSign.includes('#0b1426'), 'contratto myv6sign: famiglia indigo, nessun navy legacy');
+
+  const pagDocs = leggiPagina('api-docs.html');
+  ok(conta(pagDocs, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto api-docs: theme-color indigo');
+  ok(pagDocs.includes('#1e1b4b') && !pagDocs.includes('#070d1a') && !pagDocs.includes('#0b1426'), 'contratto api-docs: famiglia indigo, nessun navy legacy');
+
+  const pagRev = leggiPagina('revisione.html');
+  ok(conta(pagRev, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto revisione: theme-color indigo');
+  ok(conta(pagRev, 'role="alert"') === 2, 'contratto revisione: errori parere/certifica annunciati (role=alert)');
+  ok(conta(pagRev, "s.integrity = 'sha384-") === 1 && conta(pagRev, "s.crossOrigin = 'anonymous'") === 1, 'contratto revisione: pdf-lib caricata con SRI');
+  ok(pagRev.includes('#1e1b4b') && !pagRev.includes('#0b1426') && !pagRev.includes('#1d4ed8'), 'contratto revisione: famiglia indigo, nessun navy/blu legacy');
+
+  const pagPartner = leggiPagina('partner.html');
+  ok(conta(pagPartner, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto partner: theme-color indigo');
+  ok(conta(pagPartner, 'id="stato" class="status hidden" role="status" aria-live="polite"') === 1, 'contratto partner: area stato aria-live');
 }
 
 Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async]).then(() => {

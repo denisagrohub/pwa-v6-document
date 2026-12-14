@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>V6 Sign as a Service — registra la tua azienda</title>
+  <meta name="theme-color" content="#1e1b4b">
   <meta name="description" content="Firma elettronica con certificazione a catena di hash come servizio: registra la tua azienda in un minuto e scegli dopo come lavorare: via API o direttamente dalla dashboard aziendale.">
   <link rel="stylesheet" href="/styles.css">
   <style>
@@ -120,7 +121,7 @@
       </label>
       <p class="hint">Sul webhook ricevi, firmati HMAC-SHA256 con anti-replay, l'esito di ogni firma e il completamento del documento.</p>
       <button id="btn-registra" class="btn btn-primary btn-wide">Registra l'azienda (piano gratuito)</button>
-      <div id="stato" class="status hidden"></div>
+      <div id="stato" class="status hidden" role="status" aria-live="polite"></div>
       <p class="hint" style="margin-top:10px">Attivando accetti il trattamento dei dati firmatari come responsabile autorizzato, limitatamente al ciclo di firma documentale.</p>
     </div>
 

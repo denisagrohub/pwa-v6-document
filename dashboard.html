@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>V6 Sign — Dashboard aziendale</title>
 <meta name="description" content="Dashboard dedicata V6 Sign: KPI dei documenti in firma, archivio, libreria modelli, revisioni professionali e tutte le operazioni.">
+<meta name="theme-color" content="#1e1b4b">
 <link rel="icon" href="/icons/icon-192.png">
 <style>
   :root {
@@ -707,10 +708,11 @@
   var wizardPdfBase64 = '';
   var wizardCampi = [];
 
-  function caricaScript(url) {
+  function caricaScript(url, integrita) {
     return new Promise(function (risolvi, rifiuta) {
       var s = document.createElement('script');
       s.src = url;
+      if (integrita) { s.integrity = integrita; s.crossOrigin = 'anonymous'; }
       s.onload = risolvi;
       s.onerror = function () { rifiuta(new Error('Impossibile scaricare pdf-lib')); };
       document.head.appendChild(s);
@@ -735,7 +737,7 @@
     corpo.innerHTML = '<p class="vuoto">⏳ ' + (modello ? 'Carico "' + esc(modello.name) + '" e leggo i campi del PDF…' : 'Scegli o trascina un PDF…') + '</p>';
     var prepara = function (bytes, nome) {
       wizardPdfBase64 = base64DaBytes(bytes);
-      return caricaScript('https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js').then(function () {
+      return caricaScript('https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js', 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI').then(function () {
         return window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
       }).then(function (pdf) {
         try {
@@ -895,7 +897,7 @@
     var contenitore = $('wz-doc');
     if (!contenitore || !wizardCampi.length) return;
     contenitore.innerHTML = '<p class="vuoto">⏳ Rendo il documento cliccabile…</p>';
-    caricaScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js').then(function () {
+    caricaScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e').then(function () {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       var bin = atob(wizardPdfBase64.replace(/[\r\n]/g, ''));
       var u8 = new Uint8Array(bin.length);
@@ -1142,10 +1144,13 @@
         .then(function () { stato(''); })
         .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
     } else if (azione === 'elimina') {
-      if (!window.confirm('Rimuovere "' + (m.name || 'modello') + '" dalla libreria?')) return;
+v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 rimosso dalla libreria aziendale.', { conferma: 'Rimuovi', pericoloso: true }).then(function (si) {
+      if (!si) return;
       richiedi('/api/app/gestione/modelli/' + encodeURIComponent(m.id), { method: 'DELETE' })
         .then(function (res) { if (!res.ok) throw new Error('Rimozione non riuscita'); stato('🗑 Modello rimosso.'); carica(); })
         .catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+      });
+
     } else if (azione === 'rev-toggle') {
       parere.classList.toggle('nascosto');
       spinta.classList.add('nascosto');
@@ -1537,7 +1542,8 @@
   }
 
   function revocaSessioni() {
-    if (!window.confirm('Revocare TUTTE le sessioni? Nessun dispositivo (tuo o delle aziende) resterà connesso: ognuno dovrà rifare l\'accesso.')) return;
+v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle aziende) rester\u00e0 connesso: ognuno dovr\u00e0 rifare l\u2019accesso.', { conferma: 'Revoca tutto', pericoloso: true }).then(function (si) {
+    if (!si) return;
     stato('⏳ Revoco tutte le sessioni…');
     richiedi('/api/app/gestione/revoca-sessioni', { method: 'POST' })
       .then(function (res) { return leggiJson(res).then(function (data) {
@@ -1545,6 +1551,7 @@
         stato('✅ Tutte le sessioni revocate (epoch ' + esc(String(data.epoch)) + '). Effettua di nuovo l\'accesso…');
         setTimeout(function () { location.replace('/myv6sign'); }, 1200);
       }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+    });
   }
 
   /* Onboarding: checklist a 3 passi per l'azienda appena registrata, visibile
@@ -1709,6 +1716,68 @@
 
   if (!leggiToken()) { location.replace('/myv6sign'); return; }
   carica();
+})();
+</script>
+<style>
+  .v6-dialog { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(30,27,75,.55); }
+  .v6-dialog[hidden] { display: none; }
+  .v6-dialog-card { background: #fff; border-radius: 16px; border-top: 3px solid #d4af37; box-shadow: 0 24px 64px rgba(30,27,75,.35); padding: 22px; max-width: 440px; width: 100%; }
+  .v6-dialog-card h2 { margin: 0 0 8px; font-size: 18px; color: #1e1b4b; }
+  .v6-dialog-card p { margin: 0 0 18px; font-size: 14px; color: #3f3d63; line-height: 1.5; }
+  .v6-dialog-azioni { display: flex; gap: 10px; justify-content: flex-end; }
+  .v6-dialog-azioni button { padding: 10px 18px; border-radius: 10px; border: 1px solid #e3e3f2; background: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .v6-dialog-azioni #v6-dialog-si { background: linear-gradient(120deg, #4338ca, #312e81); border: 0; color: #fff; }
+  .v6-dialog-azioni #v6-dialog-si.pericoloso { background: linear-gradient(120deg, #b91c1c, #7f1d1d); }
+  .v6-dialog-azioni button:focus-visible { outline: 2px solid #d4af37; outline-offset: 2px; }
+</style>
+<div id="v6-dialog" class="v6-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="v6-dialog-titolo" aria-describedby="v6-dialog-testo">
+  <div class="v6-dialog-card">
+    <h2 id="v6-dialog-titolo"></h2>
+    <p id="v6-dialog-testo"></p>
+    <div class="v6-dialog-azioni">
+      <button type="button" id="v6-dialog-no">Annulla</button>
+      <button type="button" id="v6-dialog-si">Conferma</button>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var dlg = document.getElementById('v6-dialog');
+  var btnSi = document.getElementById('v6-dialog-si');
+  var btnNo = document.getElementById('v6-dialog-no');
+  var risolvi = function () {};
+  var focusPrecedente = null;
+  function chiudi(risposta) {
+    dlg.hidden = true;
+    if (focusPrecedente && focusPrecedente.focus) focusPrecedente.focus();
+    risolvi(risposta);
+  }
+  document.addEventListener('keydown', function (e) {
+    if (dlg.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); chiudi(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); chiudi(true); }
+    else if (e.key === 'Tab') {
+      var ordine = [btnNo, btnSi];
+      var i = ordine.indexOf(document.activeElement);
+      e.preventDefault();
+      var n = e.shiftKey ? (i <= 0 ? ordine.length - 1 : i - 1) : (i === ordine.length - 1 ? 0 : i + 1);
+      ordine[n].focus();
+    }
+  }, true);
+  window.v6Conferma = function (titolo, testo, opzioni) {
+    opzioni = opzioni || {};
+    document.getElementById('v6-dialog-titolo').textContent = titolo;
+    document.getElementById('v6-dialog-testo').textContent = testo;
+    btnSi.textContent = opzioni.conferma || 'Conferma';
+    btnSi.classList.toggle('pericoloso', !!opzioni.pericoloso);
+    focusPrecedente = document.activeElement;
+    dlg.hidden = false;
+    btnSi.focus();
+    return new Promise(function (ris) { risolvi = ris; });
+  };
+  btnSi.addEventListener('click', function () { chiudi(true); });
+  btnNo.addEventListener('click', function () { chiudi(false); });
+  dlg.addEventListener('click', function (e) { if (e.target === dlg) chiudi(false); });
 })();
 </script>
 </body>
