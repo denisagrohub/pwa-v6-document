@@ -511,5 +511,30 @@
       });
   })();
   </script>
+  <script>
+  /* Handoff dalla landing Sign-as-a-Service (/sign-landing): la registrazione
+   * passa qui le chiavi generate nel fragment (stesso schema degli inviti
+   * #invito=, il fragment non tocca il server), il pannello chiavi le mostra
+   * una sola volta e l'URL viene subito pulito dalla cronologia. */
+  (function () {
+    'use strict';
+    var m = /attivazione=([^&]+)/.exec(location.hash || '');
+    if (!m) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    var dati = null;
+    try { dati = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); } catch (_) {}
+    if (!dati || !dati.apiKey) return;
+    var $ = function (id) { return document.getElementById(id); };
+    $('reg-azienda').textContent = dati.azienda || 'la tua azienda';
+    $('reg-apikey').textContent = dati.apiKey || '';
+    $('reg-secret').textContent = dati.webhookSecret || '';
+    $('pannello-registrazione').classList.add('nascosto');
+    $('pannello-chiavi').classList.remove('nascosto');
+    if (dati.email) { var inp = $('email'); if (inp && !inp.value) inp.value = dati.email; }
+    var tab = $('m-email');
+    if (tab) tab.click();
+    $('pannello-chiavi').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  })();
+  </script>
 </body>
 </html>
