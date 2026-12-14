@@ -74,6 +74,21 @@ programmati **a runtime** quando la sessione entra in finestra (scanner ogni
 codice corsista `v6atc_...` (mai più leggibile: conservarlo lato piattaforma)
 e `docenteToken` (se presente il docente) è la penna del registro `v6atd_...`.
 
+#### Sessioni di prova (`diProva: true`)
+
+Aggiungendo `"diProva": true` al corpo la sessione **non consuma la quota
+mensile** del piano. Vincoli lato server (anti-abuso):
+
+- dura al massimo **30 minuti** (`fineAt` oltre soglia viene frenato;
+  env `V6_ATTEND_PROVA_MINUTI`, default 30);
+- massimo **3 al mese** per azienda (env `V6_ATTEND_PROVA_MAX`), oltre →
+  `403 prova_esaurite`;
+- non richiede il profilo attivo (prova il canale che vuoi), ma resta
+  soggetta ai limiti del piano su corsisti e verifica identità.
+
+Le prove non salgono nel contatore quota (né in dashboard né in console
+gestore) e compaiono con `"diProva": true` nell'oggetto sessione.
+
 ### Registro dei corsi (firme in catena)
 
 Il docente firma i 5 momenti del registro cartaceo **in ordine** (entrata,
