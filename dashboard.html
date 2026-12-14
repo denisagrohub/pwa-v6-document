@@ -251,6 +251,7 @@
     <button class="voce-laterale" data-vai="sec-panoramica" type="button"><span class="ico">🏠</span><span class="voce-testo">Panoramica KPI</span></button>
     <button class="voce-laterale" data-vai="sec-libreria" type="button"><span class="ico">📥</span><span class="voce-testo">Libreria modelli</span></button>
     <button class="voce-laterale" data-vai="sec-documenti" type="button"><span class="ico">✍️</span><span class="voce-testo">Documenti firmati</span></button>
+    <button class="voce-laterale" data-vai="sec-depositi" type="button"><span class="ico">📜</span><span class="voce-testo">Depositi certificati</span></button>
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
     <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
@@ -313,6 +314,17 @@
       <div class="intestazione"><h2>✍️ Documenti firmati</h2></div>
       <p class="vuoto" id="nota-documenti" style="display:none">I documenti in firma nascono dalla chat del tavolo (basta scegliere "firma" su un PDF) o dalle piattaforme collegate via API.</p>
       <div id="lista-documenti"></div>
+    </section>
+
+    <section class="sezione" id="sec-depositi">
+      <div class="intestazione">
+        <h2>📜 Depositi certificati (data certa)</h2>
+        <label class="btn mini" style="display:inline-flex;align-items:center;gap:6px">📜 Certifica documento
+          <input type="file" id="file-deposito" accept="application/pdf" style="display:none">
+        </label>
+      </div>
+      <p class="vuoto" id="nota-depositi" style="display:none">Nessun deposito: carica un documento (anche già firmato a penna) e V6 Sign ne attesta esistenza, integrità e data certa con impronta SHA-256, catena di hash e marca temporale, senza modificare il file. Attesta che il documento esisteva così in quella data: non certifica l’autenticità delle firme a penna.</p>
+      <div id="lista-depositi"></div>
     </section>
 
     <section class="sezione" id="sec-revisioni">
@@ -396,6 +408,7 @@
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
   var modelli = [], documenti = [], mieApi = [], richieste = [];
+  var depositiMiei = [], depositiRegistro = [];
   var mieQuota = null;
   var servizioOn = false;
   var impostazioni = null;
@@ -1082,6 +1095,7 @@
     renderRevisioni();
     renderServizio();
     renderMieApi();
+    renderDepositi();
     if (TENANT) renderImpostazioni(); else renderSistema();
     aggiornaOnboarding();
   }
@@ -1100,10 +1114,12 @@
       TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/revisioni').then(leggiJson).then(function (r) { serviziRevisione = r.servizi || SERVIZI_REVISIONE_DEFAULT; return r.richieste || []; }).catch(function () { serviziRevisione = SERVIZI_REVISIONE_DEFAULT; return []; }),
       TENANT
         ? richiedi('/api/app/gestione/impostazioni').then(leggiJson).catch(function () { return null; })
-        : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; })
+        : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; }),
+      richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4];
       if (TENANT) impostazioni = esiti[5]; else sistema = esiti[5];
+      if (esiti[6]) { depositiMiei = esiti[6].miei || []; depositiRegistro = esiti[6].registro || []; }
       renderTutto();
       stato('');
     }).catch(function (err) {
@@ -1111,6 +1127,83 @@
     });
   }
 
+  /* Depositi certificati (data certa): elenco, caricamento e download di
+   * documento e certificato. L'azienda vede i suoi depositi, il gestore
+   * il registro completo. */
+  function scaricaDepositoPdf(id, tipo, nome) {
+    richiedi('/api/app/gestione/depositi/' + encodeURIComponent(id) + '/' + tipo).then(function (res) {
+      if (!res.ok) throw new Error('Download non riuscito');
+      return res.blob();
+    }).then(function (blob) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = nome || (tipo === 'certificato' ? 'certificato.pdf' : 'documento.pdf');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true);
+    });
+  }
+  function uploadDeposito(file) {
+    if (!file) return;
+    stato('\u23f3 Certifico "' + file.name + '"\u2026');
+    file.arrayBuffer().then(function (buf) {
+      var bin = '';
+      var bytes = new Uint8Array(buf);
+      var CHUNK = 8192;
+      for (var i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+      }
+      return richiedi('/api/app/gestione/depositi', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nome: file.name, pdfBase64: btoa(bin) })
+      });
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Deposito rifiutato');
+      var d = data.deposito || {};
+      stato('\u2705 Deposito certificato ' + (d.cid || '') + ' \u00b7 impronta ' + String(d.sha256 || '').slice(0, 16) + '\u2026');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true);
+    });
+  }
+  function renderDepositi() {
+    var wrap = $('lista-depositi');
+    var nota = $('nota-depositi');
+    if (!wrap) return;
+    var elenco = TENANT ? depositiMiei : depositiRegistro;
+    if (nota) nota.style.display = elenco.length ? 'none' : 'block';
+    wrap.innerHTML = '';
+    elenco.forEach(function (d) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(d.nome || 'Documento') + '</strong>' +
+        '<span class="dettaglio">' + esc(d.cid || '') + ' \u00b7 ' + esc(d.depositatoAt || '') + ' UTC \u00b7 SHA-256 ' + esc(String(d.sha256 || '').slice(0, 16)) + '\u2026</span>' +
+        (!TENANT && d.azienda ? '<span class="dettaglio">Azienda: ' + esc(d.azienda) + '</span>' : '') +
+        '</div>' +
+        '<div class="azioni">' +
+        (d.tsa && d.tsa.ok ? '<span class="dettaglio">\u23f1\ufe0f Data certa (TSA)</span>' : '<span class="dettaglio">Data del registro</span>') +
+        '<button class="btn mini ghost" type="button" data-dep="documento">\U0001f4c4 Documento</button>' +
+        '<button class="btn mini" type="button" data-dep="certificato">\U0001f4dc Certificato</button>' +
+        '</div>';
+      riga.querySelectorAll('[data-dep]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var tipo = btn.getAttribute('data-dep');
+          scaricaDepositoPdf(d.id, tipo, tipo === 'certificato' ? 'certificato-' + (d.cid || 'deposito') + '.pdf' : (d.nome || 'documento.pdf'));
+        });
+      });
+      wrap.appendChild(riga);
+    });
+  }
+  var inputDeposito = $('file-deposito');
+  if (inputDeposito) inputDeposito.addEventListener('change', function () {
+    var f = this.files && this.files[0];
+    this.value = '';
+    uploadDeposito(f);
+  });
   function uploadModello(file) {
     if (!file) return;
     stato('⏳ Carico "' + file.name + '"…');
@@ -1645,10 +1738,10 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
-  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema', 'sec-sviluppatore'];
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-depositi', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema', 'sec-sviluppatore'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
-    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
+    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-depositi', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
     var voceImp = $('voce-impostazioni');
     if (voceImp) voceImp.style.display = '';
     ['sec-libreria', 'sec-revisioni'].forEach(function (id) {

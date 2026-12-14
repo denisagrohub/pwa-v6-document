@@ -25,6 +25,7 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-professionisti.json'), { force: true }
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-richieste-revisione.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-depositi.json'), { force: true });
 /* Epoch di sessione: senza pulizia un epoch residuo invaliderebbe i token dei test. */
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-session-epoch.json'), { force: true });
 /* P2: segreti 2FA e audit log si ripartono puliti per run deterministici. */
@@ -492,6 +493,20 @@ function assert(cond, msg) {
   const inviaBad = await req('POST', '/api/app/gestione/documenti/invia', { nome: 'x.pdf', pdfBase64: 'junk', parti: [{ email: 'non-valida', campi: ['firma'] }] }, tok);
   assert(inviaBad.status === 400 || inviaBad.status === 503, 'invia documento dalla dashboard: input non valido o email non configurata rifiutato (' + inviaBad.status + ')');
 
+  /* Depositi certificati (data certa): dashboard gestore/azienda. */
+  const depPdf = envPdf;
+  const dep1 = await req('POST', '/api/app/gestione/depositi', { nome: 'contratto-firmato.pdf', pdfBase64: depPdf }, tok);
+  assert(dep1.status === 200 && dep1.json().deposito.cid.startsWith('V6D-') && dep1.json().deposito.sha256.length === 64,
+    'deposito: la dashboard crea il deposito con cid V6D- e impronta sha256');
+  const depDoc = await req('GET', '/api/app/gestione/depositi/' + dep1.json().deposito.id + '/documento', null, tok);
+  assert(depDoc.status === 200 && depDoc.buf.toString('latin1').startsWith('%PDF-') && depDoc.buf.equals(Buffer.from(envPdf, 'base64')),
+    'deposito: il documento originale torna intatto (byte identici, non modificato)');
+  const depCert = await req('GET', '/api/app/gestione/depositi/' + dep1.json().deposito.id + '/certificato', null, tok);
+  assert(depCert.status === 200 && depCert.hdr['content-type'] === 'application/pdf' && depCert.buf.subarray(0, 5).toString() === '%PDF-',
+    'deposito: certificato PDF scaricabile dalla dashboard');
+  const depNope = await req('GET', '/api/app/gestione/depositi/inventato/certificato', null, tok);
+  assert(depNope.status === 404, 'deposito: certificato di deposito inesistente -> 404');
+
   const bad = await req('POST', '/api/saas/v1/registrazione', { azienda: 'X', email: 'nope' });
   assert(bad.status === 400, 'registrazione non valida -> 400');
   const reg = await req('POST', '/api/saas/v1/registrazione',
@@ -501,6 +516,19 @@ function assert(cond, msg) {
   assert(reg.json().piano === 'gratuita', 'registrazione -> piano gratuito di default');
   const apiKey = reg.json().apiKey;
   const partnerId = reg.json().partnerId;
+
+  /* Depositi certificati via API SaaS: deposito del partner + isolamento tenant. */
+  const depSaaS = await req('POST', '/api/saas/v1/depositi', { nome: 'da-piattaforma.pdf', pdfBase64: envPdf }, apiKey);
+  assert(depSaaS.status === 200 && depSaaS.json().deposito.cid.startsWith('V6D-')
+    && Buffer.from(depSaaS.json().certificato, 'base64').subarray(0, 5).toString() === '%PDF-',
+    'deposito: API SaaS crea il deposito del partner e ritorna il certificato base64');
+  const depSAList = await req('GET', '/api/saas/v1/depositi', null, apiKey);
+  assert(depSAList.status === 200 && depSAList.json().depositi.length === 1, 'deposito: la lista SaaS contiene solo i depositi del partner');
+  const depSAFurto = await req('GET', '/api/saas/v1/depositi/' + dep1.json().deposito.id, null, apiKey);
+  assert(depSAFurto.status === 404, 'deposito: il deposito di un altro tenant non esiste per il partner (404)');
+  const depDopo = await req('GET', '/api/app/gestione/depositi', null, tok);
+  assert(depDopo.status === 200 && depDopo.json().miei.length === 1 && depDopo.json().registro.length === 2,
+    'deposito: la dashboard distingue miei/registro (il deposito SaaS sta solo nel registro)');
 
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');

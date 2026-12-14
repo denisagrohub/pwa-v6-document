@@ -18,6 +18,7 @@ const chatMod = require('./app-chat.js');
 const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
+const depositi = require('./app-depositi.js');
 /* V6 Attend (stesso servizio Render): le pagine canoniche stanno su
  * www.v6impresa.it/attend*, ma i dati (/api/v1/attend/*) e le pagine di
  * riserva passano da qui. Il modulo monta anche lo scanner periodico. */
@@ -3300,6 +3301,14 @@ caricaEnvelopes();
 caricaMappaParti();
 try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
 
+/* Depositi certificati (data certa): registro persistente dei documenti
+ * caricati per attestazione di esistenza/integrita' (vedi app-depositi.js). */
+const depositiStore = depositi.createDepositiStore({});
+function salvaDepositi() {
+  persist.salvaJsonAtomico('v6-sign-depositi.json', depositiStore.serialize());
+}
+depositiStore.hydrate(persist.leggiJson('v6-sign-depositi.json') || []);
+
 /* Professionisti partner e richieste di revisione: persistenza durabile
  * (il registro dell'azienda non si svuota a ogni riavvio). */
 const professionistiStore = invite.createProfessionistiStore();
@@ -3353,6 +3362,181 @@ const stripeBilling = saas.createStripeBilling({
     enterprise: process.env.STRIPE_PRICE_ENTERPRISE
   }
 });
+
+/* ---------- Depositi certificati (data certa) ----------
+ * L'azienda carica un documento (anche gia' firmato a penna) e riceve
+ * l'attestazione di esistenza/integrita': hash sha256, catena di hash dei
+ * depositi, marca temporale RFC 3161 (best-effort) e certificato PDF.
+ * Attesta esistenza e data certa, NON l'autenticita' delle firme a penna. */
+function registraDeposito({ tenant, azienda, nome, bytes }) {
+  const esito = depositiStore.crea({ tenant, azienda, nome, bytes });
+  if (!esito.ok) return esito;
+  return depositiStore.ancoraTsa(esito.deposito.id).then((tsa) => {
+    salvaDepositi();
+    return Object.assign(esito, { tsa: tsa.tsa || null });
+  });
+}
+
+function depositoWebhook(reg, rec) {
+  if (!reg || !reg.callbackUrl || !rec) return;
+  saasWebhookQueue.accoda({
+    url: reg.callbackUrl,
+    body: JSON.stringify({
+      event: 'deposito.creato',
+      deposito: {
+        id: rec.id,
+        cid: rec.cid,
+        nome: rec.nome,
+        sha256: rec.sha256,
+        depositatoAt: rec.depositatoAt,
+        tsa: rec.tsa ? { ok: rec.tsa.ok === true, at: rec.tsa.at || null, tsaUrl: rec.tsa.tsaUrl || null } : null
+      },
+      timestamp: new Date().toISOString()
+    }),
+    secret: reg.webhookSecret,
+    evento: 'deposito.creato',
+    envelopeId: rec.id
+  });
+}
+
+function sendPdf(res, bytes, nomeFile) {
+  const corpo = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': corpo.length,
+    'Content-Disposition': 'inline; filename="' + String(nomeFile || 'documento.pdf').replace(/[^ -~]/g, '_').replace(/"/g, '') + '"',
+    'Cache-Control': 'no-store'
+  });
+  res.end(corpo);
+}
+
+async function handleSaasDepositoCrea(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let bytes;
+  try {
+    bytes = Buffer.from(String((payload && payload.pdfBase64) || ''), 'base64');
+  } catch (_) {
+    return sendJson(res, 400, { ok: false, error: 'pdfBase64 non valido' });
+  }
+  const esito = await registraDeposito({
+    tenant: auth.partnerId,
+    azienda: auth.azienda || auth.partnerId,
+    nome: payload && payload.nome,
+    bytes
+  });
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  const reg = saasRegistrazioni.get(auth.partnerId);
+  depositoWebhook(reg, esito.deposito);
+  audit.append(auth.partnerId, 'deposito-creato', { cid: esito.deposito.cid, sha256: esito.deposito.sha256 });
+  const certificato = await depositiStore.certificato(esito.deposito.id);
+  return sendJson(res, 200, {
+    ok: true,
+    deposito: depositiStore.lista(auth.partnerId)[0] || null,
+    certificato: certificato ? certificato.toString('base64') : null
+  });
+}
+
+async function handleSaasDepositiLista(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  return sendJson(res, 200, { ok: true, depositi: depositiStore.lista(auth.partnerId) });
+}
+
+async function handleSaasDepositoDettaglio(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const rec = depositiStore.get(id);
+  if (!rec || rec.tenant !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
+  return sendJson(res, 200, { ok: true, deposito: depositiStore.lista(auth.partnerId).find((d) => d.id === id) || null });
+}
+
+async function handleSaasDepositoDocumento(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const rec = depositiStore.get(id);
+  if (!rec || rec.tenant !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
+  const bytes = depositiStore.documento(id);
+  if (!bytes) return sendJson(res, 404, { ok: false, error: 'Documento non piu conservato' });
+  return sendPdf(res, bytes, rec.nome);
+}
+
+async function handleSaasDepositoCertificato(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const rec = depositiStore.get(id);
+  if (!rec || rec.tenant !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
+  const pdf = await depositiStore.certificato(id);
+  if (!pdf) return sendJson(res, 404, { ok: false, error: 'Certificato non disponibile' });
+  return sendPdf(res, pdf, 'certificato-' + rec.cid + '.pdf');
+}
+
+function partnerDiEmailDepositi(mail) {
+  const m = String(mail || '').trim().toLowerCase();
+  return saasRegistrazioni.list().filter((r) => String(r.email || '').trim().toLowerCase() === m && r.stato === 'attiva');
+}
+
+async function handleGestioneDepositiLista(req, res) {
+  if (!accessOk(req, res)) return;
+  const mail = emailAzienda(req);
+  const idsMiei = new Set(partnerDiEmailDepositi(mail).map((r) => r.partnerId));
+  idsMiei.add('email:' + mail);
+  const tutti = depositiStore.lista();
+  return sendJson(res, 200, {
+    ok: true,
+    miei: tutti.filter((d) => idsMiei.has(d.tenant)),
+    registro: tutti
+  });
+}
+
+async function handleGestioneDepositoCrea(req, res) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  let bytes;
+  try {
+    bytes = Buffer.from(String((payload && payload.pdfBase64) || ''), 'base64');
+  } catch (_) {
+    return sendJson(res, 400, { ok: false, error: 'pdfBase64 non valido' });
+  }
+  const reg = partnerDiEmailDepositi(mail)[0] || null;
+  const tenant = reg ? reg.partnerId : 'email:' + mail;
+  const esito = await registraDeposito({
+    tenant,
+    azienda: reg ? reg.azienda : 'V6 Impresa',
+    nome: payload && payload.nome,
+    bytes
+  });
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  audit.append(mail, 'deposito-creato', { cid: esito.deposito.cid, sha256: esito.deposito.sha256 });
+  return sendJson(res, 200, { ok: true, deposito: depositiStore.lista(tenant)[0] || null });
+}
+
+async function handleGestioneDepositoPdf(req, res, id, tipo) {
+  if (!accessOk(req, res)) return;
+  const rec = depositiStore.get(id);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
+  if (tipo === 'documento') {
+    const bytes = depositiStore.documento(id);
+    if (!bytes) return sendJson(res, 404, { ok: false, error: 'Documento non piu conservato' });
+    return sendPdf(res, bytes, rec.nome);
+  }
+  const pdf = await depositiStore.certificato(id);
+  if (!pdf) return sendJson(res, 404, { ok: false, error: 'Certificato non disponibile' });
+  return sendPdf(res, pdf, 'certificato-' + rec.cid + '.pdf');
+}
 
 function saasAuthOk(req, res) {
   if (!saasPartners.configured()) {
@@ -4975,6 +5159,16 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/app/gestione/sistema' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneSistema(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/depositi') {
+    return handleGestioneDepositiLista(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/depositi') {
+    return handleGestioneDepositoCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestDepPdf = /^\/api\/app\/gestione\/depositi\/([a-f0-9]{6,40})\/(documento|certificato)$/.exec(pathname);
+  if (gestDepPdf && req.method === 'GET') {
+    return handleGestioneDepositoPdf(req, res, gestDepPdf[1], gestDepPdf[2]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -5048,6 +5242,24 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/saas/v1/pdf/parti' && (req.method === 'POST' || req.method === 'GET')) {
     return handleSaasPdfParti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/depositi') {
+    return handleSaasDepositoCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/saas/v1/depositi') {
+    return handleSaasDepositiLista(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasDep = /^\/api\/saas\/v1\/depositi\/([a-f0-9]{6,40})$/.exec(pathname);
+  if (saasDep && req.method === 'GET') {
+    return handleSaasDepositoDettaglio(req, res, saasDep[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasDepDoc = /^\/api\/saas\/v1\/depositi\/([a-f0-9]{6,40})\/documento$/.exec(pathname);
+  if (saasDepDoc && req.method === 'GET') {
+    return handleSaasDepositoDocumento(req, res, saasDepDoc[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasDepCert = /^\/api\/saas\/v1\/depositi\/([a-f0-9]{6,40})\/certificato$/.exec(pathname);
+  if (saasDepCert && req.method === 'GET') {
+    return handleSaasDepositoCertificato(req, res, saasDepCert[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/revoca-sessioni') {
     return handleRevocaSessioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

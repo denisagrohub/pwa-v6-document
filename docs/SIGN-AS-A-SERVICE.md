@@ -155,6 +155,7 @@ Verifica lato piattaforma (schema Stripe): rigettare se |now − t| > 5 minuti
 Eventi:
 - `envelope.aggiornata` — a ogni firma apposta (snapshot envelope)
 - `envelope.completa` — tutte le firme apposte e documento finale assemblato
+- `deposito.creato` — nuovo deposito certificato (payload: `depositoId`, `cid`, `sha256`, `nome`, `depositatoAt`)
 
 Payload:
 
@@ -179,6 +180,59 @@ rileggere lo stato con GET. Gli scarti non ritentabili (URL malformato, protocol
 non https) non consumano i retry. Per ogni coppia envelope+evento vale l'ultimo
 stato: un aggiornamento più recente sostituisce quello ancora in coda. Nessuna PII
 oltre alle email firmatarie già note alla piattaforma.
+
+## Depositi certificati (data certa)
+
+L'azienda carica un documento (tipicamente già firmato a penna, una scansione o
+un file) e V6 Sign ne attesta **esistenza, integrità e data certa**: il
+documento con quel contenuto esisteva in quella data presso V6 Sign e ogni
+modifica successiva è rilevabile ricalcolando l'hash. **NON attesta
+l'autenticità delle firme a penna eventualmente presenti sul documento**: il
+certificato lo dichiara esplicitamente — non c'è via per certificare a posteriori
+firme apposte fuori dal sistema.
+
+Il documento originale **non viene modificato in alcun modo**: è la condizione
+perché l'impronta SHA-256 sia verificabile. La marca temporale vive nel
+certificato di deposito (PDF separato scaricabile), non sul documento.
+
+Ogni deposito ha:
+
+- **impronta SHA-256** del contenuto esatto;
+- **cid** `V6D-YYYYMMDD-XXXX` (data UTC di deposito);
+- **catena di hash**: ogni ingresso richiama il precedente
+  (`entry = sha256(prev | cid | sha256)`), quindi la sequenza dei depositi è
+  a sua volta a prova di alterazione;
+- **marca temporale RFC 3161** (TSA con `V6_TSA_URL`, best-effort: se il gestore
+  TSA non risponde il deposito resta valido con catena e data del registro e il
+  certificato lo indica).
+
+Il certificato PDF riporta impronta, data certa, catena, istruzioni di verifica
+(`openssl ts -verify`) e la nota giuridica sui limiti dell'attestazione.
+
+Limiti: 10 MB per documento, 200 depositi per tenant, 2000 totali (tetto
+circolare). Nessun consumo di quota envelope.
+
+### API SaaS (chiave `v6sk_`)
+
+- `POST /api/saas/v1/depositi` — corpo `{ nome, pdfBase64 }` → `{ ok, deposito, certificato }`
+  (certificato in base64); webhook `deposito.creato` verso la piattaforma.
+- `GET /api/saas/v1/depositi` — elenco dei depositi del partner.
+- `GET /api/saas/v1/depositi/:id` — dettaglio di un deposito.
+- `GET /api/saas/v1/depositi/:id/documento` — documento originale (inline).
+- `GET /api/saas/v1/depositi/:id/certificato` — certificato PDF (inline).
+
+Un deposito di un altro partner risponde `404`.
+
+### Dashboard (token login, `/dashboard`)
+
+- `GET /api/app/gestione/depositi` — `{ miei, registro }`: l'azienda vede i
+  propri depositi, il gestore il registro completo (con azienda).
+- `POST /api/app/gestione/depositi` — corpo `{ nome, pdfBase64 }` (anche qui
+  risposta con certificato base64).
+- `GET /api/app/gestione/depositi/:id/(documento|certificato)` — download.
+
+Sezione **📜 Depositi certificati** nella dashboard, sia per l'azienda sia per
+il gestore.
 
 ## Sicurezza e limiti
 
