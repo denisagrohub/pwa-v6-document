@@ -81,32 +81,6 @@
     .btn-ghost { color: #a5a3c4; }
     .btn-ghost:hover { color: #e8edf7; }
     .hint, label { color: #a5a3c4; }
-    .partner-credenziali { list-style: none; margin: 0; padding: 0; }
-    .partner-credenziali li { margin: 0 0 14px; }
-    .partner-credenziali .partner-key {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.84rem;
-      background: #060b16; color: #e2c25c; border: 1px solid rgba(226, 194, 92, .18);
-      padding: 11px 14px; border-radius: 10px;
-      overflow-wrap: anywhere; margin: 4px 0 6px;
-    }
-    .riga-chiave { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .riga-chiave .etichetta-chiave { font-size: 0.78rem; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; color: #a5a3c4; }
-    .btn-copia {
-      display: inline-flex; align-items: center; gap: 6px;
-      background: rgba(226, 194, 92, .1); color: #e2c25c;
-      border: 1px solid rgba(226, 194, 92, .3); border-radius: 8px;
-      padding: 6px 12px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
-      transition: background .12s ease, color .12s ease;
-    }
-    .btn-copia:hover { background: rgba(226, 194, 92, .2); }
-    .btn-copia.fatto { background: rgba(67, 209, 124, .15); color: #43d17c; border-color: rgba(67, 209, 124, .4); }
-    .partner-note {
-      background: rgba(240, 179, 94, .08); border-left: 4px solid #f0b35e;
-      padding: 12px 14px; border-radius: 10px; font-size: 0.85rem; margin: 14px 0; line-height: 1.5;
-      color: #f0b35e;
-    }
-    .partner-note strong { color: #f0b35e; }
     .status.info { background: rgba(226, 194, 92, .1); color: #e2c25c; }
     .partner-legal { text-align: center; color: #a5a3c4; font-size: 0.78rem; margin-top: 36px; line-height: 1.6; }
     .partner-legal a { color: #e2c25c; }
@@ -172,32 +146,6 @@
       </div>
     </section>
 
-    <section class="sezione hidden" id="esito">
-      <div class="card">
-        <h2>Azienda registrata &#10003;</h2>
-        <p class="hint">Credenziali d'accesso. <strong>Questa schermata non verr&agrave; pi&ugrave; visualizzata.</strong> Archiviale nel tuo vault ora: la chiave non &egrave; recuperabile in seguito e in caso di compromissione va chiesta la revoca all'amministrazione V6.</p>
-        <ul class="partner-credenziali">
-          <li>
-            <div class="riga-chiave"><span class="etichetta-chiave">Partner ID</span><button type="button" class="btn-copia" data-copia="out-partnerid">Copia</button></div>
-            <div id="out-partnerid" class="partner-key"></div>
-          </li>
-          <li>
-            <div class="riga-chiave"><span class="etichetta-chiave">API Key</span><button type="button" class="btn-copia" data-copia="out-apikey">Copia</button></div>
-            <div id="out-apikey" class="partner-key"></div>
-          </li>
-          <li>
-            <div class="riga-chiave"><span class="etichetta-chiave">Webhook Secret</span><button type="button" class="btn-copia" data-copia="out-secret">Copia</button></div>
-            <div id="out-secret" class="partner-key"></div>
-          </li>
-        </ul>
-        <div class="row">
-          <button id="btn-copia" type="button" class="btn btn-secondary">Copia tutte le credenziali</button>
-          <button id="btn-env" type="button" class="btn btn-ghost">Scarica v6-sign.env</button>
-        </div>
-        <div class="partner-note"><strong>Prossimo passo:</strong> mandi la prima envelope in firma dalla <a href="/myv6sign" style="color:#f0b35e">dashboard aziendale</a> oppure via API &mdash; i due canali condividono la stessa quota e si possono usare insieme.</div>
-      </div>
-    </section>
-
     <p class="partner-legal">
       V6 Sign as a Service &mdash; firma elettronica con tracciabilit&agrave; completa: ogni documento firmato produce un certificato con catena di hash verificabile.<br>
       Per volumi enterprise, brand dedicato (whitelabel) o verifica d'identit&agrave; SPID/CIE sui firmatari: <a href="mailto:info@v6impresa.it">info@v6impresa.it</a>
@@ -223,17 +171,6 @@
       el.className = 'status ' + (tipo || '');
       el.textContent = testo;
     }
-    function copiaTesto(testo, btn, etichetta) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(testo).then(function () {
-          btn.textContent = 'Copiato \u2713';
-          btn.classList.add('fatto');
-          setTimeout(function () { btn.textContent = etichetta; btn.classList.remove('fatto'); }, 1800);
-        }, function () { window.prompt('Copia manualmente:', testo); });
-      } else {
-        window.prompt('Copia manualmente:', testo);
-      }
-    }
     document.getElementById('form-registrazione').addEventListener('submit', function (e) {
       e.preventDefault();
       var azienda = document.getElementById('azienda').value.trim();
@@ -254,45 +191,28 @@
           stato('\u274c ' + (res.d.error || 'Registrazione non riuscita.'), 'err');
           return;
         }
-        document.getElementById('out-partnerid').textContent = res.d.partnerId;
-        document.getElementById('out-apikey').textContent = res.d.apiKey;
-        document.getElementById('out-secret').textContent = res.d.webhookSecret;
-        document.getElementById('modulo').classList.add('hidden');
-        document.getElementById('esito').classList.remove('hidden');
-        window.scrollTo(0, 0);
+        /* La landing vende: le chiavi non si mostrano qui. Il testimone passa
+         * alla dashboard aziendale (myv6sign) nel fragment, stesso schema degli
+         * inviti #invito=: la dashboard le mostra una sola volta e pulisce
+         * subito l'URL dalla cronologia. */
+        stato('\u2705 Registrazione completata: ti porto nella tua dashboard\u2026', 'info');
+        var handoff = '';
+        try {
+          handoff = encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify({
+            azienda: azienda,
+            email: email,
+            partnerId: res.d.partnerId,
+            apiKey: res.d.apiKey,
+            webhookSecret: res.d.webhookSecret
+          })))));
+        } catch (_) {}
+        setTimeout(function () {
+          location.href = base + '/myv6sign' + (handoff ? '#attivazione=' + handoff : '');
+        }, 900);
       }).catch(function () {
         btn.disabled = false;
         stato('\u274c Server non raggiungibile: riprova tra poco.', 'err');
       });
-    });
-    document.querySelectorAll('.btn-copia[data-copia]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var valore = document.getElementById(btn.dataset.copia).textContent;
-        copiaTesto(valore, btn, 'Copia');
-      });
-    });
-    document.getElementById('btn-copia').addEventListener('click', function () {
-      var testo = 'Partner ID: ' + document.getElementById('out-partnerid').textContent + '\n' +
-        'API Key: ' + document.getElementById('out-apikey').textContent + '\n' +
-        'Webhook Secret: ' + document.getElementById('out-secret').textContent;
-      copiaTesto(testo, this, 'Copia tutte le credenziali');
-    });
-    document.getElementById('btn-env').addEventListener('click', function () {
-      var testo = '# Credenziali V6 Sign as a Service — conservare in un luogo sicuro\n' +
-        'V6_PARTNER_ID=' + document.getElementById('out-partnerid').textContent + '\n' +
-        'V6_API_KEY=' + document.getElementById('out-apikey').textContent + '\n' +
-        'V6_WEBHOOK_SECRET=' + document.getElementById('out-secret').textContent + '\n' +
-        'V6_BASE_URL=' + base + '\n';
-      var url = URL.createObjectURL(new Blob([testo], { type: 'text/plain' }));
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = 'v6-sign.env';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      this.textContent = 'Scaricato \u2713';
-      setTimeout(function () { this.textContent = 'Scarica v6-sign.env'; }.bind(this), 1800);
     });
   </script>
 </body>

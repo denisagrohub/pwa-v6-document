@@ -2102,7 +2102,7 @@ async function handleSaasRegistrazione(req, res) {
         subject: 'V6 Sign \u2014 piano gratuito attivo per ' + reg.partner.azienda,
         text: 'Benvenuto in V6 Sign, ' + reg.partner.azienda + '.\n\n'
           + 'Il piano gratuito e attivo: 2 envelope a settimana, 1 firmatario per envelope, fino a 2 chiavi API.\n'
-          + 'Le chiavi API mostrate a schermo sono visibili solo ora: conservale in un posto sicuro.\n\n'
+          + 'Le chiavi API sono mostrate una sola volta nella tua dashboard aziendale, subito dopo la registrazione: conservale in un posto sicuro.\n\n'
           + 'Per entrare nella tua dashboard aziendale (documenti, quota, chiavi): apri /myv6sign,\n'
           + 'scegli "Accedi con email", inserisci ' + reg.partner.email + ' e usa il codice che riceverai.\n\n'
           + 'Documentazione API: /docs/SIGN-AS-A-SERVICE.md\n'
