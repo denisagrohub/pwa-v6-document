@@ -200,6 +200,15 @@ function createPartnerStore(clock) {
       }
       return null;
     },
+    /* Ricerca per email: e' il lookup dell'accesso via codice email
+     * (il login delle persone; la chiave API resta per le integrazioni). */
+    perEmail(email) {
+      const chiave = String(email || '').trim().toLowerCase();
+      for (const rec of partner.values()) {
+        if (rec.stato === 'attiva' && String(rec.email).toLowerCase() === chiave) return row(rec);
+      }
+      return null;
+    },
     get(partnerId) {
       const rec = partner.get(String(partnerId || ''));
       return rec ? row(rec) : null;
