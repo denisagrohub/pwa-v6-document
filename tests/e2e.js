@@ -442,6 +442,13 @@ function assert(cond, msg) {
 
   const mypage = await req('GET', '/myv6sign');
   assert(mypage.status === 200 && mypage.buf.toString('utf8').includes('My V6 Sign') && mypage.buf.toString('utf8').includes('Attiva il piano gratuito'), 'accesso aziende /myv6sign servito (login + registrazione)');
+
+  /* V6 Attend montato in server.js (le pagine canoniche stanno su Impresa,
+ * qui ci sono i dati API e le pagine di riserva). */
+  const attPagina = await req('GET', '/dashboard-attend');
+  assert(attPagina.status === 200 && attPagina.buf.toString('utf8').toLowerCase().includes('attend'), 'V6 Attend: pagina di riserva /dashboard-attend servita dal server unificato');
+  const attApi = await req('GET', '/api/v1/attend/dashboard');
+  assert(attApi.status === 401 && attApi.json() && /chiave|api/i.test(JSON.stringify(attApi.json())), 'V6 Attend: API /api/v1/attend/dashboard raggiungibile (401 senza chiave, non 404)');
   const tema = await req('GET', '/v6sign-enterprise.css');
   assert(tema.status === 200 && tema.buf.toString('utf8').includes('#screen-gestione'), 'tema enterprise della Gestione servito');
 

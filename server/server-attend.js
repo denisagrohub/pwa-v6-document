@@ -1046,4 +1046,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit };
+module.exports = { server, route, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit };
