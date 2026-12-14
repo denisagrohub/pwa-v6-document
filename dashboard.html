@@ -166,7 +166,9 @@
   .wz-doc { margin-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 14px; max-height: 52vh; overflow-y: auto; border: 1px solid var(--linea); border-radius: 12px; padding: 12px; background: rgba(7,13,26,.5); }
   .wz-pagina-wrap { position: relative; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
   .wz-pagina { display: block; }
-  .campo-box { position: absolute; border: 2px dashed #94a3b8; background: rgba(148,163,184,.18); border-radius: 3px; cursor: pointer; font-size: 10px; font-weight: 700; color: #fff; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
+  .campo-box { position: absolute; border: 2px dashed #94a3b8; background: rgba(148,163,184,.18); border-radius: 3px; cursor: pointer; font-size: 10px; font-weight: 700; color: #fff; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 1px; padding: 0 2px; line-height: 1.1; overflow: hidden; }
+  .campo-box .campo-nome { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; font-weight: 600; letter-spacing: .02em; color: #f8fafc; text-shadow: 0 1px 2px rgba(2,6,23,.9), 0 0 4px rgba(2,6,23,.7); }
+  .campo-box .campo-parte { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; text-shadow: 0 1px 2px rgba(2,6,23,.9); }
   .campo-box:hover { border-style: solid; }
   .avviso-e2e { font-size: 12.5px; color: var(--testo-soft); margin-top: 6px; }
   /* ── Menu laterale: rail a icone su PC (si espande al passaggio), drawer su telefono ── */
@@ -963,6 +965,7 @@
         box.className = 'campo-box';
         box.dataset.campo = String(i);
         box.title = c.nome + ' — clicca per assegnarlo alla parte attiva';
+        box.innerHTML = '<span class="campo-nome">' + esc(c.nome) + '</span>';
         box.style.left = (c.x * scala) + 'px';
         box.style.top = Math.max(0, tela.height - (c.y + c.h) * scala) + 'px';
         box.style.width = Math.max(c.w * scala, 16) + 'px';
@@ -983,9 +986,12 @@
     document.querySelectorAll('.campo-box').forEach(function (box) {
       var i = Number(box.dataset.campo);
       var chi = assegnaCampo[i];
+      var nome = wizardCampi[i] ? esc(wizardCampi[i].nome) : '';
       box.style.borderColor = chi >= 0 ? COLORE_PARTI[chi % 8] : '';
       box.style.background = chi >= 0 ? COLORE_PARTI[chi % 8] + '33' : '';
-      box.textContent = chi >= 0 ? 'P' + (chi + 1) : '';
+      box.innerHTML = chi >= 0
+        ? '<span class="campo-parte">P' + (chi + 1) + '</span><span class="campo-nome">' + nome + '</span>'
+        : '<span class="campo-nome">' + nome + '</span>';
     });
   }
 
