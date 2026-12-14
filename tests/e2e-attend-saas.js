@@ -31,6 +31,15 @@ const http = require('http');
 const crypto = require('crypto');
 const srv = require('../server/server-attend.js');
 
+/* Hook locale: i webhook azienda consegnati davvero finiscono qui. */
+const HOOK_PORT = 4999;
+const hookBodies = [];
+const hookSrv = http.createServer((req, res) => {
+  const parti = [];
+  req.on('data', (c) => parti.push(c));
+  req.on('end', () => { hookBodies.push(Buffer.concat(parti).toString('utf8')); res.writeHead(200); res.end('ok'); });
+});
+
 let passed = 0, failures = 0;
 function ok(cond, msg) {
   if (cond) { passed++; console.log('  \u2713 ' + msg); }
@@ -62,6 +71,18 @@ function richiesta(method, percorso, corpo, chiave, intestazioniExtra) {
   });
 }
 
+function attendiConsegna(pred, ms) {
+  return new Promise((risolvi) => {
+    const t0 = Date.now();
+    (function cerca() {
+      const b = hookBodies.find(pred);
+      if (b) return risolvi(b);
+      if (Date.now() - t0 > (ms || 5000)) return risolvi(null);
+      setTimeout(cerca, 50);
+    })();
+  });
+}
+
 function icsSemplice() {
   const base = new Date(Date.now() + 86400000);
   const pad = (n) => String(n).padStart(2, '0');
@@ -73,7 +94,17 @@ function icsSemplice() {
 
 (async () => {
   await new Promise((r) => srv.server.listen(PORT, r));
+  await new Promise((r) => hookSrv.listen(HOOK_PORT, r));
   const B = '/api/v1/attend';
+
+  console.log('\n[0] pagine di servizio');
+  const root = await richiesta('GET', '/');
+  ok(root.status === 200 && root.testo.includes('Benvenuto in V6 Attend'), 'la root / serve la pagina di ingresso del servizio');
+  ok(root.testo.includes('href="https://www.v6impresa.it/attend-registrazione"') && root.testo.includes('href="https://www.v6impresa.it/attend-gestione"') && root.testo.includes('href="https://www.v6impresa.it/attend-admin"') && root.testo.includes('href="https://www.v6impresa.it/attend"'), 'la pagina di ingresso linka le quattro aree canoniche su V6 Impresa (registrazione, azienda, gestore, PWA)');
+  const landing = await richiesta('GET', '/attend-landing');
+  ok(landing.status === 200 && landing.testo === root.testo, '/attend-landing serve la stessa pagina della root');
+  const pwa = await richiesta('GET', '/attend');
+  ok(pwa.status === 200 && pwa.testo.includes('V6 Attend'), 'PWA corsista ancora servita su /attend');
 
   console.log('\n[1] registrazione self-service');
   const reg = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Rossi', email: 'info@rossi.it' });
@@ -83,8 +114,12 @@ function icsSemplice() {
   const KEY = reg.json.apiKey;
   const reg2 = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Bianchi', email: 'info@bianchi.it' });
   ok(reg2.status === 201 && reg2.json.partnerId !== reg.json.partnerId, 'seconda azienda: partnerId distinto (slug non condiviso)');
+  const KEY2 = reg2.json.apiKey;
   const reg3 = await richiesta('POST', B + '/registrazione', { azienda: 'X', email: 'non-una-email' });
   ok(reg3.status === 400, 'validazione input (azienda corta, email malformata) \u2192 400');
+  const reg4 = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Terzi', email: 'info@terzi.it' });
+  ok(reg4.status === 201 && reg4.json.apiKey, 'terza azienda registrata (per provare il canale webhook)');
+  const KEY3 = reg4.json.apiKey;
 
   console.log('\n[2] dashboard azienda');
   const dash = await richiesta('GET', B + '/dashboard', undefined, KEY);
@@ -131,6 +166,14 @@ function icsSemplice() {
   ok(webhookBad.status === 400 && webhookBad.json.codice === 'webhook_non_valido', 'webhook malformato \u2192 400');
   const webhookOk = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'http://127.0.0.1:4999/hook' }, KEY);
   ok(webhookOk.status === 200 && webhookOk.json.webhookUrl.includes('127.0.0.1'), 'webhook salvato (http ammesso solo in test con loopback)');
+  const viaIcsTerzi = await richiesta('POST', B + '/import/ics', { ics: icsSemplice() }, KEY3);
+  ok(viaIcsTerzi.status === 201 && viaIcsTerzi.json.create.length === 1, 'ICS senza webhook salvato: sessione creata senza canale eventi');
+  const whTerzi = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'http://127.0.0.1:' + HOOK_PORT + '/hook' }, KEY3);
+  ok(whTerzi.status === 200, 'webhook salvato dall\u2019azienda in dashboard');
+  const viaIcsBis = await richiesta('POST', B + '/import/ics', { ics: icsSemplice() }, KEY3);
+  ok(viaIcsBis.status === 201 && viaIcsBis.json.create.length === 1, 'ICS dopo il salvataggio: sessione creata');
+  const consegnato = await attendiConsegna((b) => b.includes('"event":"sessione.creata"') && b.includes('"import":"ics"'));
+  ok(!!consegnato, 'ICS dalla dashboard: la sessione eredita il webhook salvato dall\u2019azienda (sessione.creata consegnata)');
   const pianoUp = await richiesta('POST', B + '/dashboard/piano', { piano: 'business' }, KEY);
   ok(pianoUp.status === 402 && pianoUp.json.codice === 'upgrade_da_gestore', 'upgrade self-service \u2192 402 (serve il gestore/pagamento)');
 
@@ -248,6 +291,7 @@ function icsSemplice() {
   ok(dashDel.json.piano === 'pilota', 'abbonamento annullato: piano \u2192 pilota');
 
   mockStripe.close();
+  hookSrv.close();
   srv.server.close();
   console.log('\nRisultato: ' + passed + ' ok, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

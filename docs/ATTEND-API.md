@@ -12,6 +12,23 @@ Autenticazione piattaforma: `Authorization: Bearer v6at_...` (env
 come hash). Autenticazione corsista: token monouso `v6atc_...` restituito una
 sola volta alla creazione della sessione (il server conserva solo l'hash).
 
+## Pagine di servizio
+
+La root `GET /` (alias `/attend-landing`) serve la pagina di ingresso del
+servizio con le quattro aree: registrazione azienda (`/attend-registrazione`),
+dashboard azienda (`/dashboard-attend`), dashboard gestore (`/admin-attend`) e
+PWA corsista (`/attend`). Le pagine sono HTML statici inline (zero dipendenze)
+e nessuna richiede autenticazione: i dati sensibili restano sempre dietro le
+API con chiave. Le quattro porte canoniche pero' vivono sul frontend V6
+Impresa (repo impresa `apps/impresa/public/attend/`): PWA corsista
+(`www.v6impresa.it/attend`), registrazione (`/attend-registrazione`), dashboard
+azienda (`/attend-gestione`) e dashboard gestore (`/attend-admin`) — con URL
+puliti e fuori dal login Odoo. Le copie sull'API restano come fallback diretto
+del servizio; la landing linka le pagine canoniche su Impresa. Le chiamate API
+dalle pagine Impresa sono cross-origin: `CORS_ORIGINS` include di default le
+origini `v6impresa.it` (come server.js) e la verifica WebAuthn ammette piu'
+origini tramite `V6_ATTEND_ORIGIN`.
+
 ## Convenzioni
 
 - Orari in **millisecondi epoch** (UTC).
@@ -115,7 +132,7 @@ Solo con `verificaIdentita: true`. Registra la **passkey** del dispositivo
 ```
 
 Verifiche server: sfida di registrazione valida e non usata, `type`
-`webauthn.create`, `origin` uguale a `V6_ATTEND_ORIGIN`, flag UP+UV
+`webauthn.create`, `origin` tra quelle ammesse in `V6_ATTEND_ORIGIN`, flag UP+UV
 (biometria o PIN richiesti), chiave pubblica COSE ES256. La registrazione
 entra nella catena di hash (voce `credenziale`). Il token non trasferibile:
 rispondere da un altro dispositivo richiede un'altra passkey → vietato
@@ -290,7 +307,7 @@ I partner legacy dell'env `V6_ATTEND_PARTNERS` restano validi: piano
 |---|---|
 | `PORT` | porta HTTP (default 8790) |
 | `V6_ATTEND_PARTNERS` | `"id:v6at_...:v6wh_...[,altro...]"` |
-| `V6_ATTEND_ORIGIN` | origine esatta della PWA (es. `https://attend.v6impresa.it`): le sfide WebAuthn valgono solo per questa |
+| `V6_ATTEND_ORIGIN` | una o piu' origini separate da virgola da cui la PWA puo' firmare (es. `https://v6-document-api.onrender.com,https://www.v6impresa.it`): la prima e' quella canonica per gli URL di ritorno (Stripe) |
 | `V6_ATTEND_WEBHOOK_LOOPBACK` | `1` solo nei test: webhook http su 127.0.0.1 |
 | `V6_ATTEND_ADMIN_KEY` | chiave del gestore proprietario (dashboard admin, listino e partner) |
 | `V6_DATA_DIR` | directory dati persistente (disco Render) |

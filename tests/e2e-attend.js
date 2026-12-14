@@ -15,7 +15,7 @@ const PORT = 4160;
 const HOOK_PORT = 4161;
 process.env.PORT = String(PORT);
 process.env.V6_ATTEND_WEBHOOK_LOOPBACK = '1';
-process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT;
+process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT + ',https://www.v6impresa.it';
 process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6attend-'));
 process.env.V6_ATTEND_PARTNERS = [
   'lmsuno:v6at_' + 'a'.repeat(48) + ':v6wh_' + 's'.repeat(32),
@@ -73,8 +73,8 @@ function coseKeyDa(jwk) {
   return cborCodifica({ 1: 2, 3: -7, '-1': 1, '-2': Buffer.from(jwk.x, 'base64url'), '-3': Buffer.from(jwk.y, 'base64url') });
 }
 
-function clientData(tipo, challenge) {
-  return Buffer.from(JSON.stringify({ type: tipo, challenge, origin: ORIGINE })).toString('base64url');
+function clientData(tipo, challenge, origine) {
+  return Buffer.from(JSON.stringify({ type: tipo, challenge, origin: origine || ORIGINE })).toString('base64url');
 }
 
 function attestazione(jwk, credId) {
@@ -358,11 +358,20 @@ function aspetta(cond, timeoutMs, passoMs) {
   });
   ok(regSfidaSbagliata.status === 400 && regSfidaSbagliata.json.codice === 'sfida_non_valida', 'registrazione con sfida sbagliata → 400');
 
-  const reg = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
-    clientDataJSON: clientData('webauthn.create', sfReg),
+  const ORIGINE_PWA = 'https://www.v6impresa.it';
+  const regEsterna = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
+    clientDataJSON: clientData('webauthn.create', sfReg, 'https://esempio-estraneo.example'),
     attestationObject: attestazione(jwk, credIdAntonio)
   });
-  ok(reg.status === 200 && reg.json.ok && reg.json.credId === credIdB64u, 'passkey registrata e legata al dispositivo');
+  ok(regEsterna.status === 403 && regEsterna.json.codice === 'origine_non_valida', 'registrazione da origine esterna \u2192 403 origine_non_valida');
+  const statoDopoEsterna = await richiesta('GET', '/api/v1/attend/corsista/' + tokAntonio);
+  ok(statoDopoEsterna.json.ok && statoDopoEsterna.json.identita.registrata === false, 'origine esterna rifiutata: corsista ancora senza credenziale');
+
+  const reg = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
+    clientDataJSON: clientData('webauthn.create', sfReg, ORIGINE_PWA),
+    attestationObject: attestazione(jwk, credIdAntonio)
+  });
+  ok(reg.status === 200 && reg.json.ok && reg.json.credId === credIdB64u, 'passkey registrata dall\u2019origine della PWA su V6 Impresa');
   const regBis = await richiesta('POST', '/api/v1/attend/corsista/' + tokAntonio + '/credenziale', {
     clientDataJSON: clientData('webauthn.create', sfReg),
     attestationObject: attestazione(jwk, credIdAntonio)

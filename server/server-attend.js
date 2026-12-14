@@ -35,7 +35,10 @@ const PORT = Number(process.env.PORT || 8790);
 const MAX_BODY = 2 * 1024 * 1024;
 const STATIC_DIR = path.join(__dirname, '..');
 
-const CORS_ORIGINS = (process.env.CORS_ORIGINS || '')
+/* Come server.js: le PWA e le dashboard attend servite da www.v6impresa.it
+ * chiamano questa API cross-origin, senza questi header il browser blocca.
+ * Configurabile con CORS_ORIGINS (lista separata da virgole). */
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'https://www.v6impresa.it,https://v6impresa.it')
   .split(',').map((s) => s.trim()).filter(Boolean);
 
 function corsHeaders(req) {
@@ -218,9 +221,17 @@ const store = attend.createSessioniStore({
   save: (righe) => persist.salvaJsonCifrato(SESSIONI_FILE, righe)
 });
 
+/* V6_ATTEND_ORIGIN: una o piu' origini separate da virgola. La prima e' quella
+ * canonica (usata anche per gli URL di ritorno di Stripe); le altre coprono le
+ * PWA ospitate su domini diversi (es. PWA corsista su www.v6impresa.it). */
+const ATTEND_ORIGINI = String(process.env.V6_ATTEND_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 const engine = attend.createAttendEngine({
   store,
-  origine: (process.env.V6_ATTEND_ORIGIN || '').trim(),
+  origini: ATTEND_ORIGINI,
   salvaFoto(sessioneId, corsistaId, n, bytes, frame) {
     const suffisso = Number.isInteger(frame) ? '-' + frame : '';
     persist.salvaBufferAtomicoCifrato('v6-attend-foto-' + sessioneId + '-' + corsistaId + '-' + n + suffisso + '.bin', bytes);
@@ -372,6 +383,19 @@ async function route(req, res) {
     return sendJson(res, 200, { ok: true, servizio: 'v6-attend', piattaforme: piattaforme.size });
   }
 
+  /* Pagina di ingresso del servizio: la root presenta le quattro porte
+   * (registrazione, dashboard azienda, dashboard gestore, PWA corsista)
+   * invece di cadere nel 404 JSON. */
+  if (req.method === 'GET' && (percorso === '/' || percorso === '/attend-landing' || percorso === '/attend-landing.html')) {
+    try {
+      const bytes = fs.readFileSync(path.join(STATIC_DIR, 'attend-landing.html'));
+      res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': bytes.length }, securityHeaders()));
+      return res.end(bytes);
+    } catch (_) {
+      return sendJson(res, 404, { ok: false, error: 'attend-landing.html non trovata' }, cors);
+    }
+  }
+
   /* PWA corsista: la pagina vive nel repo e viene servita anche dal
    * servizio standalone (utile in preview e per deploy dedicato). */
   if (req.method === 'GET' && (percorso === '/attend' || percorso === '/attend/' || percorso === '/attend.html')) {
@@ -486,7 +510,7 @@ async function route(req, res) {
       if (!ordine.includes(richiesto) || ordine.indexOf(richiesto) <= ordine.indexOf(p.piano)) {
         return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Il checkout e\u2019 solo per un upgrade: serve un piano superiore a ' + p.piano + '.' }, cors);
       }
-      const origine = (process.env.V6_ATTEND_ORIGIN || ('http://127.0.0.1:' + PORT)).replace(/\/$/, '');
+      const origine = ATTEND_ORIGINI[0] || ('http://127.0.0.1:' + PORT);
       const esito = await stripeBilling.creaCheckout({
         piano: richiesto,
         partnerId: p.id,
@@ -707,7 +731,9 @@ async function route(req, res) {
         sogliaPercentuale: corpo.sogliaPercentuale,
         verificaIdentita: corpo.verificaIdentita === true,
         firmeCorsisti: corpo.firmeCorsisti,
-        webhookUrl: corpo.webhookUrl || '',
+        /* Canale LMS: webhook esplicito nella richiesta; canale azienda
+         * (ICS dalla dashboard): vale quello salvato dall'azienda. */
+        webhookUrl: corpo.webhookUrl || auth.piattaforma.webhookUrl || '',
         docente: orgEv ? { nome: orgEv.nome || orgEv.email.split('@')[0], email: orgEv.email } : (corpo.docente || undefined),
         corsisti: corsistiEv
       });

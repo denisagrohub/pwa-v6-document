@@ -382,7 +382,17 @@ function createAttendEngine(opts) {
   const store = opts && opts.store;
   const nowFn = (opts && typeof opts.clock === 'function' && opts.clock) || now;
   const salvaFoto = (opts && typeof opts.salvaFoto === 'function' && opts.salvaFoto) || null;
-  const origineAttesa = (opts && String(opts.origine || '').trim()) || null;
+  /* Origini WebAuthn ammesse: la PWA corsista puo' vivere su piu' domini
+   * (servizio diretto sull'API + pagina canonica sul frontend V6 Impresa):
+   * il clientDataJSON e' valido se la sua origin e' una di quelle configurate. */
+  const originiAmmesse = (() => {
+    const singola = (opts && String(opts.origine || '').trim()) || '';
+    const lista = (opts && Array.isArray(opts.origini) ? opts.origini : [])
+      .map((o) => String(o || '').trim().replace(/\/$/, ''))
+      .filter(Boolean);
+    if (singola) lista.push(singola.replace(/\/$/, ''));
+    return new Set(lista);
+  })();
 
   /* Sfida single-use legata a (corsista, tipo, checkpoint): la PWA la firma
    * con la passkey; la verifica consuma la sfida (niente replay). */
@@ -412,7 +422,8 @@ function createAttendEngine(opts) {
     if (!dati) return { ok: false, stato: 400, codice: 'client_data_non_valido', error: 'clientDataJSON non decodificabile' };
     if (dati.type !== tipoAtteso) return { ok: false, stato: 400, codice: 'tipo_webauthn_errato', error: 'Tipo WebAuthn non atteso (' + tipoAtteso + ')' };
     if (dati.challenge !== sfidaValore) return { ok: false, stato: 400, codice: 'sfida_non_valida', error: 'Sfida non valida o gia\u2019 usata' };
-    if (!origineAttesa || dati.origin !== origineAttesa) return { ok: false, stato: 403, codice: 'origine_non_valida', error: 'Origine non corrispondente a quella configurata' };
+    const origin = String(dati.origin || '').replace(/\/$/, '');
+    if (!originiAmmesse.size || !originiAmmesse.has(origin)) return { ok: false, stato: 403, codice: 'origine_non_valida', error: 'Origine non corrispondente a quelle configurate' };
     return { ok: true };
   }
 
