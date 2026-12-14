@@ -246,6 +246,15 @@ function createRegistrazioniStore(clock) {
       rec.piano = piano;
       return row(rec);
     },
+    /* Cambio dell'email di registrazione: da qui arrivano login tenant,
+     * notifica di documento completato e conteggio quota azienda. */
+    setEmail(partnerId, email) {
+      const rec = partner.get(String(partnerId || ''));
+      const nuova = String(email || '').trim().toLowerCase();
+      if (!rec || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nuova)) return null;
+      rec.email = nuova;
+      return row(rec);
+    },
     piano(partnerId) {
       const rec = partner.get(String(partnerId || ''));
       return rec ? rec.piano : null;
