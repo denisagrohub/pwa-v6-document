@@ -2009,7 +2009,8 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(conta(pagDashboard, 'id="login-esito" role="status" aria-live="polite"') === 1, 'contratto dashboard-attend: esito login aria-live');
   ok(conta(pagDashboard, 'scope="col"') >= 3, 'contratto dashboard-attend: intestazioni tabella con scope=col');
   ok(conta(pagDashboard, 'id="v6-offline"') === 1 && conta(pagDashboard, "addEventListener('offline'") === 1, 'contratto dashboard-attend: banner offline reattivo');
-  ok(conta(pagDashboard, 'data-copia-chiave') === 1, 'contratto dashboard-attend: copia API key con feedback');
+  ok(conta(pagDashboard, 'data-copia-chiave') >= 1, 'contratto dashboard-attend: copia con feedback (chiave API, codici corsista)');
+  ok(conta(pagDashboard, 'id="ns-crea"') === 1 && conta(pagDashboard, 'id="ns-esito"') === 1, 'contratto dashboard-attend: sessione di prova manuale con codici generati');
   ok(pagDashboard.includes('#4338ca') && !pagDashboard.includes(blu) && !pagDashboard.includes(rgbaBlu), 'contratto dashboard-attend: tema indigo, nessun residuo blu legacy');
 
   const pagAdmin = leggiPagina('admin-attend.html');
