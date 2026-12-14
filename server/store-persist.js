@@ -129,6 +129,17 @@ function rimuovi(nome) {
   }
 }
 
+/* Nomi dei file nella directory dati che iniziano col prefisso (gia'
+ * sanificato): serve per la retention delle foto e per le diagnosi. */
+function elencoFile(prefisso) {
+  try {
+    const p = String(prefisso || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    return fs.readdirSync(dataDir()).filter((f) => f.startsWith(p)).sort();
+  } catch (_) {
+    return [];
+  }
+}
+
 module.exports = {
   dataDir,
   percorso,
@@ -141,5 +152,6 @@ module.exports = {
   leggiBufferCifratoSync,
   salvaJsonCifrato,
   leggiJsonCifrato,
-  rimuovi
+  rimuovi,
+  elencoFile
 };

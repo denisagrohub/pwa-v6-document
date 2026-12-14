@@ -4,84 +4,111 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>V6 Sign as a Service — registra la tua azienda</title>
+  <meta name="theme-color" content="#1e1b4b">
   <meta name="description" content="Firma elettronica con certificazione a catena di hash come servizio: registra la tua azienda in un minuto e scegli dopo come lavorare: via API o direttamente dalla dashboard aziendale.">
+  <meta property="og:title" content="V6 Sign as a Service — registra la tua azienda">
+  <meta property="og:description" content="Firma elettronica certificata a catena di hash: attivazione immediata, piano gratuito incluso, dashboard o API REST.">
+  <meta property="og:image" content="https://www.v6impresa.it/sign/icons/icon-512.png">
+  <link rel="icon" href="/icons/icon-192.png">
   <link rel="stylesheet" href="/styles.css">
   <style>
+    /* Tema famiglia V6: indigo scuro + oro, allineato a myv6sign e api-docs. */
+    body {
+      background:
+        radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+        radial-gradient(900px 600px at -10% 110%, rgba(99, 102, 241, .14), transparent 55%),
+        #0c0a23;
+      color: #e8edf7;
+    }
+    h1, h2 { color: #e8edf7; }
     .partner-wrap { max-width: 640px; margin: 0 auto; padding: 32px 16px 56px; }
     .partner-brand {
       display: flex; align-items: baseline; gap: 8px; justify-content: center;
       margin-bottom: 4px; letter-spacing: 0.12em; text-transform: uppercase;
-      font-size: 0.78rem; color: var(--muted); font-weight: 600;
+      font-size: 0.78rem; color: #a5a3c4; font-weight: 600;
     }
     .partner-title { text-align: center; font-size: 1.7rem; margin: 0 0 8px; }
-    .partner-sub { text-align: center; color: var(--muted); margin: 0 auto 22px; max-width: 460px; line-height: 1.5; }
+    .partner-sub { text-align: center; color: #a5a3c4; margin: 0 auto 22px; max-width: 460px; line-height: 1.5; }
     .partner-trust {
       display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 22px;
     }
     .partner-trust span {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 6px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
-      background: var(--primary-soft, rgba(67, 56, 202, 0.08)); color: var(--primary);
-      border: 1px solid rgba(67, 56, 202, 0.18);
+      background: rgba(226, 194, 92, .08); color: #e2c25c; border: 1px solid rgba(226, 194, 92, .28);
+    }
+    .partner-trust span.ok {
+      background: rgba(67, 209, 124, .08) !important; color: #43d17c !important; border-color: rgba(67, 209, 124, .35) !important;
     }
     .partner-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 22px; }
     .partner-steps > div {
       text-align: center; padding: 14px 10px; border-radius: 14px;
-      background: rgba(67, 56, 202, 0.05); border: 1px solid rgba(67, 56, 202, 0.12);
+      background: rgba(226, 194, 92, .05); border: 1px solid rgba(226, 194, 92, .16);
     }
-    .partner-steps strong { display: block; font-size: 1.3rem; color: var(--primary); margin-bottom: 4px; }
-    .partner-steps small { color: var(--muted); font-size: 0.8rem; line-height: 1.4; display: block; }
+    .partner-steps strong { display: block; font-size: 1.3rem; color: #e2c25c; margin-bottom: 4px; }
+    .partner-steps small { color: #a5a3c4; font-size: 0.8rem; line-height: 1.4; display: block; }
     @media (max-width: 520px) { .partner-steps { grid-template-columns: 1fr; } }
-    .partner-key {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.84rem;
-      background: #0f172a; color: #a5b4fc;
-      padding: 11px 14px; border-radius: 10px;
-      overflow-wrap: anywhere; margin: 4px 0 12px;
-    }
-    .partner-note {
-      background: rgba(180, 83, 9, 0.09); border-left: 4px solid #b45309;
-      padding: 12px 14px; border-radius: 10px; font-size: 0.85rem; margin: 14px 0; line-height: 1.5;
-    }
-    .partner-legal { text-align: center; color: var(--muted); font-size: 0.78rem; margin-top: 26px; line-height: 1.6; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; }
-    .row .btn { flex: 1 1 auto; }
-    /* Tema enterprise V6 Sign (navy/oro): allineato a dashboard e My V6 Sign,
-     * sovrascrive i colori indigo dello stylesheet generico. */
-    body {
-      background:
-        radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
-        radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
-        #070d1a;
-      color: #e8edf7;
-    }
-    h1, h2 { color: #e8edf7; }
-    .partner-brand { color: #93a3c0; }
-    .partner-sub, .partner-legal, .hint, label { color: #93a3c0; }
-    .partner-trust span {
-      background: rgba(226, 194, 92, .08); color: #e2c25c; border-color: rgba(226, 194, 92, .28);
-    }
-    .partner-trust span[style] {
-      background: rgba(67, 209, 124, .08) !important; color: #43d17c !important; border-color: rgba(67, 209, 124, .35) !important;
-    }
-    .partner-steps > div { background: rgba(226, 194, 92, .05); border-color: rgba(226, 194, 92, .16); }
-    .partner-steps strong { color: #e2c25c; }
-    .partner-steps small { color: #93a3c0; }
-    .card { background: #0b1426; border-color: rgba(226, 194, 92, .18); box-shadow: 0 10px 28px rgba(0, 0, 0, .35); }
+    .card { background: #14122e; border: 1px solid rgba(226, 194, 92, .18); border-radius: 14px; padding: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, .35); }
     .card h2 { color: #e8edf7; }
     input[type="text"], input[type="email"], input[type="url"] {
-      background: #12203a; border-color: rgba(226, 194, 92, .18); color: #e8edf7;
+      background: #1e1b4b; border-color: rgba(226, 194, 92, .18); color: #e8edf7;
     }
-    input:focus, textarea:focus { border-color: rgba(226, 194, 92, .55); outline: none; }
-    .btn-primary { background: linear-gradient(120deg, #e2c25c, #9a7b1f); color: #0b1220; font-weight: 700; }
+    input:focus { border-color: rgba(226, 194, 92, .55); outline: none; }
+    .btn-primary { background: linear-gradient(120deg, #e2c25c, #9a7b1f); color: #14122e; font-weight: 700; }
     .btn-secondary { background: rgba(226, 194, 92, .12); color: #e2c25c; }
-    .btn-ghost { color: #93a3c0; }
+    .btn-ghost { color: #a5a3c4; }
     .btn-ghost:hover { color: #e8edf7; }
-    .partner-key { background: #050a14; color: #e2c25c; border: 1px solid rgba(226, 194, 92, .18); }
-    .partner-note { background: rgba(240, 179, 94, .08); border-left-color: #f0b35e; color: #f0b35e; }
+    .hint, label { color: #a5a3c4; }
+    .partner-credenziali { list-style: none; margin: 0; padding: 0; }
+    .partner-credenziali li { margin: 0 0 14px; }
+    .partner-credenziali .partner-key {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.84rem;
+      background: #060b16; color: #e2c25c; border: 1px solid rgba(226, 194, 92, .18);
+      padding: 11px 14px; border-radius: 10px;
+      overflow-wrap: anywhere; margin: 4px 0 6px;
+    }
+    .riga-chiave { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .riga-chiave .etichetta-chiave { font-size: 0.78rem; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; color: #a5a3c4; }
+    .btn-copia {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(226, 194, 92, .1); color: #e2c25c;
+      border: 1px solid rgba(226, 194, 92, .3); border-radius: 8px;
+      padding: 6px 12px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+      transition: background .12s ease, color .12s ease;
+    }
+    .btn-copia:hover { background: rgba(226, 194, 92, .2); }
+    .btn-copia.fatto { background: rgba(67, 209, 124, .15); color: #43d17c; border-color: rgba(67, 209, 124, .4); }
+    .partner-note {
+      background: rgba(240, 179, 94, .08); border-left: 4px solid #f0b35e;
+      padding: 12px 14px; border-radius: 10px; font-size: 0.85rem; margin: 14px 0; line-height: 1.5;
+      color: #f0b35e;
+    }
     .partner-note strong { color: #f0b35e; }
+    .partner-check { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 8px; }
+    .partner-check label {
+      display: flex; align-items: flex-start; gap: 10px; cursor: pointer;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(226, 194, 92, .14);
+      background: rgba(226, 194, 92, .04); font-size: 0.88rem; line-height: 1.45; color: #cfd3ea;
+    }
+    .partner-check input { margin-top: 3px; accent-color: #e2c25c; }
+    .partner-check label:has(input:checked) { color: #7f8299; text-decoration: line-through; }
+    .partner-canali { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+    @media (max-width: 520px) { .partner-canali { grid-template-columns: 1fr; } }
+    .partner-canali a {
+      display: block; text-decoration: none; padding: 16px; border-radius: 14px;
+      border: 1px solid rgba(226, 194, 92, .2); background: rgba(226, 194, 92, .05);
+      transition: transform .12s ease, border-color .12s ease;
+    }
+    .partner-canali a:hover { transform: translateY(-2px); border-color: rgba(226, 194, 92, .5); }
+    .partner-canali .canale-titolo { font-weight: 700; color: #e8edf7; margin-bottom: 4px; }
+    .partner-canali .canale-titolo em { font-style: normal; color: #e2c25c; font-size: 1.1rem; margin-right: 6px; }
+    .partner-canali small { color: #a5a3c4; line-height: 1.45; display: block; }
+    .partner-canali .principale { border-color: rgba(226, 194, 92, .45); }
+    .partner-legal { text-align: center; color: #a5a3c4; font-size: 0.78rem; margin-top: 26px; line-height: 1.6; }
     .partner-legal a { color: #e2c25c; }
     .status.info { background: rgba(226, 194, 92, .1); color: #e2c25c; }
+    button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid #e2c25c; outline-offset: 2px; }
   </style>
 </head>
 <body>
@@ -97,7 +124,7 @@
       <span>&#9889; Attivazione immediata</span>
     </div>
     <div class="partner-trust" style="margin-bottom:26px">
-      <span style="background:rgba(21,128,61,0.1);color:#14532d;border-color:rgba(21,128,61,0.3)">&#127873; Piano gratuito incluso: 2 firme a settimana (1 firmatario), senza carta di credito. Piani da 29 &euro;/mese per pi&ugrave; volume.</span>
+      <span class="ok">&#127873; Piano gratuito incluso: 2 firme a settimana (1 firmatario), senza carta di credito. Piani da 29 &euro;/mese per pi&ugrave; volume.</span>
     </div>
 
     <div class="partner-steps">
@@ -109,40 +136,64 @@
     <div id="modulo" class="card">
       <h2>Registra la tua azienda</h2>
       <p class="hint">Le credenziali vengono generate ora e mostrate <strong>una sola volta</strong>: conservale nel tuo gestore di segreti. Sul server resta solo un'impronta non reversibile.</p>
-      <label>Ragione sociale
-        <input id="azienda" type="text" maxlength="120" placeholder="Es. Formanext S.r.l." autocomplete="organization">
-      </label>
-      <label>Email tecnica di riferimento
-        <input id="email" type="email" inputmode="email" placeholder="api@azienda.it" autocomplete="email">
-      </label>
-      <label>Endpoint webhook (opzionale)
-        <input id="callback" type="url" inputmode="url" placeholder="https://api.azienda.it/v6sign/hook">
-      </label>
-      <p class="hint">Sul webhook ricevi, firmati HMAC-SHA256 con anti-replay, l'esito di ogni firma e il completamento del documento.</p>
-      <button id="btn-registra" class="btn btn-primary btn-wide">Registra l'azienda (piano gratuito)</button>
-      <div id="stato" class="status hidden"></div>
+      <form id="form-registrazione">
+        <label>Ragione sociale
+          <input id="azienda" type="text" maxlength="120" placeholder="Es. Formanext S.r.l." autocomplete="organization">
+        </label>
+        <label>Email tecnica di riferimento
+          <input id="email" type="email" inputmode="email" placeholder="api@azienda.it" autocomplete="email">
+        </label>
+        <label>Endpoint webhook (opzionale)
+          <input id="callback" type="url" inputmode="url" placeholder="https://api.azienda.it/v6sign/hook">
+        </label>
+        <p class="hint">Sul webhook ricevi, firmati HMAC-SHA256 con anti-replay, l'esito di ogni firma e il completamento del documento.</p>
+        <button id="btn-registra" class="btn btn-primary btn-wide" type="submit">Registra l'azienda (piano gratuito)</button>
+      </form>
+      <div id="stato" class="status hidden" role="status" aria-live="polite"></div>
       <p class="hint" style="margin-top:10px">Attivando accetti il trattamento dei dati firmatari come responsabile autorizzato, limitatamente al ciclo di firma documentale.</p>
     </div>
 
     <div id="esito" class="card hidden">
       <h2>Azienda registrata</h2>
       <p class="hint">Credenziali d'accesso. <strong>Questa schermata non verr&agrave; pi&ugrave; visualizzata.</strong></p>
-      <label>Partner ID
-        <div id="out-partnerid" class="partner-key"></div>
-      </label>
-      <label>API Key
-        <div id="out-apikey" class="partner-key"></div>
-      </label>
-      <label>Webhook Secret
-        <div id="out-secret" class="partner-key"></div>
-      </label>
-      <div class="partner-note"><strong>Da fare ora:</strong> archivia le credenziali nel tuo vault. La chiave non &egrave; recuperabile in seguito; in caso di compromissione chiedi la revoca all'amministrazione V6.</div>
-      <p class="hint" style="margin-top:14px"><strong>Scegli come lavorare</strong> (puoi usare entrambi i canali, cambiare quando vuoi):</p>
+      <ul class="partner-credenziali">
+        <li>
+          <div class="riga-chiave"><span class="etichetta-chiave">Partner ID</span><button type="button" class="btn-copia" data-copia="out-partnerid">Copia</button></div>
+          <div id="out-partnerid" class="partner-key"></div>
+        </li>
+        <li>
+          <div class="riga-chiave"><span class="etichetta-chiave">API Key</span><button type="button" class="btn-copia" data-copia="out-apikey">Copia</button></div>
+          <div id="out-apikey" class="partner-key"></div>
+        </li>
+        <li>
+          <div class="riga-chiave"><span class="etichetta-chiave">Webhook Secret</span><button type="button" class="btn-copia" data-copia="out-secret">Copia</button></div>
+          <div id="out-secret" class="partner-key"></div>
+        </li>
+      </ul>
       <div class="row">
-        <a class="btn btn-primary" href="/myv6sign" style="text-align:center;text-decoration:none">Dashboard aziendale &mdash; invia e firma senza integrare nulla</a>
-        <a class="btn btn-ghost" href="/docs/SIGN-AS-A-SERVICE.md" target="_blank" rel="noopener">Via API &mdash; documentazione</a>
+        <button id="btn-copia" type="button" class="btn btn-secondary">Copia tutte le credenziali</button>
+        <button id="btn-env" type="button" class="btn btn-ghost">Scarica v6-sign.env</button>
       </div>
-      <p class="hint" style="margin-top:10px">Dalla dashboard: carica il modello PDF, scegli le parti e invia in firma dal menu &ldquo;Invia documento&rdquo;. Con l'API: apri una envelope con una POST e ricevi esiti e webhook nel tuo software.</p>
+      <div class="partner-note"><strong>Da fare ora:</strong> archivia le credenziali nel tuo vault. La chiave non &egrave; recuperabile in seguito; in caso di compromissione chiedi la revoca all'amministrazione V6.</div>
+
+      <p class="hint" style="margin-top:16px"><strong>La tua lista d'attivazione</strong> &mdash; spunta mentre procedi:</p>
+      <ul class="partner-check">
+        <li><label><input type="checkbox"> Archivio le credenziali nel mio vault (questa schermata non ricompare)</label></li>
+        <li><label><input type="checkbox"> Mando la prima envelope in firma (dashboard o API)</label></li>
+        <li><label><input type="checkbox"> Ricevo il primo webhook firmato e ne verifico la firma HMAC</label></li>
+      </ul>
+
+      <p class="hint" style="margin-top:16px"><strong>Scegli come lavorare</strong> (puoi usare entrambi i canali, cambiare quando vuoi):</p>
+      <div class="partner-canali">
+        <a class="principale" href="/myv6sign">
+          <div class="canale-titolo"><em>&#128279;</em>Dashboard aziendale</div>
+          <small>Invia e firma senza integrare nulla: carichi il modello PDF, scegli le parti e mandi in firma dal menu &ldquo;Invia documento&rdquo;.</small>
+        </a>
+        <a href="/docs/SIGN-AS-A-SERVICE.md" target="_blank" rel="noopener">
+          <div class="canale-titolo"><em>&#9881;&#65039;</em>Via API</div>
+          <small>Apri una envelope con una POST e ricevi esiti e webhook firmati nel tuo software. Documentazione completa inclusa.</small>
+        </a>
+      </div>
     </div>
 
     <p class="partner-legal">
@@ -159,7 +210,19 @@
       el.className = 'status ' + (tipo || '');
       el.textContent = testo;
     }
-    document.getElementById('btn-registra').addEventListener('click', function () {
+    function copiaTesto(testo, btn, etichetta) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(testo).then(function () {
+          btn.textContent = 'Copiato \u2713';
+          btn.classList.add('fatto');
+          setTimeout(function () { btn.textContent = etichetta; btn.classList.remove('fatto'); }, 1800);
+        }, function () { window.prompt('Copia manualmente:', testo); });
+      } else {
+        window.prompt('Copia manualmente:', testo);
+      }
+    }
+    document.getElementById('form-registrazione').addEventListener('submit', function (e) {
+      e.preventDefault();
       var azienda = document.getElementById('azienda').value.trim();
       var email = document.getElementById('email').value.trim();
       var callback = document.getElementById('callback').value.trim();
@@ -189,16 +252,34 @@
         stato('\u274c Server non raggiungibile: riprova tra poco.', 'err');
       });
     });
+    document.querySelectorAll('.btn-copia[data-copia]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var valore = document.getElementById(btn.dataset.copia).textContent;
+        copiaTesto(valore, btn, 'Copia');
+      });
+    });
     document.getElementById('btn-copia').addEventListener('click', function () {
       var testo = 'Partner ID: ' + document.getElementById('out-partnerid').textContent + '\n' +
         'API Key: ' + document.getElementById('out-apikey').textContent + '\n' +
         'Webhook Secret: ' + document.getElementById('out-secret').textContent;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(testo);
-        this.textContent = 'Copiato';
-      } else {
-        window.prompt('Copia manualmente:', testo);
-      }
+      copiaTesto(testo, this, 'Copia tutte le credenziali');
+    });
+    document.getElementById('btn-env').addEventListener('click', function () {
+      var testo = '# Credenziali V6 Sign as a Service — conservare in un luogo sicuro\n' +
+        'V6_PARTNER_ID=' + document.getElementById('out-partnerid').textContent + '\n' +
+        'V6_API_KEY=' + document.getElementById('out-apikey').textContent + '\n' +
+        'V6_WEBHOOK_SECRET=' + document.getElementById('out-secret').textContent + '\n' +
+        'V6_BASE_URL=' + base + '\n';
+      var url = URL.createObjectURL(new Blob([testo], { type: 'text/plain' }));
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'v6-sign.env';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      this.textContent = 'Scaricato \u2713';
+      setTimeout(function () { this.textContent = 'Scarica v6-sign.env'; }.bind(this), 1800);
     });
   </script>
 </body>

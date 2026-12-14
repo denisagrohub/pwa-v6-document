@@ -276,7 +276,15 @@ chiave API) l'azienda gestisce tutto:
 - **profilo di lavoro**: `api` (LMS con idempotenza), `meet` (ICS + CSV
   presenze video) o `entrambi`; i canali non attivi rispondono
   `403 profilo_non_attivo`;
-- **webhook**: URL https di callback per gli eventi firmati;
+- **webhook**: URL https di callback per gli eventi firmati; la sezione
+  **consegne** mostra ogni tentativo (evento, esito, motivo) e permette di
+  **ritentare** una consegna fallita (`POST /dashboard/consegne/ritenta`
+  con `{ sessioneId, evento }`): nessun evento va più perso in silenzio;
+- **rotazione chiave**: `POST /dashboard/chiave/rota` consegna una nuova
+  chiave `v6at_` mostrata una sola volta e invalida subito la precedente;
+- **foto**: `POST /dashboard/foto/elimina` (con `{ sessioneId }` opzionale)
+  cancella subito le prove fotografiche cifrate; senza richiesta lo scanner
+  applica la retention automatica (90 giorni dalla chiusura, vedi DPIA);
 - **quota**: sessioni del mese con barra di consumo e data di reset;
 - **piano**: downgrade immediato; l'upgrade risponde `402
   upgrade_da_gestore` (checkout/pagamento lato gestore).
@@ -301,13 +309,37 @@ subito per tutti i partner.
 I partner legacy dell'env `V6_ATTEND_PARTNERS` restano validi: piano
 `enterprise` implicito, nessuna limitazione di profilo.
 
+Ogni azione sensibile finisce nell'**audit log a catena di hash**
+(`GET /api/v1/attend/admin/audit`: registrazioni, cambi piano, revoche,
+rotazioni di chiave, webhook salvati, listino aggiornato) con verifica
+di integrità inclusa.
+
+## Hardening e osservabilità
+
+- **Rate limit** a finestra scorrevole per IP: endpoint corsista
+  (default 300 richieste/min, `V6_ATTEND_RATE_CORSISTA`) e area gestore
+  (default 30/min, `V6_ATTEND_RATE_ADMIN`); oltre il tetto → `429
+  troppe_richieste` con header `Retry-After`. La registrazione ha tetti
+  dedicati propri (3/h per email, 5/h per IP).
+- **Log strutturati**: gli eventi del servizio (registrazione, checkout,
+  esiti webhook, retention) escono come righe JSON con `ts`, `evento` e
+  dettagli; ogni risposta API porta `X-Request-Id` per il supporto.
+- **Healthz profondo**: `GET /healthz` riporta disco scrivibile, partner
+  registrati, sessioni attive, retention foto, billing configurato,
+  uptime e versione (`V6_ATTEND_VERSIONE`).
+
 ## Configurazione del servizio
 
 | Env | Significato |
 |---|---|
 | `PORT` | porta HTTP (default 8790) |
 | `V6_ATTEND_PARTNERS` | `"id:v6at_...:v6wh_...[,altro...]"` |
-| `V6_ATTEND_ORIGIN` | una o piu' origini separate da virgola da cui la PWA puo' firmare (es. `https://v6-document-api.onrender.com,https://www.v6impresa.it`): la prima e' quella canonica per gli URL di ritorno (Stripe) |
+| `V6_ATTEND_ORIGIN` | una o piu' origini separate da virgola da cui la PWA puo' firmare (es. `https://v6-document-api.onrender.com,https://www.v6impresa.it`): la prima e' quella canonica |
+| `V6_ATTEND_TORNA_URL` | base delle pagine a cui l'azienda torna dopo il pagamento (es. `https://www.v6impresa.it` → ritorno su `/attend-gestione`); senza, fallback sull'origine canonica |
+| `V6_ATTEND_RATE_CORSISTA` | richieste al minuto per IP sugli endpoint corsista (default 300, 0 = disattivato) |
+| `V6_ATTEND_RATE_ADMIN` | richieste al minuto per IP sull'area del gestore (default 30, 0 = disattivato) |
+| `V6_ATTEND_FOTO_RETENTION_GIORNI` | giorni di conservazione delle foto dopo la chiusura della sessione (default 90, 0 = retention disattivata) |
+| `V6_ATTEND_VERSIONE` | versione riportata da `/healthz` (facoltativa) |
 | `V6_ATTEND_WEBHOOK_LOOPBACK` | `1` solo nei test: webhook http su 127.0.0.1 |
 | `V6_ATTEND_ADMIN_KEY` | chiave del gestore proprietario (dashboard admin, listino e partner) |
 | `V6_DATA_DIR` | directory dati persistente (disco Render) |

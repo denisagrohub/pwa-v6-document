@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My V6 Sign — Area aziende</title>
+<meta name="theme-color" content="#1e1b4b">
 <meta name="description" content="Accesso aziende a V6 Sign: dashboard KPI, libreria modelli, archivio documenti firmati e revisione professionale.">
 <style>
   :root {
-    --navy-900: #070d1a;
-    --navy-800: #0b1426;
-    --navy-700: #12203a;
+    --navy-900: #0c0a23;
+    --navy-800: #14122e;
+    --navy-700: #1e1b4b;
     --linea: rgba(226, 194, 92, .18);
     --oro: #e2c25c;
     --oro-scuro: #9a7b1f;
@@ -24,7 +25,7 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     background:
       radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
-      radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+      radial-gradient(900px 600px at -10% 110%, rgba(99, 102, 241, .14), transparent 55%),
       var(--navy-900);
     color: var(--testo);
     display: flex;
@@ -247,7 +248,7 @@
         <button class="btn" id="entra-email" type="button">Entra nella dashboard</button>
       </div>
 
-      <p class="stato" id="stato"></p>
+      <p class="stato" id="stato" role="status" aria-live="polite"></p>
     </section>
 
     <section class="carta connesso nascosto" id="pannello-connesso">
@@ -270,7 +271,7 @@
       </div>
       <p style="font-size:12.5px;color:var(--testo-soft);margin-top:14px;line-height:1.6">Prossimo passo: <strong style="color:var(--testo)">scegli come lavorare</strong> — puoi usare entrambi i canali e cambiare quando vuoi. <strong>Via dashboard</strong>: entra con “Codice via email” usando questa stessa email e usa “Invia documento” dal menu, senza integrare nulla. <strong>Via API</strong>: apri una envelope con una POST, raccogli le firme e il webhook ti avvisa a ogni cambio di stato (guida in <a href="/docs/SIGN-AS-A-SERVICE.md" style="color:var(--oro)">Sign-as-a-Service</a>).</p>
       <p style="font-size:13px;color:var(--testo);margin-top:10px;line-height:1.6">🏠 Vuoi anche la <strong>dashboard aziendale</strong> (documenti, quota, chiavi)? Torna su “Accedi alla tua azienda”, scegli “Codice via email” e usa questa stessa email: ti manda il codice d'accesso.</p>
-      <p class="stato" id="stato-chiavi"></p>
+      <p class="stato" id="stato-chiavi" role="status" aria-live="polite"></p>
     </section>
 
     <section class="carta" id="pannello-registrazione" style="margin-top:16px">
@@ -495,5 +496,20 @@
   });
 })();
 </script>
+  <script>
+  /* Invio = clic: i tre metodi di accesso rispondono al tasto Enter. */
+  (function () {
+    [['codice', 'entra-codice'], ['codice-totp', 'entra-totp'], ['codice-email', 'entra-email'], ['email', 'richiedi-codice']]
+      .forEach(function (coppia) {
+        var inp = document.getElementById(coppia[0]);
+        var btn = document.getElementById(coppia[1]);
+        if (inp && btn) {
+          inp.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); btn.click(); }
+          });
+        }
+      });
+  })();
+  </script>
 </body>
 </html>

@@ -30,6 +30,7 @@ const attend = require('./app-attend.js');
 const ingress = require('./app-attend-ingress.js');
 const attendSaas = require('./app-attend-saas.js');
 const persist = require('./store-persist.js');
+const ratelimit = require('./app-ratelimit.js');
 
 const PORT = Number(process.env.PORT || 8790);
 const MAX_BODY = 2 * 1024 * 1024;
@@ -165,6 +166,38 @@ function autenticaAdmin(req) {
   return { ok: true };
 }
 
+/* ---------- Osservabilita' e hardening ----------
+ * Log strutturati JSON (una riga per evento, greppabili dai log di Render)
+ * e rate limit a finestra scorrevole sugli endpoint pubblici. La
+ * registrazione ha gia' i suoi tetti dedicati (3/h per email, 5/h per IP)
+ * dentro il partner store: qui si coprono endpoint corsista e tentativi
+ * verso l'area del gestore. Il valore e' richieste al minuto per IP,
+ * 0 disattiva il limite. */
+function logEvento(evento, dati) {
+  console.log(JSON.stringify(Object.assign(
+    { ts: new Date().toISOString(), servizio: 'v6-attend', evento },
+    dati && typeof dati === 'object' ? dati : { dettaglio: dati }
+  )));
+}
+
+function leggiRateEnv(nome, def) {
+  const n = Number(process.env[nome]);
+  return Number.isFinite(n) && n >= 0 ? n : def;
+}
+const rateCorsista = ratelimit.createRateLimit({ max: leggiRateEnv('V6_ATTEND_RATE_CORSISTA', 300), finestraMs: 60000 });
+const rateAdmin = ratelimit.createRateLimit({ max: leggiRateEnv('V6_ATTEND_RATE_ADMIN', 30), finestraMs: 60000 });
+function clientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return xff || (req.socket && req.socket.remoteAddress) || '?';
+}
+function limita(req, res, limiter) {
+  const esito = limiter.verifica(clientIp(req));
+  if (esito.ok) return null;
+  const attesa = Math.max(1, Math.ceil(esito.riprovaTraMs / 1000));
+  sendJson(res, 429, { ok: false, codice: 'troppe_richieste', error: 'Troppe richieste: riprova tra ' + attesa + ' secondi' }, Object.assign({}, corsHeaders(req), { 'Retry-After': String(attesa) }));
+  return true;
+}
+
 /* Unifica i partner dell'env (enterprise implicito, nessuna limitazione di
  * profilo) con quelli registrati (piano/profilo/quote dallo store). */
 function piattaformaDaAuth(piattaformaAuth) {
@@ -228,6 +261,9 @@ const ATTEND_ORIGINI = String(process.env.V6_ATTEND_ORIGIN || '')
   .split(',')
   .map((o) => o.trim().replace(/\/$/, ''))
   .filter(Boolean);
+/* Base delle pagine a cui l'azienda torna dopo il pagamento (es.
+ * https://www.v6impresa.it): senza, si resta sull'origine canonica. */
+const TORNA_URL = String(process.env.V6_ATTEND_TORNA_URL || '').trim().replace(/\/+$/, '');
 
 const engine = attend.createAttendEngine({
   store,
@@ -245,6 +281,62 @@ if (!piattaforme.size) {
 if (!process.env.V6_ATTEND_ORIGIN) {
   console.error('V6 Attend: V6_ATTEND_ORIGIN non impostata: la verifica identita (passkey) rifiutera ogni asserzione.');
 }
+
+/* ---------- Retention delle foto (DPIA) ----------
+ * Le foto e i frame liveness sono cifrati su disco e NON restano per sempre:
+ * default 90 giorni dalla chiusura della sessione (V6_ATTEND_FOTO_RETENTION_GIORNI,
+ * 0 = retention disattivata). Lo scanner elimina i file scaduti; l'azienda
+ * puo' anticipare l'eliminazione dalla sua dashboard. Nel record restano
+ * solo gli SHA-256, che bastano alla prova di integrita'. */
+const FOTO_RETENTION_GIORNI = (() => {
+  const n = Number(process.env.V6_ATTEND_FOTO_RETENTION_GIORNI);
+  return Number.isFinite(n) && n >= 0 ? n : 90;
+})();
+const fotoSweepFatte = new Set();
+function eliminaFotoSessione(sessioneId) {
+  const file = persist.elencoFile('v6-attend-foto-' + String(sessioneId || '') + '-');
+  let n = 0;
+  for (const f of file) if (persist.rimuovi(f)) n++;
+  return n;
+}
+function sweepFotoRetention() {
+  if (FOTO_RETENTION_GIORNI <= 0) return;
+  const taglio = Date.now() - FOTO_RETENTION_GIORNI * 86400000;
+  for (const s of store.tutte()) {
+    if (s.status !== 'chiusa' || !s.chiusaAt || s.chiusaAt > taglio) continue;
+    if (fotoSweepFatte.has(s.id)) continue;
+    const eliminate = eliminaFotoSessione(s.id);
+    fotoSweepFatte.add(s.id);
+    if (eliminate) logEvento('foto_scadute_eliminate', { sessioneId: s.id, eliminate });
+  }
+}
+
+/* ---------- Registro delle consegne webhook ----------
+ * Ogni tentativo (della coda o manuale) finisce qui, persistito cifrato:
+ * l'azienda vede in dashboard cosa e' stato consegnato e cosa no, e puo'
+ * ritentare una consegna fallita senza aspettare il prossimo evento. */
+const CONSEGNE_FILE = 'v6-attend-consegne.json';
+const CONSEGNE_MAX = 300;
+let consegne = persist.leggiJsonCifrato(CONSEGNE_FILE) || [];
+function salvaConsegne() {
+  persist.salvaJsonCifrato(CONSEGNE_FILE, consegne);
+}
+const inviiInCorso = new Map();
+function registraConsegna(rec) {
+  consegne.push(rec);
+  if (consegne.length > CONSEGNE_MAX) consegne = consegne.slice(consegne.length - CONSEGNE_MAX);
+  salvaConsegne();
+  logEvento('webhook_esito', { sessioneId: rec.sessioneId, evento: rec.evento, ok: rec.ok, motivo: rec.motivo || null, status: rec.status || null, tentativi: rec.tentativi, ritenta: rec.ritenta === true });
+}
+
+/* ---------- Audit log amministrativo (hash-chain, riuso di app-audit) ----------
+ * Registrazioni, cambi piano, revoche, rotazioni di chiave, webhook salvati,
+ * listino aggiornato: ogni azione sensibile e' incatenata e verificabile. */
+const AUDIT_FILE = 'v6-attend-audit.json';
+const audit = require('./app-audit.js').createAudit({
+  load: persist.leggiJson(AUDIT_FILE) || [],
+  save: (voci) => persist.salvaJsonAtomico(AUDIT_FILE, voci)
+});
 
 /* ---------- Idempotenza delle creazioni (profilo API, es. Formanext) ----------
  * Header Idempotency-Key: stesso header = stessa risposta (token inclusi);
@@ -323,16 +415,35 @@ function payloadWebhook(evento, sessione, extra) {
 const codaWebhook = saas.createWebhookQueue({
   invia: dispatchAttendWebhook,
   ritardi: WEBHOOK_RETRY_RITARDI,
-  log: (livello, msg) => console[livello]('Attend ' + msg)
+  log: (livello, msg) => console[livello]('Attend ' + msg),
+  onEsito: (e) => {
+    const pend = inviiInCorso.get(e.envelopeId + ':' + e.evento);
+    inviiInCorso.delete(e.envelopeId + ':' + e.evento);
+    registraConsegna({
+      sessioneId: e.envelopeId,
+      evento: e.evento,
+      url: pend ? pend.url : null,
+      payload: pend ? pend.payload : null,
+      ok: e.ok,
+      motivo: e.motivo,
+      status: e.status,
+      tentativi: e.tentativi,
+      esitoIl: e.esitoIl
+    });
+  }
 });
 
 function inviaWebhook(sessione, evento, extra) {
   if (!sessione.webhookUrl) return;
   const p = piattaforme.get(sessione.partnerId) || (partnerStore.get(sessione.partnerId) ? { webhookSecret: partnerStore.get(sessione.partnerId).webhookSecret } : null);
   if (!p || !p.webhookSecret) return;
+  const payload = payloadWebhook(evento, sessione, extra);
+  /* Conservato finché la coda non riferisce l'esito: serve alla consegna
+   * della voce nel registro e al ritenta manuale dalla dashboard. */
+  inviiInCorso.set(sessione.id + ':' + evento, { url: sessione.webhookUrl, payload });
   codaWebhook.accoda({
     url: sessione.webhookUrl,
-    body: payloadWebhook(evento, sessione, extra),
+    body: payload,
     secret: p.webhookSecret,
     evento,
     envelopeId: sessione.id
@@ -358,6 +469,7 @@ function scrutaEInvia() {
         if (s) inviaWebhook(s, 'sessione.chiusa', { esiti: chiusa.esiti.map((e) => ({ corsistaId: e.corsistaId, nome: e.nome, esito: e.esito, continuita: e.continuita })) });
       }
     }
+    sweepFotoRetention();
   } catch (e) {
     console.error('Attend scanner: ' + ((e && e.message) || e));
   }
@@ -371,6 +483,7 @@ scartaIdempotenzaVecchia();
 async function route(req, res) {
   const url = new URL(req.url, 'http://x');
   const percorso = url.pathname;
+  res.setHeader('X-Request-Id', crypto.randomBytes(6).toString('hex'));
 
   if (req.method === 'OPTIONS') {
     const cors = corsHeaders(req);
@@ -379,8 +492,23 @@ async function route(req, res) {
   }
   const cors = corsHeaders(req);
 
+  /* Health check che copre anche le dipendenze del servizio: disco dati
+   * scrivibile, carico corrente, configurazione. */
   if (req.method === 'GET' && percorso === '/healthz') {
-    return sendJson(res, 200, { ok: true, servizio: 'v6-attend', piattaforme: piattaforme.size });
+    const probe = persist.salvaJsonAtomico('v6-attend-healthz-probe.json', { ts: Date.now() });
+    const tutte = store.tutte();
+    return sendJson(res, 200, {
+      ok: true,
+      servizio: 'v6-attend',
+      piattaforme: piattaforme.size,
+      partnerRegistrati: partnerStore.list().length,
+      sessioniAttive: tutte.filter((s) => s.status === 'attiva').length,
+      discoScrivibile: probe === true,
+      fotoRetentionGiorni: FOTO_RETENTION_GIORNI,
+      billingConfigurato: stripeBilling.configurato(),
+      uptimeSec: Math.round(process.uptime()),
+      versione: process.env.V6_ATTEND_VERSIONE || null
+    });
   }
 
   /* Pagina di ingresso del servizio: la root presenta le quattro porte
@@ -420,7 +548,8 @@ async function route(req, res) {
     const reg = partnerStore.registra(v, req.socket && req.socket.remoteAddress, chiavi);
     if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error }, cors);
     salvaPartner();
-    console.log('Attend: nuova azienda registrata "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+    logEvento('registrazione', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda });
+    audit.append(reg.partner.partnerId, 'registrazione', { azienda: reg.partner.azienda });
     return sendJson(res, 201, {
       ok: true,
       partnerId: reg.partner.partnerId,
@@ -480,7 +609,60 @@ async function route(req, res) {
         const s = piattaforme.get(p.id);
         if (s) s.webhookUrl = url;
       }
+      audit.append(p.id, 'webhook_salvato', { url: url ? (new URL(url)).host + (new URL(url)).pathname : '' });
       return sendJson(res, 200, { ok: true, webhookUrl: url }, cors);
+    }
+    if (req.method === 'GET' && percorso === '/api/v1/attend/dashboard/consegne') {
+      const ids = new Set(engine.lista(p.id).map((s) => s.id));
+      const righe = consegne
+        .filter((c) => ids.has(c.sessioneId))
+        .slice(-50)
+        .reverse()
+        .map((c) => ({ sessioneId: c.sessioneId, evento: c.evento, ok: c.ok, motivo: c.motivo || null, status: c.status || null, tentativi: c.tentativi, esitoIl: c.esitoIl, ritenta: c.ritenta === true }));
+      return sendJson(res, 200, { ok: true, consegne: righe }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/consegne/ritenta') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido' }, cors); }
+      const sid = String(corpo.sessioneId || '');
+      const ev = String(corpo.evento || '');
+      if (!sid || !ev) return sendJson(res, 400, { ok: false, codice: 'dati_mancanti', error: 'Servono sessioneId ed evento della consegna da ritentare.' }, cors);
+      if (!engine.lista(p.id).some((s) => s.id === sid)) return sendJson(res, 404, { ok: false, codice: 'sessione_non_trovata', error: 'Nessuna sessione tua con questo id.' }, cors);
+      const rec = [...consegne].reverse().find((c) => c.sessioneId === sid && c.evento === ev);
+      if (!rec) return sendJson(res, 404, { ok: false, codice: 'consegna_non_trovata', error: 'Nessuna consegna registrata per questa sessione ed evento.' }, cors);
+      const url = p.webhookUrl || rec.url;
+      if (!url) return sendJson(res, 400, { ok: false, codice: 'webhook_mancante', error: 'Salva prima un webhook in dashboard.' }, cors);
+      if (!rec.payload) return sendJson(res, 409, { ok: false, codice: 'payload_non_disponibile', error: 'Il payload originale non e\u2019 piu\u2019 conservato: il prossimo evento reale rispedira\u2019 tutto.' }, cors);
+      const esito = await dispatchAttendWebhook(url, rec.payload, p.webhookSecret || undefined);
+      registraConsegna({ sessioneId: sid, evento: ev, url, payload: rec.payload, ok: esito.ok, motivo: esito.reason || null, status: esito.status || null, tentativi: 1, esitoIl: Date.now(), ritenta: true });
+      audit.append(p.id, 'consegna_ritentata', { sessioneId: sid, evento: ev, ok: !!esito.ok });
+      return sendJson(res, esito.ok ? 200 : 502, { ok: true, esito: { ok: esito.ok, status: esito.status || null, motivo: esito.reason || null } }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/chiave/rota') {
+      if (!p.registrata) return sendJson(res, 403, { ok: false, codice: 'partner_env', error: 'La chiave di una piattaforma configurata dal gestore non si ruota dalla dashboard.' }, cors);
+      const chiavi = attendSaas.generaChiavi();
+      const aggiornato = partnerStore.setKeyHash(p.id, attendSaas.sha256hex(chiavi.apiKey));
+      if (!aggiornato) return sendJson(res, 500, { ok: false, error: 'Rotazione non riuscita' }, cors);
+      salvaPartner();
+      audit.append(p.id, 'chiave_ruotata', null);
+      logEvento('chiave_ruotata', { partnerId: p.id });
+      return sendJson(res, 200, { ok: true, apiKey: chiavi.apiKey, avviso: 'Conserva la chiave ora: viene mostrata solo questa volta. La chiave precedente non funziona piu\u2019.' }, cors);
+    }
+    if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/foto/elimina') {
+      let corpo;
+      try { corpo = JSON.parse((await leggiCorpo(req, 64 * 1024)).toString('utf8') || '{}'); }
+      catch (_) { corpo = {}; }
+      const proprie = engine.lista(p.id);
+      let bersaglio = proprie;
+      if (corpo.sessioneId) {
+        bersaglio = proprie.filter((s) => s.id === String(corpo.sessioneId));
+        if (!bersaglio.length) return sendJson(res, 404, { ok: false, codice: 'sessione_non_trovata', error: 'Nessuna sessione tua con questo id.' }, cors);
+      }
+      let eliminate = 0;
+      for (const s of bersaglio) eliminate += eliminaFotoSessione(s.id);
+      if (eliminate) audit.append(p.id, 'foto_eliminate', { sessioni: bersaglio.length, eliminate });
+      return sendJson(res, 200, { ok: true, eliminate, sessioni: bersaglio.length, retentionGiorni: FOTO_RETENTION_GIORNI }, cors);
     }
     if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/piano') {
       let corpo;
@@ -498,6 +680,7 @@ async function route(req, res) {
       const aggiornato = partnerStore.setPiano(p.id, richiesto);
       if (!aggiornato) return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Piano non valido.' }, cors);
       salvaPartner();
+      audit.append(p.id, 'piano_cambiato', { piano: aggiornato.piano });
       return sendJson(res, 200, { ok: true, piano: aggiornato.piano }, cors);
     }
     if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/checkout') {
@@ -510,16 +693,20 @@ async function route(req, res) {
       if (!ordine.includes(richiesto) || ordine.indexOf(richiesto) <= ordine.indexOf(p.piano)) {
         return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Il checkout e\u2019 solo per un upgrade: serve un piano superiore a ' + p.piano + '.' }, cors);
       }
-      const origine = ATTEND_ORIGINI[0] || ('http://127.0.0.1:' + PORT);
+      /* Ritorno del pagamento: con V6_ATTEND_TORNA_URL l'azienda torna sulla
+       * dashboard canonica su V6 Impresa; senza, resta il fallback storico
+       * sulla pagina servita dall'API. */
+      const base = TORNA_URL || ATTEND_ORIGINI[0] || ('http://127.0.0.1:' + PORT);
+      const ritorno = (TORNA_URL ? TORNA_URL + '/attend-gestione' : base + '/dashboard-attend.html');
       const esito = await stripeBilling.creaCheckout({
         piano: richiesto,
         partnerId: p.id,
         email: p.email,
-        successoUrl: origine + '/dashboard-attend.html',
-        cancelUrl: origine + '/dashboard-attend.html'
+        successoUrl: ritorno,
+        cancelUrl: ritorno
       });
       if (!esito.ok) return sendJson(res, esito.stato || 502, { ok: false, codice: 'checkout_non_disponibile', error: esito.error }, cors);
-      console.log('Attend: checkout ' + richiesto + ' aperto per ' + p.id);
+      logEvento('checkout_aperto', { partnerId: p.id, piano: richiesto });
       return sendJson(res, 200, { ok: true, url: esito.url, piano: richiesto }, cors);
     }
     return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
@@ -528,6 +715,8 @@ async function route(req, res) {
   /* ---------- Dashboard del gestore proprietario ----------
    * Listino (piani, quote, prezzi), partner registrati, revoca. */
   if (percorso === '/api/v1/attend/admin' || percorso.startsWith('/api/v1/attend/admin/')) {
+    const limitato = limita(req, res, rateAdmin);
+    if (limitato) return limitato;
     const admin = autenticaAdmin(req);
     if (!admin.ok) return sendJson(res, admin.stato, { ok: false, error: admin.error }, cors);
     if (req.method === 'GET' && percorso === '/api/v1/attend/admin') {
@@ -556,7 +745,11 @@ async function route(req, res) {
       const r = impostazioni.aggiornaPiani(corpo.piani || corpo);
       if (!r.ok) return sendJson(res, 400, { ok: false, error: r.error }, cors);
       salvaImpostazioni({ piani: r.piani, aggiornatoAt: r.aggiornatoAt });
+      audit.append('gestore', 'listino_aggiornato', null);
       return sendJson(res, 200, { ok: true, piani: attendSaas.pianiListino(r.piani), aggiornatoIl: r.aggiornatoAt }, cors);
+    }
+    if (req.method === 'GET' && percorso === '/api/v1/attend/admin/audit') {
+      return sendJson(res, 200, { ok: true, verifica: audit.verifica(), totale: audit.totale(), voci: audit.voci(100) }, cors);
     }
     const mAdmin = /^\/api\/v1\/attend\/admin\/partner\/([A-Za-z0-9_-]+)\/(piano|revoca)$/.exec(percorso);
     if (req.method === 'POST' && mAdmin) {
@@ -567,11 +760,13 @@ async function route(req, res) {
         const aggiornato = partnerStore.setPiano(mAdmin[1], String(corpo.piano || ''));
         if (!aggiornato) return sendJson(res, 400, { ok: false, codice: 'piano_non_valido', error: 'Piano non valido o partner sconosciuto.' }, cors);
         salvaPartner();
+        audit.append('gestore', 'piano_partner', { partnerId: aggiornato.partnerId, piano: aggiornato.piano });
         return sendJson(res, 200, { ok: true, partnerId: aggiornato.partnerId, piano: aggiornato.piano }, cors);
       }
       const revocato = partnerStore.revoca(mAdmin[1]);
       if (!revocato) return sendJson(res, 404, { ok: false, codice: 'partner_non_trovato', error: 'Partner sconosciuto o gia\u2019 revocato.' }, cors);
       salvaPartner();
+      audit.append('gestore', 'partner_revocato', { partnerId: revocato.partnerId });
       return sendJson(res, 200, { ok: true, partnerId: revocato.partnerId, stato: revocato.stato }, cors);
     }
     return sendJson(res, 404, { ok: false, error: 'Endpoint non trovato' }, cors);
@@ -627,7 +822,11 @@ async function route(req, res) {
       }
       const blocco = controlloCreazione(auth, { profiloRichiesto: 'api', verificaIdentita: corpo.verificaIdentita === true, corsistiCount: Array.isArray(corpo.corsisti) ? corpo.corsisti.length : undefined });
       if (blocco) return sendJson(res, blocco.stato, blocco.corpo, cors);
-      const r = engine.creaSessione(auth.piattaforma.id, corpo);
+      /* Canale API: webhook esplicito nella richiesta; in mancanza vale
+       * quello salvato dall'azienda in dashboard (come per l'import ICS). */
+      const r = engine.creaSessione(auth.piattaforma.id, Object.assign({}, corpo, {
+        webhookUrl: corpo.webhookUrl || auth.piattaforma.webhookUrl || ''
+      }));
       if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
       const s = store.get(r.sessione.id);
       inviaWebhook(s, 'sessione.creata', { checkpointCount: r.sessione.checkpointCount, corsisti: r.sessione.corsisti.length });
@@ -763,6 +962,8 @@ async function route(req, res) {
   /* ---------- Endpoint corsista (token PWA) ---------- */
   const mCorsista = /^\/api\/v1\/attend\/corsista\/([A-Za-z0-9_-]+)(\/evidenza|\/credenziale|\/firma)?$/.exec(percorso);
   if (mCorsista) {
+    const limitato = limita(req, res, rateCorsista);
+    if (limitato) return limitato;
     const token = mCorsista[1];
     if (req.method === 'GET' && !mCorsista[2]) {
       const r = engine.statoCorsista(token);
@@ -810,9 +1011,10 @@ async function route(req, res) {
       const aggiornato = partnerId && piano ? partnerStore.setPiano(partnerId, piano) : null;
       if (aggiornato) {
         salvaPartner();
-        console.log('Attend: piano di ' + partnerId + ' -> ' + aggiornato.piano + ' (Stripe)');
+        audit.append(partnerId, 'piano_stripe', { piano: aggiornato.piano });
+        logEvento('piano_aggiornato', { partnerId, piano: aggiornato.piano, via: 'stripe' });
       } else {
-        console.log('Attend: checkout completato senza partner/piano riconosciuto');
+        logEvento('checkout_sconosciuto', null);
       }
       return sendJson(res, 200, { ok: true, ricevuto: true });
     }
@@ -820,7 +1022,8 @@ async function route(req, res) {
       const partnerId = String((obj.metadata && obj.metadata.partnerId) || '');
       if (partnerId && partnerStore.setPiano(partnerId, 'pilota')) {
         salvaPartner();
-        console.log('Attend: abbonamento annullato su Stripe, piano di ' + partnerId + ' -> pilota');
+        audit.append(partnerId, 'abbonamento_annullato', { piano: 'pilota' });
+        logEvento('piano_aggiornato', { partnerId, piano: 'pilota', via: 'stripe-annullamento' });
       }
       return sendJson(res, 200, { ok: true, ricevuto: true });
     }
@@ -843,4 +1046,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling };
+module.exports = { server, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit };

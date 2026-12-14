@@ -6,18 +6,23 @@
   <meta name="robots" content="noindex">
   <title>V6 Attend — gestore</title>
   <style>
-    :root { --bordo: rgba(0,0,0,0.08); --muto: #9aa0a6; }
+    .v6-offline { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 99; background: #b06000; color: #fff; border-radius: 12px; padding: 11px 14px; font-size: 13.5px; font-weight: 600; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+    .copia-chiave { border: 1px solid rgba(0,0,0,0.2); background: #fff; color: #333; border-radius: 8px; padding: 5px 12px; font-size: .78rem; font-weight: 600; cursor: pointer; margin-left: 8px; }
+    [aria-busy="true"] { opacity: .7; cursor: progress; }
+  </style>
+  <style>
+    :root { --bordo: rgba(255,255,255,.1); --muto: #a5a3c4; }
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #202124; color: #e8eaed; }
-    .topbar { background: #171717; border-bottom: 1px solid var(--bordo); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #1e1b4b; color: #e8eaed; }
+    .topbar { background: #14122e; box-shadow: inset 0 -2px 0 #d4af37; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
     .topbar h1 { font-size: 1.1rem; margin: 0; }
     main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
-    .card { background: #2b2c2f; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .card { background: #26234f; border: 1px solid rgba(255,255,255,.1); border-radius: 16px; padding: 18px; margin: 14px 0; }
     .card h2 { font-size: 1rem; margin: 0 0 12px; }
-    label { display: block; font-size: 0.85rem; color: #9aa0a6; margin: 10px 0 4px; }
-    input, select { width: 100%; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 0.95rem; background: #202124; color: #e8eaed; }
-    button { background: #1a73e8; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
-    button.secondario { background: #3c4043; color: #e8eaed; }
+    label { display: block; font-size: 0.85rem; color: #a5a3c4; margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 0.95rem; background: #1e1b4b; color: #e8eaed; }
+    button { background: linear-gradient(135deg, #6366f1, #4338ca); box-shadow: 0 2px 8px rgba(0,0,0,.3); color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button.secondario { background: #3a3768; color: #e8eaed; box-shadow: none; }
     button.rosso { background: #b3261e; }
     button.piccolo { padding: 6px 12px; font-size: 0.8rem; margin-top: 0; }
     .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
@@ -25,14 +30,14 @@
     .ok { background: #1e3a27; color: #a8dab5; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.08); vertical-align: middle; }
-    th { color: #9aa0a6; font-weight: 600; }
-    .muto { color: #9aa0a6; font-size: 0.83rem; }
+    th { color: #a5a3c4; font-weight: 600; }
+    .muto { color: #a5a3c4; font-size: 0.83rem; }
     .nascosto { display: none; }
     .piano-riga { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px; align-items: end; border-top: 1px solid rgba(255,255,255,0.06); padding: 12px 0; }
     .piano-riga input[type=checkbox] { width: auto; }
-    .piano-nome { font-weight: 700; }
-    .stat { display: inline-block; background: #3c4043; border-radius: 10px; padding: 8px 14px; margin: 4px 8px 4px 0; font-size: 0.85rem; }
-    .stat strong { font-size: 1.05rem; }
+    .piano-nome { font-weight: 700; color: #fff; }
+    .stat { display: inline-block; background: #3a3768; border-radius: 10px; padding: 8px 14px; margin: 4px 8px 4px 0; font-size: 0.85rem; }
+    .stat strong { font-size: 1.05rem; color: #fff; }
   </style>
 </head>
 <body>
@@ -42,12 +47,15 @@
   </header>
 
   <main>
+    <div id="v6-offline" class="v6-offline" role="status" hidden>⚠️ Sei offline: la console richiede la rete. Riprova quando la connessione torna.</div>
     <section id="login" class="card">
       <h2>Accesso gestore</h2>
-      <label for="login-chiave">Chiave amministratore</label>
-      <input type="password" id="login-chiave" placeholder="V6_ATTEND_ADMIN_KEY" autocomplete="off">
-      <button id="login-invia">Entra</button>
-      <div id="login-esito"></div>
+      <form id="login-form">
+        <label for="login-chiave">Chiave amministratore</label>
+        <input type="password" id="login-chiave" placeholder="V6_ATTEND_ADMIN_KEY" autocomplete="off" aria-describedby="login-esito">
+        <button id="login-invia" type="submit">Entra</button>
+      </form>
+      <div id="login-esito" role="status" aria-live="polite"></div>
     </section>
 
     <section id="pannello" class="nascosto">
@@ -58,7 +66,7 @@
         <p class="muto">Le modifiche valgono subito per tutti i partner, senza riavvii né deploy. Quote a 0 = illimitate.</p>
         <div id="piani-editor"></div>
         <button id="piani-salva">Salva listino</button>
-        <div id="piani-esito"></div>
+        <div id="piani-esito" role="status" aria-live="polite"></div>
         <p class="muto" id="piani-aggiornato"></p>
       </div>
 
@@ -70,6 +78,13 @@
       <div class="card">
         <h2>Sessioni recenti</h2>
         <div id="tabella-sessioni"></div>
+      </div>
+
+      <div class="card">
+        <h2>Audit log</h2>
+        <p class="muto">Registro amministrativo a catena di hash: ogni azione sensibile è incatenata alla precedente, modificarla romperebbe la catena.</p>
+        <button id="audit-aggiorna" class="secondario">Aggiorna audit</button>
+        <div id="audit-esito" role="status" aria-live="polite"></div>
       </div>
     </section>
   </main>
@@ -144,14 +159,14 @@
           + '<td>' + (p.stato === 'attiva' ? '<button class="piccolo rosso" data-revoca="' + p.partnerId + '">Revoca</button>' : '<span class="muto">revocata</span>') + '</td></tr>';
       }).join('');
       $('tabella-partner').innerHTML = Dati.partner.length
-        ? '<table><thead><tr><th>Azienda</th><th>Profilo</th><th>Quota mese</th><th>Piano</th><th></th></tr></thead><tbody>' + righePartner + '</tbody></table>'
+        ? '<table><thead><tr><th scope="col">Azienda</th><th scope="col">Profilo</th><th scope="col">Quota mese</th><th scope="col">Piano</th><th scope="col"></th></tr></thead><tbody>' + righePartner + '</tbody></table>'
         : '<p class="muto">Nessuna azienda registrata ancora.</p>';
 
       var righeSess = Dati.sessioni.slice(0, 20).map(function (s) {
         return '<tr><td><code>' + s.id + '</code></td><td>' + s.corso + '</td><td>' + new Date(s.inizioAt).toLocaleString('it-IT') + '</td><td>' + s.status + '</td></tr>';
       }).join('');
       $('tabella-sessioni').innerHTML = righeSess
-        ? '<table><thead><tr><th>ID</th><th>Corso</th><th>Inizio</th><th>Stato</th></tr></thead><tbody>' + righeSess + '</tbody></table>'
+        ? '<table><thead><tr><th scope="col">ID</th><th scope="col">Corso</th><th scope="col">Inizio</th><th scope="col">Stato</th></tr></thead><tbody>' + righeSess + '</tbody></table>'
         : '<p class="muto">Nessuna sessione.</p>';
     }
 
@@ -166,11 +181,12 @@
       }
     });
 
-    $('login-invia').onclick = function () {
+    $('login-form').addEventListener('submit', function (e) {
+      e.preventDefault();
       CHIAVE = $('login-chiave').value.trim();
       if (!CHIAVE) { esito($('login-esito'), 'Inserisci la chiave.', 'errore'); return; }
       carica();
-    };
+    });
 
     $('esci').onclick = function () {
       sessionStorage.removeItem('v6at-admin');
@@ -179,6 +195,21 @@
       mostra($('esci'), false);
       mostra($('login'), true);
     };
+
+    $('audit-aggiorna').onclick = function () { caricaAudit(); };
+
+    function caricaAudit() {
+      chiama('GET', '/admin/audit').then(function (r) {
+        if (!r.json.ok) { esito($('audit-esito'), r.json.error || 'Errore', 'errore'); return; }
+        var v = r.json.verifica;
+        var righe = r.json.voci.map(function (x) {
+          return '<tr><td>' + new Date(x.ts).toLocaleString('it-IT') + '</td><td>' + x.attore + '</td><td><strong>' + x.azione + '</strong></td><td class="muto">' + (x.dettaglio ? JSON.stringify(x.dettaglio) : '\u2014') + '</td></tr>';
+        }).join('');
+        esito($('audit-esito'),
+          '<p>' + (v.ok ? '<strong style="color:#166534;">Catena integra (' + r.json.totale + ' voci)</strong>' : '<strong style="color:#991b1b;">CATENA ROTTA alla voce ' + v.rottaA + '</strong>') + '</p>'
+          + '<table><thead><tr><th scope="col">Quando</th><th scope="col">Attore</th><th scope="col">Azione</th><th scope="col">Dettaglio</th></tr></thead><tbody>' + righe + '</tbody></table>', v.ok ? 'ok' : 'errore');
+      });
+    }
 
     $('piani-salva').onclick = function () {
       var corpo = {};
@@ -196,6 +227,16 @@
     };
 
     if (CHIAVE) carica();
+  })();
+  </script>
+  <script>
+  /* Stato di rete annunciato subito, non a fine richiesta fallita. */
+  (function () {
+    var b = document.getElementById('v6-offline');
+    function aggiorna() { b.hidden = navigator.onLine; }
+    window.addEventListener('online', aggiorna);
+    window.addEventListener('offline', aggiorna);
+    aggiorna();
   })();
   </script>
 </body>

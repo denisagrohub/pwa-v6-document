@@ -19,6 +19,7 @@ const debriefMod = require('./app-debrief.js');
 const pushMod = require('./app-push.js');
 const saas = require('./app-saas.js');
 const tsa = require('./app-tsa.js');
+const pdfpool = require('./app-pdfpool.js');
 const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 
@@ -2624,13 +2625,121 @@ async function handleInviteSigned(req, res) {
   return sendJson(res, 200, { ok: true, uploaded, total, finalReady });
 }
 
+const pdfPool = pdfpool.createPdfPool({});
+
 /* Assemblaggio del documento finale unico: PDF base + risposte e firme di
  * tutti i firmatari (riga di audit inclusa) + pagina di certificato con la
- * catena degli eventi del server. Poi notifica email a tutti i firmatari e
+ * catena degli eventi del server. Il lavoro CPU-bound (pdf-lib) gira in un
+ * worker del pool (app-pdfpool + pdf-assemblaggio-worker): l'event loop resta
+ * reattivo sotto carico. Poi notifica email a tutti i firmatari e
  * all'amministrazione. Richiede pdf-lib e il base in RAM: se mancano (dip.
  * non installata o riavvio che ha svuotato la RAM) l'assemblaggio salta —
  * fail-open, le copie firmate individuali restano inviate via email. */
+async function assembleFinalInPool(docSha, docName) {
+  const base = signedStore.base(docSha);
+  if (!base) {
+    console.warn('Assemblaggio: PDF base non disponibile (riavvio?) per ' + docSha.slice(0, 8));
+    return false;
+  }
+  let esito;
+  try {
+    esito = await pdfPool.esegui({
+      base,
+      docName: docName || 'documento',
+      firmatari: signedStore.signers(docSha),
+      eventi: eventStore.list(docSha),
+      revisione: (signedStore.meta(docSha) || {}).revisione || null
+    });
+  } catch (err) {
+    if (/Cannot find module/i.test(err.message) && /pdf-lib/.test(err.message)) {
+      console.warn('Assemblaggio: pdf-lib non installata sul server, salto il documento finale');
+    } else {
+      console.error('Assemblaggio fallito per ' + docSha.slice(0, 8) + ':', err.message);
+    }
+    return false;
+  }
+  try {
+    const outBytes = esito.outBytes;
+    const cid = esito.cid;
+    const tsaInfo = esito.tsaInfo;
+    const nota = esito.tsaNota || {};
+    if (nota.tipo === 'ottenuto') console.log('TSA: timestamp RFC 3161 ottenuto da ' + nota.tsaUrl + ' per ' + docSha.slice(0, 8));
+    else if (nota.tipo === 'rifiutato') console.warn('TSA: timestamp non ottenuto (' + nota.motivo + '), certificato emesso senza timestamp esterno');
+    else if (nota.tipo === 'fallito') console.warn('TSA: richiesta fallita (' + nota.motivo + '), certificato emesso senza timestamp esterno');
+    signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
+    salvaDocFirmato(docSha);
+    const saasEnvFinale = saasEnvelopes.byDoc(docSha);
+    if (saasEnvFinale) {
+      const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
+      if (aggiornato) {
+        salvaEnvelopes();
+        saasWebhookDispatch(aggiornato, 'envelope.completa');
+      }
+    }
+    /* Notifica finale: a tutti i firmatari e all'azienda tenant del documento
+     * (email dal suo partnerId: chiave dal menu 'azienda:<email>' o chiave API
+     * registrata). L'indirizzo di amministrazione riceve copia solo per i
+     * documenti V6: i PDF degli altri tenant restano tra loro e i firmatari. */
+    if (EMAIL_READY) {
+      let emailTenant = null;
+      let nomeTenant = null;
+      let copieTenant = [];
+      if (saasEnvFinale) {
+        const pid = saasEnvFinale.partnerId || '';
+        if (pid.startsWith('azienda:')) {
+          emailTenant = pid.slice('azienda:'.length).trim().toLowerCase();
+          const regMenu = emailRegistrata(emailTenant);
+          if (regMenu) nomeTenant = regMenu.azienda;
+        } else {
+          const reg = saasRegistrazioni.get(pid);
+          if (reg) {
+            emailTenant = String(reg.email || '').trim().toLowerCase();
+            nomeTenant = reg.azienda;
+          }
+        }
+        if (emailTenant) {
+          const impTenant = impostazioniDi(emailTenant);
+          if (impTenant.nome) nomeTenant = impTenant.nome;
+          /* La copia all'azienda e' sua: se la spegne, resta solo ai firmatari. */
+          copieTenant = impTenant.notifiche.pdfCompletato
+            ? impTenant.notifiche.copie
+            : [];
+        }
+      }
+      const dest = [...new Set(signedStore.signers(docSha).map((s) => s.email)
+        .concat(emailTenant && saasEnvFinale ? (impostazioniDi(emailTenant).notifiche.pdfCompletato ? [emailTenant] : []) : [])
+        .concat(copieTenant)
+        .concat(!emailTenant && sistemaCopiaV6() && sistemaNotificaEmail() ? [sistemaNotificaEmail()] : []))];
+      const perChi = nomeTenant ? ' per ' + nomeTenant : '';
+      const safe = invite.safePdfFilename((docName || 'documento').replace(/\.pdf$/i, '')) + '-completo-firmato.pdf';
+      /* Notifica best-effort fuori dal percorso critico: la firma non deve
+       * aspettare l'invio SMTP (sotto carico il sink puo' rispondere in
+       * centinaia di ms e ogni ms e' latenza del firmatario). */
+      sendEmail({
+        from: SMTP_FROM,
+        to: dest,
+        subject: 'Documento completato' + perChi + ' — tutte le firme apposte — ' + docName,
+        text: 'Tutti i firmatari hanno apposto la firma su “' + docName + '”'
+          + (nomeTenant ? ' (azienda: ' + nomeTenant + ')' : '') + '.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + cid + ').',
+        attachments: [{ filename: safe, content: outBytes }]
+      }).then(() => {
+        console.log('Email documento completo inviata a ' + dest.join(', '));
+      }).catch((err) => {
+        console.error('Email documento completo fallita:', err.message);
+      });
+    }
+    return true;
+  } catch (err) {
+    console.error('Assemblaggio fallito per ' + docSha.slice(0, 8) + ':', err.message);
+    return false;
+  }
+}
+
 async function assembleFinal(docSha, docName) {
+  /* Percorso worker opt-in: su istanze con piu' vCPU dedicati il pool riduce
+   * la latenza di coda, ma sul mero throughput misurato (sandbox 4 CPU di
+   * quota) l'assemblaggio inline e' risultato 2x superiore: resta il default. */
+  if (process.env.V6_PDF_POOL === '1') return assembleFinalInPool(docSha, docName);
   let pdfLib;
   try { pdfLib = require('pdf-lib'); } catch (_) {
     console.warn('Assemblaggio: pdf-lib non installata sul server, salto il documento finale');
@@ -4350,11 +4459,40 @@ async function handleChatElimina(req, res) {
   return sendJson(res, 200, { ok: true, kicked: esito.kicked });
 }
 
+/* Coda di invio con concorrenza limitata: il trasporto apre una connessione
+ * SMTP per ogni email, e a raffica (documento completato a tutti i firmatari)
+ * centinaia di handshake concorrenti affollano l'event loop e i rate limit
+ * del provider. massimo 4 invii in volo, il resto aspetta in coda. */
+const EMAIL_CONCORRENTI = 4;
+const codaEmail = [];
+let emailAttivi = 0;
+function inviaConLimite(mail) {
+  return new Promise((risolvi, rifiuta) => {
+    codaEmail.push({ mail, risolvi, rifiuta });
+    svuotaCodaEmail();
+  });
+}
+function svuotaCodaEmail() {
+  while (emailAttivi < EMAIL_CONCORRENTI && codaEmail.length) {
+    const invio = codaEmail.shift();
+    emailAttivi++;
+    sendEmailInvio(invio.mail).then((out) => {
+      emailAttivi--;
+      invio.risolvi(out);
+      svuotaCodaEmail();
+    }, (err) => {
+      emailAttivi--;
+      invio.rifiuta(err);
+      svuotaCodaEmail();
+    });
+  }
+}
+
 /* Wrapper con contatori per la console: ogni invio incrementa le statistiche
  * (successo o errore) senza toccare i punti di chiamata. */
 async function sendEmail(mail) {
   try {
-    const out = await sendEmailInvio(mail);
+    const out = await inviaConLimite(mail);
     emailStats.inviate += 1;
     return out;
   } catch (err) {

@@ -423,6 +423,24 @@ function aspetta(cond, timeoutMs, passoMs) {
   const verificaId = await richiesta('GET', '/api/v1/attend/sessioni/' + idId + '/verifica', undefined, KEY_UNO);
   ok(verificaId.json.ok && verificaId.json.verifica.integra, 'catena integra anche con credenziale + evidenze firmate');
 
+  console.log('\n[13] retention delle foto (DPIA: 90 giorni, poi via)');
+  const fsFoto = require('fs');
+  const pathFoto = require('path');
+  const dirFoto = process.env.V6_DATA_DIR;
+  const nomeRecente = 'v6-attend-foto-' + passata.json.sessione.id + '-prova-1.bin';
+  const nomeScaduta = 'v6-attend-foto-' + id + '-prova-1.bin';
+  fsFoto.writeFileSync(pathFoto.join(dirFoto, nomeRecente), Buffer.from('foto-recente'));
+  fsFoto.writeFileSync(pathFoto.join(dirFoto, nomeScaduta), Buffer.from('foto-scaduta'));
+  const sFoto = srv.store.get(id);
+  ok(!!sFoto && sFoto.status === 'chiusa', 'sessione principale chiusa: la retention le si applica');
+  sFoto.chiusaAt = Date.now() - 91 * 86400000;
+  srv.sweepFotoRetention();
+  ok(!fsFoto.existsSync(pathFoto.join(dirFoto, nomeScaduta)), 'foto oltre la retention (90gg) eliminate dal disco dallo scanner');
+  ok(fsFoto.existsSync(pathFoto.join(dirFoto, nomeRecente)), 'foto di una sessione chiusa da poco resta (retention rispettata)');
+  const fotoDash = await richiesta('POST', '/api/v1/attend/dashboard/foto/elimina', { sessioneId: id }, KEY_UNO);
+  ok(fotoDash.status === 200 && fotoDash.json.ok && fotoDash.json.retentionGiorni === 90, 'l\u2019azienda puo\u2019 anticipare l\u2019eliminazione delle foto dalla dashboard');
+  fsFoto.unlinkSync(pathFoto.join(dirFoto, nomeRecente));
+
   hook.close();
   srv.server.close();
   console.log('\nRisultato: ' + passed + ' ok, ' + failures + ' falliti');

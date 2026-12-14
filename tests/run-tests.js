@@ -1982,6 +1982,125 @@ const p2Async = (async () => {
   if (caPre === undefined) delete process.env.V6_TSA_CA_PEM; else process.env.V6_TSA_CA_PEM = caPre;
 })();
 
+/* Contratto frontend: le pagine HTML servite dall'API devono conservare i selettori,
+   gli attributi di accessibilita', il banner offline e il tema indigo/oro su cui
+   contano le suite e2e e l'esperienza enterprise. Se una pagina esce dal contratto
+   (ID rinominati, aria-live persa, tema blu legacy di ritorno), la suite fallisce qui. */
+console.log('\n[40] Contratto frontend (pagine servite dall API)');
+{
+  const leggiPagina = (nome) => fs.readFileSync(path.join(ROOT, nome), 'utf8');
+  const conta = (s, agg) => s.split(agg).length - 1;
+  const blu = '#1a73e8';
+  const rgbaBlu = 'rgba(26,115,232';
+
+  const pagRegistrazione = leggiPagina('attend-registrazione.html');
+  ok(conta(pagRegistrazione, '<form id="modulo-registrazione">') === 1, 'contratto registrazione: form modulo-registrazione presente');
+  ok(conta(pagRegistrazione, 'type="submit"') === 1, 'contratto registrazione: pulsante submit (Invio funziona)');
+  ok(conta(pagRegistrazione, 'id="stato" role="status" aria-live="polite"') === 1, 'contratto registrazione: area esito aria-live');
+  ok(conta(pagRegistrazione, 'id="copia-apikey"') === 1 && conta(pagRegistrazione, 'id="copia-secret"') === 1, 'contratto registrazione: pulsanti copia API key e secret');
+  ok(conta(pagRegistrazione, 'property="og:title"') === 1, 'contratto registrazione: meta OG');
+  ok(pagRegistrazione.includes('#4338ca') && !pagRegistrazione.includes(blu) && !pagRegistrazione.includes(rgbaBlu), 'contratto registrazione: tema indigo, nessun residuo blu legacy');
+
+  const pagDashboard = leggiPagina('dashboard-attend.html');
+  ok(conta(pagDashboard, '<form id="login-form">') === 1, 'contratto dashboard-attend: form login presente');
+  ok(conta(pagDashboard, 'type="submit"') === 1, 'contratto dashboard-attend: pulsante submit (Invio funziona)');
+  ok(conta(pagDashboard, 'id="login-esito" role="status" aria-live="polite"') === 1, 'contratto dashboard-attend: esito login aria-live');
+  ok(conta(pagDashboard, 'scope="col"') >= 3, 'contratto dashboard-attend: intestazioni tabella con scope=col');
+  ok(conta(pagDashboard, 'id="v6-offline"') === 1 && conta(pagDashboard, "addEventListener('offline'") === 1, 'contratto dashboard-attend: banner offline reattivo');
+  ok(conta(pagDashboard, 'data-copia-chiave') === 1, 'contratto dashboard-attend: copia API key con feedback');
+  ok(pagDashboard.includes('#4338ca') && !pagDashboard.includes(blu) && !pagDashboard.includes(rgbaBlu), 'contratto dashboard-attend: tema indigo, nessun residuo blu legacy');
+
+  const pagAdmin = leggiPagina('admin-attend.html');
+  ok(conta(pagAdmin, '<form id="login-form">') === 1, 'contratto admin-attend: form login presente');
+  ok(conta(pagAdmin, 'type="submit"') === 1, 'contratto admin-attend: pulsante submit (Invio funziona)');
+  ok(conta(pagAdmin, 'id="login-esito" role="status" aria-live="polite"') === 1, 'contratto admin-attend: esito login aria-live');
+  ok(conta(pagAdmin, 'id="v6-offline"') === 1 && conta(pagAdmin, "addEventListener('offline'") === 1, 'contratto admin-attend: banner offline reattivo');
+  ok(conta(pagAdmin, 'button.rosso') === 1 && conta(pagAdmin, 'data-revoca') === 1, 'contratto admin-attend: azione revoca partner presente');
+  ok(conta(pagAdmin, 'scope="col"') >= 3, 'contratto admin-attend: intestazioni tabella con scope=col');
+  ok(pagAdmin.includes('#4338ca') && !pagAdmin.includes(blu) && !pagAdmin.includes(rgbaBlu), 'contratto admin-attend: tema indigo, nessun residuo blu legacy');
+
+  const pagLanding = leggiPagina('attend-landing.html');
+  ok(conta(pagLanding, 'property="og:title"') === 1, 'contratto landing: meta OG');
+  for (const rotta of ['attend-registrazione', 'attend-gestione', 'attend-admin', 'attend']) {
+    ok(conta(pagLanding, 'https://www.v6impresa.it/' + rotta + '">') === 1, 'contratto landing: link canonico /' + rotta + ' su www.v6impresa.it');
+  }
+  ok(pagLanding.includes('#4338ca') && !pagLanding.includes(blu) && !pagLanding.includes(rgbaBlu), 'contratto landing: tema indigo, nessun residuo blu legacy');
+
+  const pagAttend = leggiPagina('attend.html');
+  ok(conta(pagAttend, 'id="cam-hint" role="status" aria-live="polite"') === 1, 'contratto attend: suggerimento camera aria-live');
+  ok(conta(pagAttend, 'id="registro-stato" role="status" aria-live="polite"') === 1, 'contratto attend: stato registro aria-live');
+  ok(conta(pagAttend, 'id="att-badge-wrap" class="hidden" role="status" aria-live="polite"') === 1, 'contratto attend: badge offline aria-live');
+  ok(conta(pagAttend, 'id="v6-offline"') === 1 && conta(pagAttend, "addEventListener('offline'") === 1, 'contratto attend: banner offline reattivo');
+  ok(conta(pagAttend, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto attend: theme-color indigo scuro');
+  ok(pagAttend.includes('#4338ca') && !pagAttend.includes(blu) && !pagAttend.includes(rgbaBlu), 'contratto attend: override indigo, nessun residuo blu legacy');
+
+  const pagDash = leggiPagina('dashboard.html');
+  ok(conta(pagDash, 'id="stato" role="status" aria-live="polite"') === 1, 'contratto dashboard sign: stato aria-live');
+  ok(conta(pagDash, 'id="wz-esito" role="status" aria-live="polite"') === 1, 'contratto dashboard sign: esito wizard aria-live');
+  ok(conta(pagDash, 'id="audit-stato" role="status" aria-live="polite"') === 1, 'contratto dashboard sign: stato audit aria-live');
+
+  const pagSign = leggiPagina('myv6sign.html');
+  ok(conta(pagSign, 'id="stato" role="status" aria-live="polite"') === 1, 'contratto myv6sign: stato firma aria-live');
+  ok(conta(pagSign, 'id="stato-chiavi" role="status" aria-live="polite"') === 1, 'contratto myv6sign: stato chiavi aria-live');
+  ok(conta(pagSign, "e.key === 'Enter'") === 1 && conta(pagSign, 'entra-codice') >= 1, 'contratto myv6sign: i metodi di accesso rispondono a Invio');
+
+  const pagHub = leggiPagina('index.html');
+  ok(conta(pagHub, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto hub sign: theme-color indigo');
+  ok(conta(pagHub, 'integrity="sha384-') === 1 && conta(pagHub, 'crossorigin="anonymous"') === 1, 'contratto hub sign: pdf-lib da CDN con SRI');
+  ok(!pagHub.includes(blu), 'contratto hub sign: nessun residuo blu legacy');
+
+  ok(conta(pagDash, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto dashboard sign: theme-color indigo');
+  ok(conta(pagDash, 'id="v6-dialog"') === 1 && conta(pagDash, 'window.v6Conferma') === 1, 'contratto dashboard sign: finestra di conferma di marca');
+  ok(!pagDash.includes('window.confirm') && !pagDash.includes('!confirm('), 'contratto dashboard sign: nessun confirm() nativo');
+  ok(conta(pagDash, "caricaScript('https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js', 'sha384-") === 1, 'contratto dashboard sign: pdf-lib caricata con SRI');
+  ok(conta(pagDash, "pdf.min.js', 'sha384-") === 1, 'contratto dashboard sign: pdf.js caricata con SRI');
+
+  ok(conta(pagDashboard, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto dashboard-attend: theme-color indigo');
+  ok(conta(pagDashboard, 'id="v6-dialog"') === 1 && conta(pagDashboard, 'window.v6Conferma') === 1, 'contratto dashboard-attend: finestra di conferma di marca');
+  ok(!pagDashboard.includes('window.confirm') && !pagDashboard.includes('!confirm('), 'contratto dashboard-attend: nessun confirm() nativo');
+
+  ok(conta(pagSign, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto myv6sign: theme-color indigo');
+  ok(pagSign.includes('#1e1b4b') && !pagSign.includes('#070d1a') && !pagSign.includes('#0b1426'), 'contratto myv6sign: famiglia indigo, nessun navy legacy');
+
+  const pagDocs = leggiPagina('api-docs.html');
+  ok(conta(pagDocs, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto api-docs: theme-color indigo');
+  ok(pagDocs.includes('#1e1b4b') && !pagDocs.includes('#070d1a') && !pagDocs.includes('#0b1426'), 'contratto api-docs: famiglia indigo, nessun navy legacy');
+
+  const pagRev = leggiPagina('revisione.html');
+  ok(conta(pagRev, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto revisione: theme-color indigo');
+  ok(conta(pagRev, 'role="alert"') === 2, 'contratto revisione: errori parere/certifica annunciati (role=alert)');
+  ok(conta(pagRev, "s.integrity = 'sha384-") === 1 && conta(pagRev, "s.crossOrigin = 'anonymous'") === 1, 'contratto revisione: pdf-lib caricata con SRI');
+  ok(pagRev.includes('#1e1b4b') && !pagRev.includes('#0b1426') && !pagRev.includes('#1d4ed8'), 'contratto revisione: famiglia indigo, nessun navy/blu legacy');
+
+  const pagPartner = leggiPagina('partner.html');
+  ok(conta(pagPartner, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto partner: theme-color indigo');
+  ok(conta(pagPartner, 'id="stato" class="status hidden" role="status" aria-live="polite"') === 1, 'contratto partner: area stato aria-live');
+  ok(conta(pagPartner, '<form id="form-registrazione">') === 1 && conta(pagPartner, 'type="submit"') === 1, 'contratto partner: form di registrazione con submit (Invio funziona)');
+  ok(conta(pagPartner, 'id="btn-copia"') === 1 && conta(pagPartner, 'btn-copia\'\').addEventListener') === 1, 'contratto partner: pulsante copia-tutte presente E collegato (bug #btn-copia chiuso)');
+  ok(conta(pagPartner, 'data-copia') >= 3, 'contratto partner: copia singola per ogni credenziale');
+  ok(conta(pagPartner, 'id="btn-env"') === 1, 'contratto partner: download v6-sign.env');
+  ok(conta(pagPartner, 'partner-canali') === 1 && conta(pagPartner, 'href="/myv6sign"') === 1, 'contratto partner: scelta canale dashboard/API');
+  ok(conta(pagPartner, 'partner-check') === 1, 'contratto partner: lista di attivazione post-registrazione');
+  ok(!pagPartner.includes('#070d1a') && !pagPartner.includes('#0b1426') && pagPartner.includes('#1e1b4b'), 'contratto partner: famiglia indigo, nessun navy legacy');
+  ok(conta(pagPartner, 'property="og:title"') === 1, 'contratto partner: meta OG');
+
+  ok(conta(pagRev, 'height:clamp(420px, calc(100vh - 300px), 780px)') === 1, 'contratto revisione: PDF responsive, non piu altezza fissa');
+  ok(conta(pagRev, 'class="colonne"') === 1 && conta(pagRev, 'class="destra"') === 1, 'contratto revisione: vista a due colonne su desktop');
+  ok(conta(pagRev, 'class="skeleton"') === 3, 'contratto revisione: skeleton di caricamento');
+  ok(!pagRev.includes("font-family:'Segoe UI'"), 'contratto revisione: tipografia di famiglia');
+  for (const id of ['esito', 'note', 'note-cert', 'errore-parere', 'errore-cert', 'card-parere', 'card-certificata', 'blocco-caricamento', 'blocco-errore', 'blocco-fine', 'pdf-frame', 'pdf-apri']) {
+    ok(conta(pagRev, 'id="' + id + '"') === 1, 'contratto revisione: #' + id + ' preservato');
+  }
+
+  ok(conta(pagDocs, 'class="indice"') === 1 && conta(pagDocs, 'href="#envelope"') === 1, 'contratto api-docs: indice sticky con ancore');
+  ok(conta(pagDocs, 'copia-pre') === 2 && conta(pagDocs, "querySelectorAll('pre')") === 1, 'contratto api-docs: copia su ogni blocco di codice');
+  ok(conta(pagDocs, 'curl -X POST') === 1 && conta(pagDocs, 'await fetch(') === 1, 'contratto api-docs: prima chiamata curl/fetch copiabile');
+  ok(conta(pagDocs, '.metodo.get') === 1, 'contratto api-docs: badge GET distinto da POST');
+  for (const id of ['basia', 'registrazione', 'envelope', 'parti', 'revisione', 'webhook', 'piani', 'errori', 'checklist']) {
+    ok(conta(pagDocs, 'id="' + id + '"') === 1, 'contratto api-docs: anchor #' + id + ' preservato');
+  }
+}
+
 Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
