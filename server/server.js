@@ -31,6 +31,7 @@ const ATTEND_PAGINE = new Set([
 ]);
 const tsa = require('./app-tsa.js');
 const pdfpool = require('./app-pdfpool.js');
+const VERSIONE_SERVIZIO = require('./package.json').version;
 const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 
@@ -4944,8 +4945,13 @@ const server = http.createServer((req, res) => {
       /* G1: il bot annuncia gli impegni del calendario Google in chat privata. */
       void chatMod.avvisiCalendarioGoogle(process.env).catch(() => null);
     }
+    const mem = process.memoryUsage();
     return sendJson(res, 200, {
       ok: true,
+      servizio: 'v6-sign',
+      versione: VERSIONE_SERVIZIO,
+      uptimeSec: Math.round(process.uptime()),
+      memoriaMb: Math.round(mem.rss / (1024 * 1024)),
       smtp: !!(SMTP_HOST && SMTP_USER && SMTP_PASS),
       brevo: !!BREVO_API_KEY,
       app: auth.appConfigured(process.env),

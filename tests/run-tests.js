@@ -1983,6 +1983,45 @@ const p2Async = (async () => {
 })();
 
 /* Depositi certificati (data certa): store, catena di hash, TSA finta, certificato PDF. */
+const backupAsync = (async () => {
+  const backup = require('../scripts/backup.js');
+  const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-backup-test-'));
+  const dati = path.join(dir, 'data');
+  fs.mkdirSync(path.join(dati, 'foto'), { recursive: true });
+  fs.writeFileSync(path.join(dati, 'sessione-1.json'), JSON.stringify({ id: 's1', corso: 'Sicurezza base' }));
+  fs.writeFileSync(path.join(dati, 'foto', 'e1.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]));
+  const rB = backup.creaBackup(dati, path.join(dir, 'bu.json'));
+  ok(rB.voci === 2, 'backup: due file nello archivio (json + foto binaria)');
+  const bu = JSON.parse(fs.readFileSync(path.join(dir, 'bu.json'), 'utf8'));
+  ok(bu.formato === 'v6-backup-1' && bu.file['foto/e1.jpg'].sha256 === backup.sha256(fs.readFileSync(path.join(dati, 'foto', 'e1.jpg'))), 'backup: impronta sha256 della foto corretta');
+
+  /* Simulo la perdita del disco: directory distrutta e ricreata vuota. */
+  fs.rmSync(dati, { recursive: true, force: true });
+  const rR = backup.ripristinaBackup(path.join(dir, 'bu.json'), dati);
+  ok(rR.file === 2 && rR.verificati === 2, 'ripristino: file ricreati e verificati');
+  ok(JSON.parse(fs.readFileSync(path.join(dati, 'sessione-1.json'), 'utf8')).corso === 'Sicurezza base', 'ripristino: contenuto JSON identico');
+  ok(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]).equals(fs.readFileSync(path.join(dati, 'foto', 'e1.jpg'))), 'ripristino: byte della foto identici');
+
+  /* Backup corrotto: un byte cambiato -> il ripristino si rifiuta. */
+  const corrotto = JSON.parse(fs.readFileSync(path.join(dir, 'bu.json'), 'utf8'));
+  corrotto.file['sessione-1.json'].base64 = Buffer.from('dati manomessi').toString('base64');
+  fs.writeFileSync(path.join(dir, 'corrotto.json'), JSON.stringify(corrotto));
+  let rifiutato = false;
+  try { backup.ripristinaBackup(path.join(dir, 'corrotto.json'), path.join(dir, 'altrove')); }
+  catch (e) { rifiutato = /impronta non corrispondente/.test(e.message); }
+  ok(rifiutato, 'ripristino: backup corrotto rifiutato (nessun ripristino parziale)');
+
+  /* Percorso non sicuro: una voce che esce dalla datadir è bloccata. */
+  const malevolo = { formato: 'v6-backup-1', creatoIl: Date.now(), file: { '../fuori.json': { sha256: backup.sha256(Buffer.from('x')), base64: Buffer.from('x').toString('base64') } } };
+  fs.writeFileSync(path.join(dir, 'malevolo.json'), JSON.stringify(malevolo));
+  let bloccato = false;
+  try { backup.ripristinaBackup(path.join(dir, 'malevolo.json'), dati); }
+  catch (e) { bloccato = /Percorso non sicuro/.test(e.message); }
+  ok(bloccato, 'ripristino: path traversal bloccato');
+  fs.rmSync(dir, { recursive: true, force: true });
+})();
+
 const depositiAsync = (async () => {
   const dep = require('../server/app-depositi.js');
   let tempo = 1735689600000; // 2025-01-01T00:00:00Z
@@ -2295,7 +2334,7 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   }
 }
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, depositiAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, backupAsync, depositiAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
