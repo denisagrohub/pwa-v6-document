@@ -1982,6 +1982,63 @@ const p2Async = (async () => {
   if (caPre === undefined) delete process.env.V6_TSA_CA_PEM; else process.env.V6_TSA_CA_PEM = caPre;
 })();
 
+/* Depositi certificati (data certa): store, catena di hash, TSA finta, certificato PDF. */
+const depositiAsync = (async () => {
+  const dep = require('../server/app-depositi.js');
+  let tempo = 1735689600000; // 2025-01-01T00:00:00Z
+  const tsaChiamate = [];
+  const store = dep.createDepositiStore({
+    clock: () => tempo,
+    tsaFn: async (dataBytes) => { tsaChiamate.push(dataBytes.length); return { ok: true, tsr: Buffer.from([1, 2, 3]), tsaUrl: 'http://tsa-finta' }; }
+  });
+  ok(typeof dep.PDF_MAX_BYTES === 'number' && dep.PDF_MAX_BYTES === 10 * 1024 * 1024, 'depositi: limite documento 10 MB');
+
+  const manca = store.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'contratto.pdf', bytes: null });
+  ok(manca.ok === false, 'depositi: documento mancante rifiutato');
+  const troppo = store.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'grosso.pdf', bytes: Buffer.alloc(dep.PDF_MAX_BYTES + 1) });
+  ok(troppo.ok === false && /10 MB/.test(troppo.error), 'depositi: documento oltre il limite rifiutato');
+
+  const pdfA = Buffer.from('%PDF-1.4 contratto di prova\n');
+  const r1 = store.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'contratto.pdf', bytes: pdfA });
+  ok(r1.ok === true && r1.deposito.cid.startsWith('V6D-20250101-'), 'depositi: primo deposito con cid del giorno (V6D-YYYYMMDD-XXXX)');
+  ok(r1.deposito.sha256 === dep.sha256hex(pdfA), 'depositi: impronta sha256 del contenuto esatto');
+  ok(r1.deposito.catena.prev === null, 'depositi: primo deposito apre la catena (prev nullo)');
+  await store.ancoraTsa(r1.deposito.id);
+  ok(r1.deposito.tsa && r1.deposito.tsa.ok === true && tsaChiamate.length === 1, 'depositi: marca temporale ancorata (TSA chiamata con i byte del documento)');
+
+  tempo += 86400000;
+  const pdfB = Buffer.from('%PDF-1.4 verbale di prova\n');
+  const r2 = store.crea({ tenant: 't2', azienda: 'Azienda Due', nome: 'verbale.pdf', bytes: pdfB });
+  const previsto = dep.sha256hex(r1.deposito.catena.entry + '|' + r2.deposito.cid + '|' + dep.sha256hex(pdfB));
+  ok(r2.deposito.catena.prev === r1.deposito.catena.entry && r2.deposito.catena.entry === previsto, 'depositi: catena di hash collegata (ogni ingresso richiama il precedente)');
+
+  const tsaSpenta = dep.createDepositiStore({ clock: () => tempo, tsaFn: async () => ({ ok: false, reason: 'non-configurato' }) });
+  const r3 = tsaSpenta.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'senza-tsa.pdf', bytes: pdfA });
+  await tsaSpenta.ancoraTsa(r3.deposito.id);
+  ok(r3.deposito.tsa.ok === false && r3.deposito.tsa.reason === 'non-configurato', 'depositi: TSA non configurata -> deposito valido con data del registro (fail-open)');
+
+  const listaT1 = store.lista('t1');
+  ok(listaT1.length === 1 && listaT1[0].tenant === undefined && listaT1[0].bytes === undefined, 'depositi: lista filtrata per tenant, vista senza byte e senza tenant');
+  const listaTutti = store.lista();
+  ok(listaTutti.length === 2 && listaTutti[0].id === r2.deposito.id && listaTutti[0].tenant === 't2', 'depositi: lista completa in ordine di inserimento inverso con tenant');
+  ok(store.get('inventato') === null && store.documento('inventato') === null, 'depositi: deposito inesistente -> null senza lanciare');
+
+  const clone = dep.createDepositiStore({ clock: () => tempo, tsaFn: async () => ({ ok: false, reason: 'non-configurato' }) });
+  clone.hydrate(JSON.parse(JSON.stringify(store.serialize())));
+  ok(clone.get(r1.deposito.id).sha256 === r1.deposito.sha256 && Buffer.compare(clone.documento(r1.deposito.id), pdfA) === 0, 'depositi: serialize/hydrate roundtrip (byte e impronta identici)');
+  ok(clone.get(r2.deposito.id).catena.entry === r2.deposito.catena.entry && clone.stats().ultimoHash === store.stats().ultimoHash, 'depositi: roundtrip conserva catena e ultimoHash');
+
+  const cert = await store.certificato(r1.deposito.id);
+  ok(Buffer.isBuffer(cert) && cert.subarray(0, 5).toString() === '%PDF-', 'depositi: certificato PDF generato (header %PDF)');
+  ok(cert.length > 1000, 'depositi: certificato PDF non vuoto (' + cert.length + ' byte)');
+  ok(await store.certificato('inventato') === null, 'depositi: certificato di deposito inesistente -> null');
+
+  ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
+  const primaDi = store.lista().length;
+  ok(store.elimina(r2.deposito.id, 't1') === false, 'depositi: un tenant non elimina i depositi di un altro');
+  ok(store.elimina(r2.deposito.id, 't2') === true && store.lista().length === primaDi - 1, 'depositi: eliminazione del proprio deposito riuscita');
+})();
+
 /* Contratto frontend: le pagine HTML servite dall'API devono conservare i selettori,
    gli attributi di accessibilita', il banner offline e il tema indigo/oro su cui
    contano le suite e2e e l'esperienza enterprise. Se una pagina esce dal contratto
@@ -2042,6 +2099,12 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(conta(pagDash, 'id="stato" role="status" aria-live="polite"') === 1, 'contratto dashboard sign: stato aria-live');
   ok(conta(pagDash, 'id="wz-esito" role="status" aria-live="polite"') === 1, 'contratto dashboard sign: esito wizard aria-live');
   ok(conta(pagDash, 'id="audit-stato" role="status" aria-live="polite"') === 1, 'contratto dashboard sign: stato audit aria-live');
+  ok(conta(pagDash, 'id="sec-depositi"') === 1 && conta(pagDash, 'data-vai="sec-depositi"') === 1, 'contratto dashboard sign: sezione depositi con voce di menu');
+  ok(conta(pagDash, 'id="file-deposito" accept="application/pdf"') === 1, 'contratto dashboard sign: caricamento deposito (solo PDF)');
+  ok(conta(pagDash, "function renderDepositi()") === 1 && conta(pagDash, "renderDepositi();") === 1, 'contratto dashboard sign: depositi renderizzati in entrambe le viste');
+  ok(/'sec-panoramica'[\s\S]*?'sec-depositi'/.test(pagDash) && /'sec-documenti', 'sec-depositi', 'sec-servizio'/.test(pagDash), 'contratto dashboard sign: depositi in PAGINE per operatore e azienda');
+  ok(conta(pagDash, '/api/app/gestione/depositi') >= 2, 'contratto dashboard sign: API depositi chiamate in carica e upload');
+  ok(conta(pagDash, 'data-dep="certificato"') === 1, 'contratto dashboard sign: download certificato separato dal documento');
 
   const pagSign = leggiPagina('myv6sign.html');
   ok(conta(pagSign, 'id="stato" role="status" aria-live="polite"') === 1, 'contratto myv6sign: stato firma aria-live');
@@ -2105,7 +2168,7 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   }
 }
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, depositiAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
