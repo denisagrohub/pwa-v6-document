@@ -464,7 +464,7 @@ function assert(cond, msg) {
   assert(dashRev.includes('caricaTotp') && dashRev.includes('totp-widget') && dashRev.includes('Audit di sistema'),
     'dashboard: widget 2FA con QR code e blocco audit di sistema');
   const partnerTema = await req('GET', '/partner.html');
-  assert(partnerTema.status === 200 && partnerTema.buf.toString('utf8').includes('#070d1a'), 'tema enterprise navy/oro anche su /partner.html');
+  assert(partnerTema.status === 200 && partnerTema.buf.toString('utf8').includes('#0c0a23'), 'tema enterprise indigo/oro anche su /partner.html');
   const rev = await req('GET', '/revisione.html');
   assert(rev.status === 200 && rev.buf.toString('utf8').includes('oro-vivo'), 'brand V6 Sign allineato sul portale professionista');
 

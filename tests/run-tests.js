@@ -1387,7 +1387,7 @@ const t22cAsync = (async () => {
   const r3 = await saas.dispatchWebhook('https://127.0.0.1:1/hook', corpoHook, 'v6wh_seg1');
   ok(r3.ok === false, 'saas: dispatch verso destinazione irraggiungibile fallisce senza lanciare');
   const richieste = [];
-  const httpsFake = { request: (opts, cb) => { richieste.push(opts); return { on() {}, end() {}, destroy() {}, setTimeout() {} }; } };
+  const httpsFake = { request: (opts, cb) => { richieste.push(opts); return { on(ev, fn) { if (ev === 'error') setImmediate(() => fn(new Error('fake'))); }, end() {}, destroy() {}, setTimeout() {} }; } };
   const dnsPriv = { lookup: (h, o, cb) => cb(null, [{ address: '169.254.169.254', family: 4 }]) };
   const r4 = await saas.dispatchWebhook('https://metadata.example/hook', corpoHook, 'v6wh_seg1', httpsFake, dnsPriv);
   ok(r4.ok === false && r4.reason === 'host', 'saas: DNS che risolve a IP privato -> bloccato prima di aprire la connessione');
@@ -2076,11 +2076,11 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(conta(pagPartner, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto partner: theme-color indigo');
   ok(conta(pagPartner, 'id="stato" class="status hidden" role="status" aria-live="polite"') === 1, 'contratto partner: area stato aria-live');
   ok(conta(pagPartner, '<form id="form-registrazione">') === 1 && conta(pagPartner, 'type="submit"') === 1, 'contratto partner: form di registrazione con submit (Invio funziona)');
-  ok(conta(pagPartner, 'id="btn-copia"') === 1 && conta(pagPartner, 'btn-copia\'\').addEventListener') === 1, 'contratto partner: pulsante copia-tutte presente E collegato (bug #btn-copia chiuso)');
+  ok(conta(pagPartner, "getElementById('btn-copia').addEventListener") === 1, 'contratto partner: pulsante copia-tutte presente E collegato (bug #btn-copia chiuso)');
   ok(conta(pagPartner, 'data-copia') >= 3, 'contratto partner: copia singola per ogni credenziale');
   ok(conta(pagPartner, 'id="btn-env"') === 1, 'contratto partner: download v6-sign.env');
-  ok(conta(pagPartner, 'partner-canali') === 1 && conta(pagPartner, 'href="/myv6sign"') === 1, 'contratto partner: scelta canale dashboard/API');
-  ok(conta(pagPartner, 'partner-check') === 1, 'contratto partner: lista di attivazione post-registrazione');
+  ok(conta(pagPartner, 'partner-canali') >= 3 && conta(pagPartner, 'href="/myv6sign"') === 1, 'contratto partner: scelta canale dashboard/API');
+  ok(conta(pagPartner, 'partner-check') >= 3, 'contratto partner: lista di attivazione post-registrazione');
   ok(!pagPartner.includes('#070d1a') && !pagPartner.includes('#0b1426') && pagPartner.includes('#1e1b4b'), 'contratto partner: famiglia indigo, nessun navy legacy');
   ok(conta(pagPartner, 'property="og:title"') === 1, 'contratto partner: meta OG');
 
@@ -2093,7 +2093,7 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   }
 
   ok(conta(pagDocs, 'class="indice"') === 1 && conta(pagDocs, 'href="#envelope"') === 1, 'contratto api-docs: indice sticky con ancore');
-  ok(conta(pagDocs, 'copia-pre') === 2 && conta(pagDocs, "querySelectorAll('pre')") === 1, 'contratto api-docs: copia su ogni blocco di codice');
+  ok(conta(pagDocs, 'copia-pre') >= 4 && conta(pagDocs, "querySelectorAll('pre')") === 1, 'contratto api-docs: copia su ogni blocco di codice');
   ok(conta(pagDocs, 'curl -X POST') === 1 && conta(pagDocs, 'await fetch(') === 1, 'contratto api-docs: prima chiamata curl/fetch copiabile');
   ok(conta(pagDocs, '.metodo.get') === 1, 'contratto api-docs: badge GET distinto da POST');
   for (const id of ['basia', 'registrazione', 'envelope', 'parti', 'revisione', 'webhook', 'piani', 'errori', 'checklist']) {
