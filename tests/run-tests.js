@@ -1983,6 +1983,40 @@ const p2Async = (async () => {
 })();
 
 /* Depositi certificati (data certa): store, catena di hash, TSA finta, certificato PDF. */
+const attendPushAsync = (async () => {
+  const push = require('../server/app-attend-push.js');
+  const envChiavi = { V6_ATTEND_VAPID_PUBLIC_KEY: 'pub-test', V6_ATTEND_VAPID_PRIVATE_KEY: 'priv-test' };
+  ok(push.chiavePubblica(envChiavi) === 'pub-test', 'push attend: chiave VAPID dedicata letta');
+  ok(push.chiavePubblica({ V6CHAT_VAPID_PUBLIC_KEY: 'pub-famiglia' }) === 'pub-famiglia', 'push attend: fallback sulla chiave VAPID della famiglia');
+  ok(push.validaAbbonamento({ endpoint: 'http://x', keys: { p256dh: 'a', auth: 'b' } }) === null, 'push attend: endpoint http rifiutato');
+  const ab = { endpoint: 'https://push.example/uno', keys: { p256dh: 'a', auth: 'b' } };
+  ok(push.validaAbbonamento(ab) && push.validaAbbonamento({ endpoint: 'https://x', keys: {} }) === null, 'push attend: abbonamento valido e senza chiavi rifiutato');
+
+  const lista = [];
+  ok(push.aggiornaAbbonamenti(lista, 'c1', ab).ok === true, 'push attend: primo abbonamento registrato');
+  ok(push.aggiornaAbbonamenti(lista, 'c1', ab).ok === true && lista.length === 1, 'push attend: stesso endpoint non duplica');
+  ok(push.aggiornaAbbonamenti(lista, 'c1', { endpoint: 'https://push.example/due', keys: { p256dh: 'a', auth: 'b' } }).ok === true, 'push attend: secondo dispositivo registrato');
+  ok(push.aggiornaAbbonamenti(lista, 'c1', { endpoint: 'https://push.example/tre', keys: { p256dh: 'a', auth: 'b' } }).ok === true, 'push attend: terzo dispositivo registrato');
+  ok(push.aggiornaAbbonamenti(lista, 'c1', { endpoint: 'https://push.example/quattro', keys: { p256dh: 'a', auth: 'b' } }).codice === 'troppi_dispositivi', 'push attend: quarto dispositivo rifiutato (max ' + push.MAX_ABBONAMENTI + ')');
+  ok(push.aggiornaAbbonamenti([], 'c2', ab).ok === true, 'push attend: altro corsista senza interferire col tetto di c1');
+
+  const sessione = { pushAbbonamenti: [
+    { corsistaId: 'c1', endpoint: 'https://push.example/uno', keys: { p256dh: 'a', auth: 'b' } },
+    { corsistaId: 'c1', endpoint: 'https://push.example/due', keys: { p256dh: 'a', auth: 'b' } }
+  ] };
+  const inviate = [];
+  const inviaMock = async (env, ab, msg) => { inviate.push({ endpoint: ab.endpoint, msg }); return { ok: true }; };
+  const r1 = await push.inviaASessione(envChiavi, sessione, 'Checkpoint 2 aperto', 'Rispondi entro le 10:30', '/attend', inviaMock);
+  ok(r1.ok === true && r1.inviati === 2 && inviate.length === 2, 'push attend: spinta a tutti i dispositivi della sessione');
+  ok(inviate.every((x) => x.msg.titolo === 'Checkpoint 2 aperto' && x.msg.url === '/attend'), 'push attend: titolo e payload della notifica corretti');
+  ok((await push.inviaASessione(envChiavi, {}, 't', 'c', '/attend')).inviati === 0, 'push attend: sessione senza abbonamenti e’ no-op');
+  ok((await push.inviaASessione({}, sessione, 't', 'c', '/attend')).motivo === 'vapid', 'push attend: senza chiavi VAPID la spinta si rifiuta con motivo');
+
+  const inviaMorto = async (env, ab) => (ab.endpoint.endsWith('/uno') ? { ok: false, morto: true } : { ok: true });
+  const r2 = await push.inviaASessione(envChiavi, sessione, 't', 'c', '/attend', inviaMorto);
+  ok(r2.inviati === 1 && r2.rimossi === 1 && sessione.pushAbbonamenti.length === 1 && sessione.pushAbbonamenti[0].endpoint.endsWith('/due'), 'push attend: abbonamento gone (410) rimosso dalla lista');
+})();
+
 const depositiAsync = (async () => {
   const dep = require('../server/app-depositi.js');
   let tempo = 1735689600000; // 2025-01-01T00:00:00Z
@@ -2168,7 +2202,7 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   }
 }
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, depositiAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, depositiAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

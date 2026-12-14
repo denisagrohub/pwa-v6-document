@@ -9,6 +9,7 @@
  * catena, firma esiti e attestato sono testabili senza rete. */
 
 const crypto = require('crypto');
+const pushMod = require('./app-attend-push.js');
 
 const API_KEY_PREFIX = 'v6at_';
 const TOKEN_CORSISTA_PREFIX = 'v6atc_';
@@ -857,6 +858,7 @@ function createAttendEngine(opts) {
     const t = nowFn();
     const attivazioni = [];
     const allarmi = [];
+    const aperti = [];
     const daChiudere = [];
     for (const s of store.tutte()) {
       if (s.status === 'programmata' && t >= s.inizioAt && t < s.fineAt) {
@@ -866,6 +868,24 @@ function createAttendEngine(opts) {
       }
       if (s.status === 'attiva') {
         s.allarmiN = s.allarmiN || [];
+        /* Finestra del checkpoint appena aperta: una sola notifica push per
+         * checkpoint (s.pushApertiN), il corsista la riceve anche a app
+         * chiusa e sa che ha poco tempo. */
+        s.pushApertiN = s.pushApertiN || [];
+        for (const cp of s.checkpoints) {
+          const apertoDa = cp.ts - s.tolleranzaMin * 60000;
+          if (t < apertoDa || t > cp.ts + s.tolleranzaMin * 60000 * RITARDO_MOLTIPLICATORE) continue;
+          if (s.pushApertiN.includes(cp.n)) continue;
+          s.pushApertiN.push(cp.n);
+          aperti.push({
+            sessioneId: s.id,
+            partnerId: s.partnerId,
+            checkpoint: cp.n,
+            apertoDa,
+            scadenzaTs: cp.ts + s.tolleranzaMin * 60000 * RITARDO_MOLTIPLICATORE,
+            tolleranzaMin: s.tolleranzaMin
+          });
+        }
         for (const cp of s.checkpoints) {
           if (t <= cp.ts + s.tolleranzaMin * 60000 * RITARDO_MOLTIPLICATORE) continue;
           if (s.allarmiN.includes(cp.n)) continue;
@@ -882,8 +902,25 @@ function createAttendEngine(opts) {
         daChiudere.push({ id: s.id, partnerId: s.partnerId, webhookUrl: s.webhookUrl });
       }
     }
-    if (attivazioni.length || allarmi.length) store.persist();
-    return { attivazioni, allarmi, daChiudere };
+    if (attivazioni.length || allarmi.length || aperti.length) store.persist();
+    return { attivazioni, allarmi, aperti, daChiudere };
+  }
+
+  /* La PWA corsista registra il device per le notifiche Web Push (checkpoint
+   * aperto, sessione attiva): abbonamento validato, tetto 3 dispositivi. */
+  function registraPushCorsista(tokenRaw, abbonamento) {
+    const a = autenticaToken(tokenRaw);
+    if (!a.ok) return a;
+    const s = a.sessione;
+    if (s.status === 'chiusa') return { ok: false, stato: 409, codice: 'sessione_non_attiva', error: 'La sessione e’ chiusa' };
+    s.pushAbbonamenti = s.pushAbbonamenti || [];
+    const r = pushMod.aggiornaAbbonamenti(s.pushAbbonamenti, a.corsistaId, abbonamento);
+    if (!r.ok) {
+      const errori = { abbonamento_non_valido: 'Abbonamento push non valido: serve endpoint https e le chiavi di cifratura', troppi_dispositivi: 'Troppi dispositivi registrati per questo corsista (max ' + pushMod.MAX_ABBONAMENTI + ')' };
+      return { ok: false, stato: 400, codice: r.codice, error: errori[r.codice] || 'Abbonamento non valido' };
+    }
+    store.persist();
+    return { ok: true, dispositivi: s.pushAbbonamenti.filter((x) => x.corsistaId === a.corsistaId).length };
   }
 
   function calcolaEsiti(s, ts) {
@@ -1196,6 +1233,7 @@ function createAttendEngine(opts) {
       FRAMES_MIN, FRAMES_MAX, SFIDA_TTL_MS, MOMENTI_DOCENTE, MOMENTI_CORSISTA
     },
     registraCredenziale,
+    registraPushCorsista,
   };
 }
 

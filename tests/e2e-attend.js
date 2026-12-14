@@ -22,6 +22,14 @@ process.env.V6_ATTEND_PARTNERS = [
   'lmsdue:v6at_' + 'b'.repeat(48) + ':v6wh_' + 't'.repeat(32)
 ].join(',');
 process.env.APP_TOKEN_SECRET = 'segreto-e2e-attend';
+/* Chiavi VAPID generate al volo: la PWA corsista puo' registrarsi per le
+ * notifiche Web Push e lo scanner puo' spedire. */
+try {
+  const wp = require('../server/node_modules/web-push');
+  const chiavi = wp.generateVAPIDKeys();
+  process.env.V6_ATTEND_VAPID_PUBLIC_KEY = chiavi.publicKey;
+  process.env.V6_ATTEND_VAPID_PRIVATE_KEY = chiavi.privateKey;
+} catch (_) { /* web-push assente: i test push si adattano */ }
 
 const http = require('http');
 const crypto = require('crypto');
@@ -213,6 +221,19 @@ function aspetta(cond, timeoutMs, passoMs) {
       : false;
     ok(atteso, 'firma webhook X-V6-Signature valida');
   }
+
+  console.log('\n[2b] notifiche push corsista (Web Push)');
+  const chiave = await richiesta('GET', '/api/v1/attend/push/chiave');
+  ok(chiave.status === 200 && chiave.json.ok && chiave.json.publicKey, 'chiave VAPID pubblica servita');
+  const pushBad = await richiesta('POST', '/api/v1/attend/corsista/' + tokMario + '/push', { abbonamento: { endpoint: 'http://insicuro.example/push', keys: { p256dh: 'x', auth: 'y' } } });
+  ok(pushBad.status === 400 && pushBad.json.codice === 'abbonamento_non_valido', 'abbonamento http (non https) rifiutato');
+  const abbonamentoOk = { endpoint: 'https://push.example/abc', keys: { p256dh: 'chiave-p256dh-di-prova', auth: 'auth-di-prova' } };
+  const pushOk = await richiesta('POST', '/api/v1/attend/corsista/' + tokMario + '/push', { abbonamento: abbonamentoOk });
+  ok(pushOk.status === 200 && pushOk.json.ok && pushOk.json.dispositivi === 1, 'abbonamento push registrato (1 dispositivo)');
+  const pushDoppio = await richiesta('POST', '/api/v1/attend/corsista/' + tokMario + '/push', { abbonamento: abbonamentoOk });
+  ok(pushDoppio.status === 200 && pushDoppio.json.dispositivi === 1, 'stesso endpoint registrato due volte non duplica');
+  const pushLuigi = await richiesta('POST', '/api/v1/attend/corsista/' + tokLuigi + '/push', { abbonamento: { endpoint: 'https://push.example/luigi', keys: { p256dh: 'k2', auth: 'a2' } } });
+  ok(pushLuigi.status === 200 && pushLuigi.json.dispositivi === 1, 'secondo corsista registra il suo device');
 
   console.log('\n[3] isolamento tra piattaforme');
   const creaDue = await richiesta('POST', '/api/v1/attend/sessioni', {
