@@ -2039,6 +2039,133 @@ const depositiAsync = (async () => {
   ok(store.elimina(r2.deposito.id, 't2') === true && store.lista().length === primaDi - 1, 'depositi: eliminazione del proprio deposito riuscita');
 })();
 
+/* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
+
+console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');
+(async () => {
+  const attend = require(path.join(ROOT, 'server', 'app-attend.js'));
+  let tempo = 1700000000000;
+  const salvate = [];
+  const store = attend.createSessioniStore({ load: () => null, save: (righe) => salvate.push(righe), clock: () => tempo });
+  const engine = attend.createAttendEngine({ store, clock: () => tempo, tsaFn: async () => ({ ok: false, reason: 'non-configurato' }) });
+
+  /* Policy verifica */
+  ok(attend.normalizzaVerifica(undefined).valore.sfidaNumero === 'off', 'verifica: default sfidaNumero off');
+  ok(attend.normalizzaVerifica({ sfidaNumero: 'casuale', roundMax: 2, ttlSec: 45 }).valore.ttlSec === 45, 'verifica: casuale con roundMax e ttl custom');
+  ok(attend.normalizzaVerifica({ sfidaNumero: 'on' }).codice === 'verifica_non_valida', 'verifica: modalita\u2019 non valida rifiutata');
+  ok(attend.normalizzaVerifica({ sfidaNumero: 'casuale', ttlSec: 5 }).codice === 'verifica_non_valida', 'verifica: ttl sotto il minimo rifiutato');
+  ok(attend.normalizzaVerifica({ sfidaNumero: 'manuale', roundMax: 0 }).codice === 'verifica_non_valida', 'verifica: roundMax fuori range rifiutato');
+
+  /* Distrattori deterministici e confondibili */
+  const d47 = attend.distrattoriDi(47);
+  ok(d47.length === 2 && d47.includes(74) && !d47.includes(47), 'distrattori: 47 genera 74 (cifre invertite) e un secondo candidato');
+  ok(new Set(d47).size === 2 && d47.every((x) => x >= 10 && x <= 99), 'distrattori: due candidati distinti a due cifre');
+
+  /* Sessione con sfida automatica */
+  const crea = engine.creaSessione('p1', {
+    corso: 'Corso sfida numero', inizioAt: tempo + 1000, fineAt: tempo + 3600000,
+    tolleranzaMin: 5, checkpointCount: 3,
+    verifica: { sfidaNumero: 'automatico', ttlSec: 60 },
+    corsisti: [{ nome: 'Mario Rossi' }, { nome: 'Luigi Bianchi' }],
+    docente: { nome: 'Anna Docente' }
+  });
+  ok(crea.ok && crea.sessione.verifica.sfidaNumero === 'automatico', 'sessione creata con policy sfida automatica');
+  const tokMario = crea.tokens[0].token;
+  const tokLuigi = crea.tokens[1].token;
+  tempo += 2000;
+  const scrutata = engine.scruta();
+  ok(scrutata.attivazioni.length === 1, 'sessione attivata dallo scanner');
+  const s = store.get(crea.sessione.id);
+  ok(s.checkpoints.length === 3 && s.sfidaNumeri.length === 3, 'sfida automatica: un round per ogni checkpoint');
+  ok(s.sfidaNumeri.every((f) => f.target >= 10 && f.target <= 99), 'target a due cifre');
+  ok(s.sfidaNumeri.every((f) => f.scadenzaTs === s.checkpoints.find((c) => c.n === f.n).ts - s.tolleranzaMin * 60000 + 60000), 'scadenza = apertura finestra + ttlSec (misurata dal server)');
+  ok(s.sfidaNumeri.every((f) => typeof f.targetHash === 'string' && f.targetHash.length === 64), 'impronta del target in catena (il numero resta segreto)');
+
+  /* Opzioni: target una volta, determinismo per corsista */
+  const cp1 = s.checkpoints[0];
+  tempo = cp1.ts - s.tolleranzaMin * 60000 + 1000;
+  const st1 = engine.statoCorsista(tokMario);
+  ok(st1.ok && st1.numeroSfida && st1.numeroSfida.opzioni.length === 3, 'stato corsista: 3 opzioni a finestra aperta');
+  ok(st1.numeroSfida.opzioni.includes(s.sfidaNumeri[0].target), 'il target e\u2019 tra le opzioni');
+  ok(st1.numeroSfida.opzioni.filter((o) => o === s.sfidaNumeri[0].target).length === 1, 'il target compare una volta sola');
+  const st1b = engine.statoCorsista(tokMario);
+  ok(JSON.stringify(st1b.numeroSfida.opzioni) === JSON.stringify(st1.numeroSfida.opzioni), 'opzioni deterministiche ad ogni poll dello stesso corsista');
+  const stL = engine.statoCorsista(tokLuigi);
+  ok(JSON.stringify([...stL.numeroSfida.opzioni].sort()) === JSON.stringify([...st1.numeroSfida.opzioni].sort()), 'gli altri corsisti vedono gli stessi valori (ordine proprio)');
+
+  /* Numero mancante con sfida attiva = fallita */
+  const evVuoto = engine.registraEvidenza(tokMario, { checkpoint: 1 }, tempo);
+  ok(evVuoto.ok && evVuoto.esito.esito === 'sfida_fallita' && evVuoto.esito.motivo === 'numero_errato', 'evidenza senza numero con sfida attiva \u2192 sfida_fallita');
+
+  /* Numero giusto: latenza dal apertura finestra, sorgente registrata */
+  tempo += 5000;
+  const evL = engine.registraEvidenza(tokLuigi, { checkpoint: 1, numero: s.sfidaNumeri[0].target, sorgente: 'telefono' }, tempo);
+  ok(evL.ok && evL.verifica.numeroOk === true && evL.verifica.latenzaMs >= 5000, 'numero giusto \u2192 evidenza valida con latenza misurata');
+  ok(evL.esito.esito === 'presente', 'esito coerente con la finestra (presente)');
+
+  /* Sorgente non valida rifiutata prima di toccare lo stato */
+  const evSorg = engine.registraEvidenza(tokLuigi, { checkpoint: 2, numero: 1, sorgente: 'tablet' }, tempo);
+  ok(evSorg.ok === false && evSorg.codice === 'sorgente_non_valida', 'sorgente non valida \u2192 400 sorgente_non_valida');
+
+  /* Sfida scaduta: numero giusto ma fuori tempo = fallita */
+  const cp2 = s.checkpoints[1];
+  const f2 = s.sfidaNumeri.find((f) => f.n === 2);
+  tempo = f2.scadenzaTs + 1000;
+  const evTardi = engine.registraEvidenza(tokLuigi, { checkpoint: 2, numero: f2.target, sorgente: 'pc' }, tempo);
+  ok(evTardi.ok && evTardi.esito.esito === 'sfida_fallita' && evTardi.esito.motivo === 'sfida_scaduta', 'numero giusto ma dopo la scadenza \u2192 sfida_scaduta');
+
+  /* Esiti: chi fallisce la sfida non acumula continuita' */
+  const rc = engine.resoconto('p1', crea.sessione.id);
+  const rcL = rc.resoconto.corsisti.find((c) => c.nome === 'Luigi Bianchi');
+  const rcM = rc.resoconto.corsisti.find((c) => c.nome === 'Mario Rossi');
+  ok(rcL.continuita === 33 && rcM.continuita === 0, 'continuita\u2019: 1 checkpoint su 3 per Luigi, zero per Mario');
+
+  /* Sessione con policy off: la sfida manuale e' rifiutata */
+  const creaOff = engine.creaSessione('p1', {
+    corso: 'Corso senza sfida', inizioAt: tempo + 1000, fineAt: tempo + 3600000, tolleranzaMin: 5,
+    corsisti: [{ nome: 'Bo Off' }]
+  });
+  tempo += 2000;
+  engine.scruta();
+  const off = engine.apriSfidaNumero('p1', creaOff.sessione.id, 'piattaforma:p1');
+  ok(off.ok === false && off.codice === 'sfida_disattivata', 'sfida manuale con policy off \u2192 sfida_disattivata');
+
+  /* Policy casuale con roundMax 1: un solo round a sorte */
+  const creaC = engine.creaSessione('p1', {
+    corso: 'Corso casuale', inizioAt: tempo + 1000, fineAt: tempo + 3600000, tolleranzaMin: 5, checkpointCount: 4,
+    verifica: { sfidaNumero: 'casuale', roundMax: 1 },
+    corsisti: [{ nome: 'Bo Casuale' }],
+    docente: { nome: 'Bruno Docente' }
+  });
+  tempo += 2000;
+  engine.scruta();
+  const sC = store.get(creaC.sessione.id);
+  ok(sC.sfidaNumeri.length === 1, 'casuale: esattamente roundMax round a sorte su 4 checkpoint');
+
+  /* Round manuale su un checkpoint senza sfida (docente e piattaforma) */
+  const apertura = engine.apriSfidaDocente(creaC.docenteToken, 'docente');
+  ok(apertura.ok && apertura.sfida.target >= 10 && apertura.sfida.origine === 'manuale' && apertura.sfida.n !== sC.sfidaNumeri[0].n, 'round manuale aperto dal docente su un checkpoint ancora libero');
+  const schermo = engine.statoSfidaDocente(creaC.docenteToken);
+  ok(schermo.ok && schermo.sfida && schermo.sfida.target === apertura.sfida.target, 'schermo docente: target del round visibile');
+  const aperturaPlat = engine.apriSfidaNumero('p1', creaC.sessione.id, 'piattaforma:p1');
+  ok(aperturaPlat.ok && aperturaPlat.sfida.origine === 'manuale', 'round manuale aperto anche via API piattaforma');
+
+  /* Registro verificabile: estratto di audit su sessione attiva */
+  const estratto = await engine.generaRegistroPdf('p1', crea.sessione.id);
+  ok(estratto.ok && estratto.bytes.subarray(0, 5).toString() === '%PDF-', 'estratto di audit PDF su sessione ancora attiva');
+  ok(/registro-audit-/.test(estratto.nomeFile), 'nome file segnala l\u2019estratto di audit');
+  ok(typeof estratto.impronta === 'string' && estratto.impronta.length === 64, 'impronta SHA-256 del registro restituita');
+  ok(s.catena.some((v) => v.tipo === 'registro_audit'), 'l\u2019estrazione lascia traccia registro_audit in catena');
+  ok(engine.verificaCatena('p1', crea.sessione.id).verifica.integra, 'catena integra dopo l\u2019estrazione di audit');
+
+  /* Roundtrip di persistenza: policy e round sopravvivono */
+  const store2 = attend.createSessioniStore({ load: () => null, save: () => {}, clock: () => tempo });
+  const ricaricata = store2.hydrate(JSON.parse(JSON.stringify(salvate[salvate.length - 1] || [])));
+  ok(ricaricata >= 3, 'hydrate: sessioni ricaricate');
+  const sC2 = store2.get(creaC.sessione.id);
+  ok(sC2 && sC2.verifica.sfidaNumero === 'casuale' && sC2.sfidaNumeri.length === sC.sfidaNumeri.length && sC2.sfidaNumeri[0].target === sC.sfidaNumeri[0].target, 'hydrate: policy e round sfida (target compreso) sopravvivono al riavvio');
+})().catch((e) => { failures++; console.error('  \u2717 errore sezione sfida numero: ' + ((e && e.stack) || e)); });
+
 /* Contratto frontend: le pagine HTML servite dall'API devono conservare i selettori,
    gli attributi di accessibilita', il banner offline e il tema indigo/oro su cui
    contano le suite e2e e l'esperienza enterprise. Se una pagina esce dal contratto

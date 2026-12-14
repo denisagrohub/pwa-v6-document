@@ -307,12 +307,19 @@ const ATTEND_ORIGINI = String(process.env.V6_ATTEND_ORIGIN || '')
  * https://www.v6impresa.it): senza, si resta sull'origine canonica. */
 const TORNA_URL = String(process.env.V6_ATTEND_TORNA_URL || '').trim().replace(/\/+$/, '');
 
+const tsa = require('./app-tsa.js');
+
 const engine = attend.createAttendEngine({
   store,
   origini: ATTEND_ORIGINI,
   salvaFoto(sessioneId, corsistaId, n, bytes, frame) {
     const suffisso = Number.isInteger(frame) ? '-' + frame : '';
     persist.salvaBufferAtomicoCifrato('v6-attend-foto-' + sessioneId + '-' + corsistaId + '-' + n + suffisso + '.bin', bytes);
+  },
+  /* Marca temporale del registro verificabile: best effort, la TSA pubblica
+   * puo' non rispondere (il PDF resta valido con la sola impronta). */
+  async tsaFn(dataBytes) {
+    try { return await tsa.richiediTimestamp(dataBytes); } catch (_) { return { ok: false, reason: 'rete' }; }
   }
 });
 
@@ -503,6 +510,10 @@ function scrutaEInvia() {
       const s = store.get(allarme.sessioneId);
       if (s) inviaWebhook(s, 'checkpoint.mancato', { checkpoint: allarme.checkpoint, corsisti: allarme.corsisti });
     }
+    for (const scaduta of (esito.scadute || [])) {
+      const s = store.get(scaduta.sessioneId);
+      if (s) inviaWebhook(s, 'verifica.esito', { tipo: 'sfida_scaduta', checkpoint: scaduta.checkpoint, senzaRisposta: scaduta.senzaRisposta });
+    }
     for (const d of esito.daChiudere) {
       const chiusa = engine.chiudi(d.partnerId, d.id);
       if (chiusa.ok) {
@@ -690,6 +701,25 @@ async function route(req, res) {
         billing: { configurato: stripeBilling.configurato() },
         sessioni: engine.lista(p.id).map((s) => ({ id: s.id, corso: s.corso, inizioAt: s.inizioAt, fineAt: s.fineAt, status: s.status, corsisti: s.corsisti.length }))
       }, cors);
+    }
+    /* Registro verificabile (anche estratto di audit a meta' corso) e sfida
+     * presenza manuale: la dashboard azienda fa da schermo in aula. */
+    const mDash = /^\/api\/v1\/attend\/dashboard\/sessioni\/([A-Za-z0-9_-]+)(\/registro|\/sfida)$/.exec(percorso);
+    if (mDash) {
+      const id = mDash[1];
+      if (!engine.lista(p.id).some((s) => s.id === id)) return sendJson(res, 404, { ok: false, codice: 'sessione_non_trovata', error: 'Sessione non trovata' }, cors);
+      if (req.method === 'GET' && mDash[2] === '/registro') {
+        const r = await engine.generaRegistroPdf(p.id, id);
+        if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
+        audit.append(p.id, 'registro_emesso', { sessioneId: id, impronta: String(r.impronta || '').slice(0, 16) });
+        return sendPdf(res, r.bytes, r.nomeFile);
+      }
+      if (req.method === 'POST' && mDash[2] === '/sfida') {
+        const r = engine.apriSfidaNumero(p.id, id, 'dashboard:' + p.id);
+        if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
+        audit.append(p.id, 'sfida_numero_aperta', { sessioneId: id, checkpoint: r.sfida.n });
+        return sendJson(res, 200, r, cors);
+      }
     }
     if (req.method === 'POST' && percorso === '/api/v1/attend/dashboard/profilo') {
       let corpo;
@@ -1055,6 +1085,12 @@ async function route(req, res) {
         if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
         return sendPdf(res, r.bytes, r.nomeFile);
       }
+      if (req.method === 'POST' && azione === 'sfida') {
+        const r = engine.apriSfidaNumero(auth.piattaforma.id, id, 'piattaforma:' + auth.piattaforma.id);
+        if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);
+        audit.append(auth.piattaforma.id, 'sfida_numero_aperta', { sessioneId: id, checkpoint: r.sfida.n });
+        return sendJson(res, 200, r, cors);
+      }
       if (req.method === 'POST' && azione === 'presenze-video') {
         const s = store.get(id);
         if (!s || s.partnerId !== auth.piattaforma.id) return sendJson(res, 404, { ok: false, codice: 'sessione_non_trovata', error: 'Sessione non trovata' }, cors);
@@ -1124,12 +1160,20 @@ async function route(req, res) {
   }
 
   /* ---------- Endpoint docente (token PWA, firme del registro) ---------- */
-  const mDocente = /^\/api\/v1\/attend\/docente\/([A-Za-z0-9_-]+)\/firma$/.exec(percorso);
+  const mDocente = /^\/api\/v1\/attend\/docente\/([A-Za-z0-9_-]+)\/(firma|sfida)$/.exec(percorso);
   if (mDocente && req.method === 'POST') {
     let corpo;
     try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
     catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
+    if (mDocente[2] === 'sfida') {
+      const r = engine.apriSfidaDocente(mDocente[1], 'docente');
+      return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
+    }
     const r = engine.firmaRegistroDocente(mDocente[1], corpo.momento);
+    return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
+  }
+  if (mDocente && req.method === 'GET' && mDocente[2] === 'sfida') {
+    const r = engine.statoSfidaDocente(mDocente[1]);
     return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
   }
 
@@ -1147,7 +1191,11 @@ async function route(req, res) {
       let corpo;
       try { corpo = JSON.parse((await leggiCorpo(req, MAX_BODY)).toString('utf8') || '{}'); }
       catch (_) { return sendJson(res, 400, { ok: false, error: 'JSON non valido o corpo troppo grande' }, cors); }
-      const r = engine.registraEvidenza(token, { checkpoint: corpo.checkpoint, foto: corpo.foto, frames: corpo.frames, webauthn: corpo.webauthn });
+      const r = engine.registraEvidenza(token, { checkpoint: corpo.checkpoint, foto: corpo.foto, frames: corpo.frames, webauthn: corpo.webauthn, numero: corpo.numero, sorgente: corpo.sorgente });
+      if (r.ok && r.verifica) {
+        const s = store.get(r.esito.sessioneId);
+        if (s) inviaWebhook(s, 'verifica.esito', { tipo: 'evidenza', corsistaId: r.esito.corsistaId, checkpoint: r.esito.n, esito: r.esito.esito, numeroOk: r.verifica.numeroOk, motivo: r.verifica.motivo || null, latenzaMs: r.verifica.latenzaMs });
+      }
       return sendJson(res, r.ok ? 200 : r.stato, r.ok ? r : { ok: false, codice: r.codice, error: r.error }, cors);
     }
     if (req.method === 'POST' && mCorsista[2] === '/credenziale') {

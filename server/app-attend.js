@@ -30,7 +30,7 @@ const STATI = ['programmata', 'attiva', 'chiusa'];
  * "presente"; oltre, fino al doppio della tolleranza, vale "in_ritardo";
  * dopo il checkpoint e' mancato e parte l'allarme verso la piattaforma. */
 const RITARDO_MOLTIPLICATORE = 2;
-const WEBHOOK_EVENTI = ['sessione.creata', 'checkpoint.mancato', 'sessione.chiusa'];
+const WEBHOOK_EVENTI = ['sessione.creata', 'checkpoint.mancato', 'verifica.esito', 'sessione.chiusa'];
 /* Verifica identita' (fase 2): credenziale WebAuthn (passkey con Face ID /
  * impronta / PIN, userVerification required) legata al dispositivo + liveness
  * multi-frame (piu' scatti distinti nello stesso checkpoint). La biometria non
@@ -38,6 +38,20 @@ const WEBHOOK_EVENTI = ['sessione.creata', 'checkpoint.mancato', 'sessione.chius
 const SFIDA_TTL_MS = 5 * 60000;
 const FRAMES_MIN = 2;
 const FRAMES_MAX = 5;
+/* Sfida numero (anti-proxy): a ogni round il server emette un numero a due
+ * cifre che il docente mostra a schermo; la PWA del corsista propone tre
+ * opzioni (target + 2 distrattori confondibili) in posizioni diverse per
+ * corsista. La sfida vale dalla apertura della finestra del checkpoint fino
+ * a ttlSec (default 60s, NON misurato dal client): numero errato, mancante
+ * o fuori tempo = checkpoint fallito (sfida_fallita). */
+const SFIDA_NUMERO_MODE = ['off', 'manuale', 'automatico', 'casuale'];
+const SFIDA_NUMERO_TTL_DEFAULT = 60;
+const SFIDA_NUMERO_TTL_MIN = 15;
+const SFIDA_NUMERO_TTL_MAX = 3600;
+const SFIDA_NUMERO_ROUND_DEFAULT = 1;
+/* Sorgente della cattura biometrica: con Zoom/Meet il corsista e' sul PC,
+ * la foto parte dalla camera del dispositivo corrente (pc | telefono). */
+const SORGENTI = ['pc', 'telefono'];
 /* Registro dei corsi: il docente firma i 5 momenti del registro cartaceo
  * (in ordine, non si salta nessuno), ogni corsista firma la propria riga
  * (entrata e uscita). Ogni firma e' una voce della catena di hash: il
@@ -199,6 +213,54 @@ function verificaFirmaEsito(segreto, esito, firma) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+/* ---------- Policy di verifica della sessione ----------
+ * sfidaNumero: off (mai) | manuale (solo su richiesta docente/piattaforma)
+ * | automatico (a ogni checkpoint) | casuale (roundMax checkpoint scelti a
+ * sorte all'attivazione). Esecuzione SOLO server-side: il target non viene
+ * mai esposto alla PWA, che vede solo le tre opzioni in ordine pseudo-
+ * casuale deterministico per corsista. */
+function normalizzaVerifica(input) {
+  const v = input && typeof input === 'object' ? input : {};
+  const modalita = v.sfidaNumero === undefined ? 'off' : String(v.sfidaNumero);
+  if (SFIDA_NUMERO_MODE.indexOf(modalita) === -1) {
+    return { ok: false, stato: 400, codice: 'verifica_non_valida', error: 'verifica.sfidaNumero deve essere uno di: ' + SFIDA_NUMERO_MODE.join(', ') };
+  }
+  const roundMax = v.roundMax === undefined ? SFIDA_NUMERO_ROUND_DEFAULT : Number(v.roundMax);
+  if (!Number.isInteger(roundMax) || roundMax < 1 || roundMax > CHECKPOINT_MAX) {
+    return { ok: false, stato: 400, codice: 'verifica_non_valida', error: 'verifica.roundMax deve essere un intero da 1 a ' + CHECKPOINT_MAX };
+  }
+  const ttlSec = v.ttlSec === undefined ? SFIDA_NUMERO_TTL_DEFAULT : Number(v.ttlSec);
+  if (!Number.isInteger(ttlSec) || ttlSec < SFIDA_NUMERO_TTL_MIN || ttlSec > SFIDA_NUMERO_TTL_MAX) {
+    return { ok: false, stato: 400, codice: 'verifica_non_valida', error: 'verifica.ttlSec deve essere un intero da ' + SFIDA_NUMERO_TTL_MIN + ' a ' + SFIDA_NUMERO_TTL_MAX + ' secondi' };
+  }
+  return { ok: true, valore: { sfidaNumero: modalita, roundMax, ttlSec } };
+}
+
+const VERIFICA_DEFAULT = Object.freeze(normalizzaVerifica(undefined).valore);
+
+/* Distrattori confondibili del target: cifre invertite (47 -> 74) e cifre
+ * adiacenti (47 -> 41/48). Deterministici: lo stesso target genera sempre
+ * gli stessi distrattori, cambia solo l'ordine di presentazione. */
+function distrattoriDi(target) {
+  const a = Math.floor(target / 10);
+  const b = target % 10;
+  const c = [];
+  const invertito = b * 10 + a;
+  if (invertito >= 10 && invertito !== target) c.push(invertito);
+  for (const delta of [1, 9, 2]) {
+    const d = a * 10 + ((b + delta) % 10);
+    if (d >= 10 && d !== target && !c.includes(d)) c.push(d);
+    if (c.length >= 2) break;
+  }
+  let k = 0;
+  while (c.length < 2) {
+    const cand = 10 + ((target - 10 + 7 * (k + 1)) % 90);
+    if (cand !== target && !c.includes(cand)) c.push(cand);
+    k++;
+  }
+  return c.slice(0, 2);
+}
+
 /* ---------- Validazione input di creazione sessione ----------
  * Ritorna il valore normalizzato (corso, corsisti, finestra, checkpoint,
  * tolleranzaMin, sogliaPercentuale) o un errore con codice strutturato. */
@@ -268,9 +330,11 @@ function validateSessioneInput(input) {
   if (webhookUrl && webhookUrl.length > 500) {
     return { ok: false, stato: 400, codice: 'webhook_non_valido', error: 'webhookUrl troppo lungo (max 500)' };
   }
+  const verifica = normalizzaVerifica(v.verifica);
+  if (!verifica.ok) return verifica;
   return {
     ok: true,
-    valore: { corso, inizioAt, fineAt, corsisti, docente, firmeCorsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true, diProva: v.diProva === true }
+    valore: { corso, inizioAt, fineAt, corsisti, docente, firmeCorsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true, verifica: verifica.valore, diProva: v.diProva === true }
   };
 }
 
@@ -292,7 +356,8 @@ function createSessioniStore(opts) {
       tokensHash: s.tokensHash || [], firmeUltimo: s.firmeUltimo || [], allarmiN: s.allarmiN || [],
       credenziali: s.credenziali || [], sfide: s.sfide || [],
       docente: s.docente || null, docenteTokenHash: s.docenteTokenHash || null, firme: s.firme || [],
-      firmeCorsisti: s.firmeCorsisti !== false
+      firmeCorsisti: s.firmeCorsisti !== false,
+      verifica: s.verifica || null, sfidaNumeri: s.sfidaNumeri || []
     };
   }
 
@@ -338,7 +403,13 @@ function createSessioniStore(opts) {
         docente: (r.docente && typeof r.docente === 'object') ? r.docente : null,
         docenteTokenHash: String(r.docenteTokenHash || '') || null,
         firme: Array.isArray(r.firme) ? r.firme : [],
-        firmeCorsisti: r.firmeCorsisti !== false
+        firmeCorsisti: r.firmeCorsisti !== false,
+        verifica: (r.verifica && typeof r.verifica === 'object') ? {
+          sfidaNumero: SFIDA_NUMERO_MODE.indexOf(r.verifica.sfidaNumero) !== -1 ? r.verifica.sfidaNumero : 'off',
+          roundMax: Number.isInteger(r.verifica.roundMax) ? r.verifica.roundMax : SFIDA_NUMERO_ROUND_DEFAULT,
+          ttlSec: Number.isInteger(r.verifica.ttlSec) ? r.verifica.ttlSec : SFIDA_NUMERO_TTL_DEFAULT
+        } : null,
+        sfidaNumeri: Array.isArray(r.sfidaNumeri) ? r.sfidaNumeri : []
       });
       n++;
     }
@@ -382,6 +453,9 @@ function createAttendEngine(opts) {
   const store = opts && opts.store;
   const nowFn = (opts && typeof opts.clock === 'function' && opts.clock) || now;
   const salvaFoto = (opts && typeof opts.salvaFoto === 'function' && opts.salvaFoto) || null;
+  /* Marca temporale RFC 3161 (best effort) per il registro verificabile:
+   * passata dal server (che ha la rete e la config TSA), il motore resta puro. */
+  const tsaFn = (opts && typeof opts.tsaFn === 'function' && opts.tsaFn) || null;
   /* Origini WebAuthn ammesse: la PWA corsista puo' vivere su piu' domini
    * (servizio diretto sull'API + pagina canonica sul frontend V6 Impresa):
    * il clientDataJSON e' valido se la sua origin e' una di quelle configurate. */
@@ -436,6 +510,122 @@ function createAttendEngine(opts) {
     return voce;
   }
 
+  /* ---------- Sfida numero (anti-proxy) ---------- */
+
+  function sfidaNumeroPer(s, n) {
+    return (s.sfidaNumeri || []).find((f) => f.n === n) || null;
+  }
+
+  /* Emissione di un round: target server-side, scadenza = apertura finestra
+   * + ttlSec (mai oltre la fine della finestra di risposta). Nella catena
+   * entra solo l'impronta del target: il numero resta segreto fino alla
+   * consegna, l'impronta permette di provarlo dopo. */
+  function emettiSfida(s, n, origine, richiestoDa, ts) {
+    const t = Number.isFinite(ts) ? ts : nowFn();
+    const cp = s.checkpoints.find((c) => c.n === n);
+    if (!cp) return null;
+    const pol = s.verifica || VERIFICA_DEFAULT;
+    const tollMs = s.tolleranzaMin * 60000;
+    const apertoDa = cp.ts - tollMs;
+    const fineFinestra = cp.ts + tollMs * RITARDO_MOLTIPLICATORE;
+    const scadenza = Math.min(Math.max(apertoDa, t) + pol.ttlSec * 1000, fineFinestra);
+    const target = 10 + Math.floor(Math.random() * 90);
+    const f = {
+      n, target, scadenzaTs: scadenza, origine: origine || 'automatico',
+      richiestoDa: richiestoDa || null, createdAt: t,
+      targetHash: sha256hex('sfida-numero|' + n + '|' + target)
+    };
+    s.sfidaNumeri = (s.sfidaNumeri || []).filter((x) => x.n !== n);
+    s.sfidaNumeri.push(f);
+    pushVoce(s, 'sfida_numero', JSON.stringify({ n, scadenzaTs: scadenza, origine: f.origine, targetHash: f.targetHash }), t);
+    return f;
+  }
+
+  /* Programma i round automatici/casuali all'attivazione della sessione. */
+  function programmaSfideNumero(s, ts) {
+    const pol = s.verifica || VERIFICA_DEFAULT;
+    if (pol.sfidaNumero !== 'automatico' && pol.sfidaNumero !== 'casuale') return;
+    let bersagli = s.checkpoints.map((c) => c.n);
+    if (pol.sfidaNumero === 'casuale') {
+      const pool = bersagli.slice();
+      bersagli = [];
+      const k = Math.min(pol.roundMax, pool.length);
+      for (let i = 0; i < k; i++) bersagli.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+    }
+    for (const n of bersagli) emettiSfida(s, n, pol.sfidaNumero, null, ts);
+  }
+
+  /* Le tre opzioni della PWA: target + 2 distrattori, ordine pseudo-casuale
+   * DETERMINISTICO per (corsista, round) via HMAC: posizioni diverse per
+   * corsista, identiche ad ogni riapertura (nessuna fuga di informazioni). */
+  function opzioniSfida(s, corsistaId, f) {
+    const arr = [f.target].concat(distrattoriDi(f.target)).slice(0, 3);
+    const mac = crypto.createHmac('sha256', String(s.segreto || '')).update('opzioni-sfida|' + corsistaId + '|' + f.n).digest();
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = mac[i % mac.length] % (i + 1);
+      const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  /* Round manuale su richiesta (docente dalla PWA o piattaforma via API):
+   * si aggancia al primo checkpoint ancora aperto o futuro senza sfida. */
+  function apriSfidaSuSessione(s, richiestoDa, ts) {
+    if (s.status !== 'attiva') {
+      return { ok: false, stato: 409, codice: 'sessione_non_attiva', error: 'La sessione non e\u2019 attiva (' + s.status + ')' };
+    }
+    const pol = s.verifica || VERIFICA_DEFAULT;
+    if (pol.sfidaNumero === 'off') {
+      return { ok: false, stato: 409, codice: 'sfida_disattivata', error: 'La sfida numero e\u2019 disattivata per questa sessione' };
+    }
+    const t = Number.isFinite(ts) ? ts : nowFn();
+    const tollMs = s.tolleranzaMin * 60000;
+    const cp = s.checkpoints.find((c) => !sfidaNumeroPer(s, c.n) && c.ts + tollMs >= t && !s.evidenze.some((e) => e.n === c.n));
+    if (!cp) {
+      return { ok: false, stato: 409, codice: 'nessun_checkpoint_disponibile', error: 'Nessun checkpoint disponibile per una nuova sfida' };
+    }
+    const f = emettiSfida(s, cp.n, 'manuale', richiestoDa, t);
+    store.persist();
+    return { ok: true, sfida: { n: f.n, target: f.target, scadenzaTs: f.scadenzaTs, apertoDa: cp.ts - tollMs, origine: f.origine } };
+  }
+
+  function apriSfidaNumero(partnerId, id, richiestoDa) {
+    const s = store.get(id);
+    if (!s || s.partnerId !== String(partnerId || '')) {
+      return { ok: false, stato: 404, codice: 'sessione_non_trovata', error: 'Sessione non trovata' };
+    }
+    return apriSfidaSuSessione(s, richiestoDa);
+  }
+
+  /* Schermo del docente: il round attivo (o il prossimo programmato) col
+   * target in chiaro, da mostrare al proiettore. */
+  function statoSfidaDocente(tokenRaw) {
+    const a = autenticaDocente(tokenRaw);
+    if (!a.ok) return a;
+    const s = a.sessione;
+    const t = nowFn();
+    const tollMs = s.tolleranzaMin * 60000;
+    /* A schermo: prima il round attivo adesso, altrimenti il prossimo che
+     * si aprira' (il docente sa quando mostrare il numero). */
+    const vivi = [];
+    for (const f of (s.sfidaNumeri || [])) {
+      const cp = s.checkpoints.find((c) => c.n === f.n);
+      if (!cp) continue;
+      const apertoDa = cp.ts - tollMs;
+      if (t > f.scadenzaTs) continue;
+      vivi.push({ n: f.n, target: f.target, scadenzaTs: f.scadenzaTs, apertoDa, attiva: t >= apertoDa && t <= f.scadenzaTs, origine: f.origine });
+    }
+    vivi.sort((a, b) => (b.attiva - a.attiva) || (a.apertoDa - b.apertoDa));
+    const sfida = vivi[0] || null;
+    return { ok: true, modalita: (s.verifica || VERIFICA_DEFAULT).sfidaNumero, sfida, serverTs: t };
+  }
+
+  function apriSfidaDocente(tokenRaw, richiestoDa) {
+    const a = autenticaDocente(tokenRaw);
+    if (!a.ok) return a;
+    return apriSfidaSuSessione(a.sessione, richiestoDa || 'docente');
+  }
+
   function programmaCheckpoints(s, ts) {
     if (s.checkpoints.length) return;
     const durata = s.fineAt - s.inizioAt;
@@ -451,6 +641,7 @@ function createAttendEngine(opts) {
       const voce = pushVoce(s, 'checkpoint_programmato', JSON.stringify({ ts: tsCheckpoint }), ts);
       s.checkpoints.push({ n: s.checkpoints.length + 1, ts: tsCheckpoint, catenaN: voce.n, catenaTs: voce.ts });
     }
+    programmaSfideNumero(s, ts);
     store.persist();
   }
 
@@ -461,7 +652,7 @@ function createAttendEngine(opts) {
       id: c.id,
       nome: c.nome,
       email: c.email || null,
-      evidenze: evidenzeC.map((e) => ({ n: e.n, ts: e.ts, esito: e.esito, fotoSha256: e.fotoSha256 })),
+      evidenze: evidenzeC.map((e) => ({ n: e.n, ts: e.ts, esito: e.esito, fotoSha256: e.fotoSha256, sorgente: e.sorgente || null, numeroOk: e.numeroOk === undefined ? null : e.numeroOk })),
       esito: esito ? { esito: esito.esito, continuita: esito.continuita, presenti: esito.presenti, totali: esito.totali } : null
     };
   }
@@ -482,6 +673,8 @@ function createAttendEngine(opts) {
       tolleranzaMin: s.tolleranzaMin,
       sogliaPercentuale: s.sogliaPercentuale,
       verificaIdentita: s.verificaIdentita === true,
+      verifica: s.verifica ? { sfidaNumero: s.verifica.sfidaNumero, roundMax: s.verifica.roundMax, ttlSec: s.verifica.ttlSec } : { sfidaNumero: 'off', roundMax: SFIDA_NUMERO_ROUND_DEFAULT, ttlSec: SFIDA_NUMERO_TTL_DEFAULT },
+      sfideNumero: (s.sfidaNumeri || []).map((f) => ({ n: f.n, scadenzaTs: f.scadenzaTs, origine: f.origine })),
       diProva: s.diProva === true,
       docente: s.docente || null,
       firmeCorsisti: s.firmeCorsisti !== false,
@@ -524,6 +717,8 @@ function createAttendEngine(opts) {
       sogliaPercentuale: v.valore.sogliaPercentuale,
       webhookUrl: v.valore.webhookUrl,
       verificaIdentita: v.valore.verificaIdentita,
+      verifica: v.valore.verifica,
+      sfidaNumeri: [],
       status: 'programmata',
       createdAt: nowFn(),
       segreto: randomHex(32),
@@ -670,6 +865,19 @@ function createAttendEngine(opts) {
       if (!registrata && s.status !== 'chiusa') sfida = sfidaCorrente(s, a.corsistaId, 'registrazione', 0);
       else if (registrata && prossimo) sfida = sfidaCorrente(s, a.corsistaId, 'checkpoint', prossimo.n);
     }
+    /* Sfida numero: tre opzioni (solo una e' il target) mentre la finestra
+     * del checkpoint e' aperta e la sfida non e' scaduta. Il target NON
+     * viaggia verso il corsista: solo le opzioni mescolate per lui. */
+    let numeroSfida = null;
+    if (prossimo && s.status === 'attiva') {
+      const fn = sfidaNumeroPer(s, prossimo.n);
+      if (fn) {
+        const apertoDa = prossimo.ts - s.tolleranzaMin * 60000;
+        if (ora >= apertoDa && ora <= fn.scadenzaTs) {
+          numeroSfida = { n: prossimo.n, opzioni: opzioniSfida(s, a.corsistaId, fn), scadenzaTs: fn.scadenzaTs };
+        }
+      }
+    }
     return {
       ok: true,
       sessione: {
@@ -681,6 +889,7 @@ function createAttendEngine(opts) {
       io: vistaCorsista(s, c),
       identita,
       sfida,
+      numeroSfida,
       registro: s.docente ? {
         docente: s.docente.nome,
         attivo: s.firmeCorsisti !== false,
@@ -778,6 +987,18 @@ function createAttendEngine(opts) {
     const frames = Array.isArray(rich.frames) ? rich.frames : null;
     const webauthn = rich.webauthn || null;
     const t = Number.isFinite(tsArrivo) ? tsArrivo : nowFn();
+    const sorgente = rich.sorgente === undefined || rich.sorgente === null || rich.sorgente === ''
+      ? null
+      : String(rich.sorgente);
+    if (sorgente !== null && SORGENTI.indexOf(sorgente) === -1) {
+      return { ok: false, stato: 400, codice: 'sorgente_non_valida', error: 'sorgente deve essere pc o telefono' };
+    }
+    const numero = rich.numero === undefined || rich.numero === null || rich.numero === ''
+      ? null
+      : Number(rich.numero);
+    if (rich.numero !== undefined && rich.numero !== null && rich.numero !== '' && !Number.isInteger(numero)) {
+      return { ok: false, stato: 400, codice: 'numero_non_valido', error: 'Il numero della sfida deve essere un intero' };
+    }
     if (s.status !== 'attiva') {
       return { ok: false, stato: 409, codice: 'sessione_non_attiva', error: 'La sessione non e\u2019 attiva (' + s.status + ')' };
     }
@@ -794,6 +1015,33 @@ function createAttendEngine(opts) {
     }
     if (!esito) {
       return { ok: false, stato: 410, codice: 'finestra_chiusa', error: 'Finestra del checkpoint scaduta' };
+    }
+    /* Sfida numero: se il checkpoint la prevede, il numero giusto entro la
+     * scadenza e' condizione di presenza. Errato, mancante o fuori tempo =
+     * evidenza definitiva sfida_fallita (il checkpoint e' mancato, si
+     * recupera coi round successivi). */
+    const fn = sfidaNumeroPer(s, cp.n);
+    let sfidaEsito = null;
+    if (fn) {
+      const apertoDa = cp.ts - s.tolleranzaMin * 60000;
+      const attiva = t <= fn.scadenzaTs;
+      const numeroOk = attiva && numero !== null && numero === fn.target;
+      const latenzaMs = Math.max(0, t - apertoDa);
+      if (!numeroOk) {
+        const motivo = attiva ? 'numero_errato' : 'sfida_scaduta';
+        const dettaglio = JSON.stringify({ corsistaId: a.corsistaId, n: cp.n, esito: 'sfida_fallita', numeroOk: false, motivo, sorgente, latenzaMs });
+        const voce = pushVoce(s, 'evidenza', dettaglio, t);
+        s.evidenze.push({ corsistaId: a.corsistaId, n: cp.n, ts: t, esito: 'sfida_fallita', numeroOk: false, motivo, sorgente, latenzaMs, catenaN: voce.n, catenaTs: voce.ts });
+        store.persist();
+        return {
+          ok: true,
+          esito: { sessioneId: s.id, corsistaId: a.corsistaId, n: cp.n, ts: t, esito: 'sfida_fallita', numeroOk: false, motivo },
+          verifica: { sfidaNumero: true, numeroOk: false, motivo, latenzaMs },
+          prossimo: null,
+          catenaLunghezza: s.catena.length
+        };
+      }
+      sfidaEsito = { numeroOk: true, latenzaMs };
     }
     let credId = null;
     let frameSha256 = null;
@@ -837,14 +1085,18 @@ function createAttendEngine(opts) {
       fotoSha256 = sha256hex(bytes);
       if (salvaFoto) salvaFoto(s.id, a.corsistaId, cp.n, bytes);
     }
-    const dettaglio = JSON.stringify({ corsistaId: a.corsistaId, n: cp.n, esito, fotoSha256, frameSha256, credId });
+    const dettaglio = JSON.stringify({
+      corsistaId: a.corsistaId, n: cp.n, esito, fotoSha256, frameSha256, credId,
+      sorgente, sfidaNumero: !!fn, numeroOk: fn ? true : undefined, latenzaMs: sfidaEsito ? sfidaEsito.latenzaMs : undefined
+    });
     const voce = pushVoce(s, 'evidenza', dettaglio, t);
-    s.evidenze.push({ corsistaId: a.corsistaId, n: cp.n, ts: t, esito, fotoSha256, frameSha256, credId, catenaN: voce.n, catenaTs: voce.ts });
+    s.evidenze.push({ corsistaId: a.corsistaId, n: cp.n, ts: t, esito, fotoSha256, frameSha256, credId, sorgente, numeroOk: fn ? true : null, latenzaMs: sfidaEsito ? sfidaEsito.latenzaMs : null, catenaN: voce.n, catenaTs: voce.ts });
     store.persist();
     const prossimo = s.checkpoints.find((c) => c.n > cp.n && !s.evidenze.some((e) => e.corsistaId === a.corsistaId && e.n === c.n)) || null;
     return {
       ok: true,
-      esito: { n: cp.n, ts: t, esito, fotoSha256 },
+      esito: { sessioneId: s.id, corsistaId: a.corsistaId, n: cp.n, ts: t, esito, fotoSha256 },
+      verifica: sfidaEsito ? Object.assign({ sfidaNumero: true }, sfidaEsito) : null,
       prossimo: prossimo ? { n: prossimo.n, ts: prossimo.ts } : null,
       catenaLunghezza: s.catena.length
     };
@@ -857,6 +1109,7 @@ function createAttendEngine(opts) {
     const t = nowFn();
     const attivazioni = [];
     const allarmi = [];
+    const scadute = [];
     const daChiudere = [];
     for (const s of store.tutte()) {
       if (s.status === 'programmata' && t >= s.inizioAt && t < s.fineAt) {
@@ -877,13 +1130,20 @@ function createAttendEngine(opts) {
           pushVoce(s, 'allarme', JSON.stringify({ n: cp.n, mancanti: mancanti.length }), t);
           allarmi.push({ sessioneId: s.id, partnerId: s.partnerId, webhookUrl: s.webhookUrl, checkpoint: cp.n, corsisti: mancanti });
         }
+        for (const fn of (s.sfidaNumeri || [])) {
+          if (t <= fn.scadenzaTs || fn.chiusaIl) continue;
+          fn.chiusaIl = t;
+          const senzaRisposta = s.corsisti.filter((c) => !s.evidenze.some((e) => e.corsistaId === c.id && e.n === fn.n)).length;
+          pushVoce(s, 'sfida_scaduta', JSON.stringify({ n: fn.n, senzaRisposta }), t);
+          scadute.push({ sessioneId: s.id, partnerId: s.partnerId, webhookUrl: s.webhookUrl, checkpoint: fn.n, senzaRisposta });
+        }
       }
       if ((s.status === 'attiva' || s.status === 'programmata') && t >= s.fineAt + s.tolleranzaMin * 60000 * RITARDO_MOLTIPLICATORE) {
         daChiudere.push({ id: s.id, partnerId: s.partnerId, webhookUrl: s.webhookUrl });
       }
     }
-    if (attivazioni.length || allarmi.length) store.persist();
-    return { attivazioni, allarmi, daChiudere };
+    if (attivazioni.length || allarmi.length || scadute.length) store.persist();
+    return { attivazioni, allarmi, scadute, daChiudere };
   }
 
   function calcolaEsiti(s, ts) {
@@ -898,6 +1158,7 @@ function createAttendEngine(opts) {
         if (!e) continue;
         if (e.esito === 'presente') { presenti++; punti += 1; }
         else if (e.esito === 'in_ritardo') { inRitardo++; punti += 0.5; }
+        /* sfida_fallita: risposto ma numero errato/scaduto = zero punti. */
       }
       const continuita = totali ? Math.round((punti / totali) * 100) : 0;
       esiti.push({
@@ -1030,9 +1291,12 @@ function createAttendEngine(opts) {
     if (!s || s.partnerId !== String(partnerId || '')) {
       return { ok: false, stato: 404, codice: 'sessione_non_trovata', error: 'Sessione non trovata' };
     }
-    if (s.status !== 'chiusa') {
-      return { ok: false, stato: 409, codice: 'sessione_non_chiusa', error: 'Il registro esiste solo per sessioni chiuse' };
-    }
+    /* Il registro si confeziona anche A META' CORSO (estratto di audit):
+     * snapshot firmato dello stato alla data dell'estrazione, con marca
+     * temporale; l'estrazione stessa entra nella catena (registro_audit),
+     * cosi' il registro finale dimostra che a quell'ora e' stato prodotto. */
+    const estrattoAudit = s.status !== 'chiusa';
+    const esitiPdf = estrattoAudit ? calcolaEsiti(s, nowFn()) : (s.esiti || []);
     let pdfLib;
     try { pdfLib = require('pdf-lib'); } catch (_) {
       return { ok: false, stato: 503, codice: 'pdf_lib_assente', error: 'pdf-lib non installata sul server' };
@@ -1053,17 +1317,49 @@ function createAttendEngine(opts) {
       if (f.ruolo === 'corsista') firmeMappa[f.corsistaId + '|' + f.momento] = f.ts;
     }
     const catenaHead = s.catena.length ? s.catena[s.catena.length - 1].hash : null;
+    const sfide = (s.sfidaNumeri || []).map((fn) => {
+      const round = {
+        n: fn.n,
+        origine: fn.origine || 'automatico',
+        target: fn.target,
+        corretti: 0
+      };
+      let latenze = [];
+      for (const e of s.evidenze) {
+        if (e.n !== fn.n) continue;
+        if (e.numeroOk === true) { round.corretti++; if (Number.isFinite(e.latenzaMs)) latenze.push(e.latenzaMs); }
+      }
+      round.risposte = s.evidenze.filter((e) => e.n === fn.n).length;
+      round.latenzaMediaMs = latenze.length ? Math.round(latenze.reduce((a, b) => a + b, 0) / latenze.length) : null;
+      return round;
+    });
+    /* Impronta del registro: SHA-256 del contenuto canonico alla data di
+     * generazione; e' cio' che la marca temporale certifica. */
+    const datiImpronta = {
+      tipo: 'v6-attend-registro',
+      sessione: s.id,
+      corso: s.corso,
+      status: s.status,
+      estrattoAudit,
+      chiusaAt: s.chiusaAt || null,
+      esiti: esitiPdf,
+      sfide,
+      catenaHead
+    };
+    const impronta = sha256hex(JSON.stringify(datiImpronta));
     let pagina = doc.addPage([595.28, 841.89]);
     let y = 770;
     const intestazione = () => {
       pagina.drawText('V6 Attend', { x: 60, y, size: 24, font: fontTitolo, color: nero });
-      pagina.drawText('Registro dei corsi', { x: 60, y: y - 32, size: 16, font: fontTitolo, color: nero });
+      pagina.drawText(estrattoAudit ? 'Estratto di audit - sessione in corso' : 'Registro dei corsi', { x: 60, y: y - 32, size: 16, font: fontTitolo, color: nero });
       y -= 64;
       const dati = [
         ['Corso', s.corso],
         ['Docente', s.docente ? s.docente.nome + (s.docente.email ? ' <' + s.docente.email + '>' : '') : '(non indicato)'],
         ['Sessione', s.id],
-        ['Chiusa il', new Date(s.chiusaAt).toISOString().replace('T', ' ').slice(0, 19)]
+        estrattoAudit
+          ? ['Estratto il', new Date(nowFn()).toISOString().replace('T', ' ').slice(0, 19)]
+          : ['Chiusa il', new Date(s.chiusaAt).toISOString().replace('T', ' ').slice(0, 19)]
       ];
       for (const [etichetta, valore] of dati) {
         pagina.drawText(etichetta + ':', { x: 60, y, size: 11, font: fontTesto, color: grigio });
@@ -1086,24 +1382,66 @@ function createAttendEngine(opts) {
     y -= 18;
     pagina.drawText('Nome', { x: 70, y, size: 10, font: fontTitolo, color: nero });
     pagina.drawText('Esito', { x: 300, y, size: 10, font: fontTitolo, color: nero });
-    pagina.drawText('Entrata', { x: 380, y, size: 10, font: fontTitolo, color: nero });
-    pagina.drawText('Uscita', { x: 480, y, size: 10, font: fontTitolo, color: nero });
+    pagina.drawText('Presenza', { x: 360, y, size: 10, font: fontTitolo, color: nero });
+    pagina.drawText('Entrata', { x: 430, y, size: 10, font: fontTitolo, color: nero });
+    pagina.drawText('Uscita', { x: 510, y, size: 10, font: fontTitolo, color: nero });
     y -= 16;
-    for (const es of (s.esiti || [])) {
+    for (const es of esitiPdf) {
       if (y < 80) { pagina = doc.addPage([595.28, 841.89]); y = 780; }
-      pagina.drawText(String(es.nome).slice(0, 34), { x: 70, y, size: 10, font: fontTesto, color: nero });
+      pagina.drawText(String(es.nome).slice(0, 30), { x: 70, y, size: 10, font: fontTesto, color: nero });
       pagina.drawText(es.esito.toUpperCase(), { x: 300, y, size: 10, font: fontTesto, color: grigio });
-      pagina.drawText(fmtTs(firmeMappa[es.corsistaId + '|entrata']), { x: 380, y, size: 9, font: fontTesto, color: grigio });
-      pagina.drawText(fmtTs(firmeMappa[es.corsistaId + '|uscita']), { x: 480, y, size: 9, font: fontTesto, color: grigio });
+      pagina.drawText(es.presenti + '/' + es.totali + ' (' + es.continuita + '%)', { x: 360, y, size: 9, font: fontTesto, color: grigio });
+      pagina.drawText(fmtTs(firmeMappa[es.corsistaId + '|entrata']), { x: 430, y, size: 9, font: fontTesto, color: grigio });
+      pagina.drawText(fmtTs(firmeMappa[es.corsistaId + '|uscita']), { x: 510, y, size: 9, font: fontTesto, color: grigio });
       y -= 16;
     }
     y -= 18;
+    /* Verifiche di presenza: sorgente biometrica e round di sfida numero. */
+    pagina.drawText('Verifiche di presenza', { x: 60, y, size: 11, font: fontTitolo, color: nero });
+    y -= 16;
+    const sorgenti = { pc: 0, telefono: 0 };
+    for (const e of s.evidenze) {
+      if (e.sorgente === 'pc') sorgenti.pc++;
+      else if (e.sorgente === 'telefono') sorgenti.telefono++;
+    }
+    pagina.drawText('Evidenze biometriche: ' + sorgenti.pc + ' dal PC, ' + sorgenti.telefono + ' dal telefono', { x: 70, y, size: 9, font: fontTesto, color: grigio });
+    y -= 14;
+    if (sfide.length) {
+      pagina.drawText('Sfide numero (anti-proxy):', { x: 70, y, size: 9, font: fontTitolo, color: nero });
+      y -= 13;
+      for (const rd of sfide) {
+        if (y < 80) { pagina = doc.addPage([595.28, 841.89]); y = 780; }
+        pagina.drawText('Round ' + rd.n + ' (' + rd.origine + '): target ' + rd.target + ' - risposte ' + rd.risposte + ', corrette ' + rd.corretti + (rd.latenzaMediaMs === null ? '' : ', latenza media ' + Math.round(rd.latenzaMediaMs / 1000) + 's'), { x: 84, y, size: 9, font: fontTesto, color: grigio });
+        y -= 13;
+      }
+    } else {
+      pagina.drawText('Sfide numero: non previste in questa sessione', { x: 70, y, size: 9, font: fontTesto, color: grigio });
+      y -= 14;
+    }
+    y -= 6;
     pagina.drawText('Verifica di integrita\u2019', { x: 60, y, size: 11, font: fontTitolo, color: nero });
-    pagina.drawText('Catena (head): ' + String(catenaHead || '').slice(0, 64), { x: 60, y: y - 16, size: 8, font: fontTesto, color: grigio });
-    pagina.drawText('Le firme del registro sono voci della catena di hash (HMAC-SHA256),', { x: 60, y: y - 32, size: 8, font: fontTesto, color: grigio });
-    pagina.drawText('verificabili con l\u2019endpoint di verifica della piattaforma.', { x: 60, y: y - 44, size: 8, font: fontTesto, color: grigio });
-    const bytes = await doc.save();
-    return { ok: true, bytes, nomeFile: 'registro-' + s.id + '.pdf' };
+    pagina.drawText('Impronta del registro (SHA-256):', { x: 60, y: y - 16, size: 8, font: fontTesto, color: grigio });
+    pagina.drawText(String(impronta), { x: 60, y: y - 28, size: 8, font: fontTesto, color: nero });
+    pagina.drawText('Catena (head): ' + String(catenaHead || '').slice(0, 64), { x: 60, y: y - 42, size: 8, font: fontTesto, color: grigio });
+    pagina.drawText('Le firme del registro sono voci della catena di hash (HMAC-SHA256),', { x: 60, y: y - 56, size: 8, font: fontTesto, color: grigio });
+    pagina.drawText('verificabili con l\u2019endpoint di verifica della piattaforma.', { x: 60, y: y - 68, size: 8, font: fontTesto, color: grigio });
+    y -= 82;
+    let marca = null;
+    if (tsaFn) {
+      try { marca = await tsaFn(Buffer.from(impronta, 'hex')); } catch (_) { marca = null; }
+    }
+    if (marca && marca.ok && marca.tsr) {
+      pagina.drawText('Marca temporale RFC 3161: emessa da ' + String(marca.tsaUrl || 'TSA'), { x: 60, y, size: 8, font: fontTesto, color: nero });
+      pagina.drawText('Token timestamp: ' + Buffer.from(marca.tsr).toString('base64').slice(0, 96), { x: 60, y: y - 12, size: 7, font: fontTesto, color: grigio });
+      pagina.drawText('Il token conserva la prova che l\u2019impronta esisteva a questa data.', { x: 60, y: y - 24, size: 7, font: fontTesto, color: grigio });
+    } else {
+      pagina.drawText('Marca temporale: non disponibile in questa emissione (best effort).', { x: 60, y, size: 8, font: fontTesto, color: grigio });
+      pagina.drawText('L\u2019impronta resta verificabile contro la catena di hash.', { x: 60, y: y - 12, size: 7, font: fontTesto, color: grigio });
+    }
+    const bytes = Buffer.from(await doc.save());
+    if (estrattoAudit) pushVoce(s, 'registro_audit', JSON.stringify({ impronta, evidenze: s.evidenze.length }), nowFn());
+    store.persist();
+    return { ok: true, bytes, impronta, nomeFile: (estrattoAudit ? 'registro-audit-' : 'registro-') + s.id + '.pdf' };
   }
 
   /* ---------- Attestato di presenza PDF (pdf-lib opzionale) ---------- */
@@ -1189,11 +1527,15 @@ function createAttendEngine(opts) {
     },
     generaAttestatoPdf,
     generaRegistroPdf,
+    apriSfidaNumero,
+    statoSfidaDocente,
+    apriSfidaDocente,
     WEBHOOK_EVENTI,
     COSTANTI: {
       API_KEY_PREFIX, TOKEN_CORSISTA_PREFIX, TOKEN_DOCENTE_PREFIX, WEBHOOK_SECRET_PREFIX,
       SESSIONI_MAX_PER_PIATTAFORMA, CORSISTI_MAX, CHECKPOINT_MAX, FOTO_MAX_BYTES,
-      FRAMES_MIN, FRAMES_MAX, SFIDA_TTL_MS, MOMENTI_DOCENTE, MOMENTI_CORSISTA
+      FRAMES_MIN, FRAMES_MAX, SFIDA_TTL_MS, MOMENTI_DOCENTE, MOMENTI_CORSISTA,
+      SFIDA_NUMERO_MODE, SFIDA_NUMERO_TTL_DEFAULT, SORGENTI
     },
     registraCredenziale,
   };
@@ -1216,6 +1558,8 @@ module.exports = {
   firmaEsito,
   verificaFirmaEsito,
   validateSessioneInput,
+  normalizzaVerifica,
+  distrattoriDi,
   createSessioniStore,
   createAttendEngine
 };

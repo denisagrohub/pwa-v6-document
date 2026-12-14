@@ -97,8 +97,10 @@ inizio, entrata pausa, uscita pausa, uscita); ogni firma è una voce
 come le evidenze. I corsisti firmano la propria riga (entrata e uscita) solo
 se l'impostazione del corso `firmeCorsisti` è attiva (default `true`,
 disattivabile per webinar/meeting): il docente firma comunque. Il PDF del
-registro (`GET /sessioni/:id/registro`, sessione chiusa) contiene le firme,
-la griglia dei corsisti e la `catenaHead` per la verifica.
+registro (`GET /sessioni/:id/registro`) contiene le firme, la griglia dei
+corsisti con la continuita' %, la `catenaHead` e l'impronta SHA-256 del
+contenuto con marca temporale RFC 3161 (best effort); si genera anche a
+meta' corso come estratto di audit (vedi oltre).
 
 - `POST /api/v1/attend/docente/:token/firma` — corpo `{ momento }`, token `v6atd_`
 - `POST /api/v1/attend/corsista/:token/firma` — corpo `{ momento }` (entrata/uscita)
@@ -133,6 +135,66 @@ voce `chiusura` in catena, webhook `sessione.chiusa`.
 
 Attestato di presenza PDF (richiede pdf-lib): esito, continuità, head della
 catena, firma dell'esito.
+
+## Verifica presenza avanzata (sfida numero anti-proxy)
+
+Policy scelta dalla piattaforma alla creazione della sessione (campo
+`verifica`, esecuzione SOLO server-side):
+
+```json
+{
+  "verifica": {
+    "sfidaNumero": "off | manuale | automatico | casuale",
+    "roundMax": 1,
+    "ttlSec": 60
+  }
+}
+```
+
+- `off` (default): nessuna sfida.
+- `automatico`: ogni checkpoint porta una sfida numero.
+- `casuale`: `roundMax` checkpoint (1..10) scelti a sorte all'attivazione.
+- `manuale`: i round si aprono solo su richiesta (docente o piattaforma).
+
+Come funziona: all'apertura della finestra di un checkpoint con sfida, il
+server emette un numero a due cifre che il docente mostra a schermo (o la
+piattaforma renderizza); la PWA del corsista propone **tre opzioni** (target
++ 2 distrattori confondibili tipo 47/74/41) in un ordine deterministico per
+corsista. Il corsista sblocca il telefono e preme il numero giusto: la
+scadenza è `apertura finestra + ttlSec` misurata DAL SERVER (default 60s).
+Numero errato, mancante o fuori tempo → evidenza definitiva `sfida_fallita`
+(checkpoint mancato, si recupera coi round successivi). Nella catena entra
+solo l'impronta SHA-256 del target: il numero resta segreto fino alla
+consegna e dopo è provabile. Ogni evidenza registra `numeroOk`, `latenzaMs`
+(dall'apertura della finestra) e `sorgente` della biometria (`pc` o
+`telefono`).
+
+### POST /api/v1/attend/sessioni/:id/sfida
+
+Apre un round manuale (policy `manuale`, o extra su `casuale`/`automatico`
+su un checkpoint ancora libero). Risposta: `{ sfida: { n, target,
+scadenzaTs, apertoDa, origine } }` — il target è per lo schermo in aula.
+Con policy `off` → `409 sfida_disattivata`.
+
+### Schermo docente (token PWA `v6atd_`)
+
+- `GET /api/v1/attend/docente/:token/sfida` — il round attivo (o il prossimo
+  che si aprirà) con il target, da proiettare in aula.
+- `POST /api/v1/attend/docente/:token/sfida` — apre un round manuale.
+
+### Registro presenze audit-ready (PDF)
+
+`GET /api/v1/attend/sessioni/:id/registro` (piattaforma) e
+`GET /api/v1/attend/dashboard/sessioni/:id/registro` (dashboard azienda).
+Si genera **anche a metà corso**: il PDF è un "Estratto di audit" con lo
+stato certificato a quella data (checkpoint risposti, firme apposte,
+continuità %, sorgenti biometriche, round di sfida numero con latenza
+media), l'impronta SHA-256 del contenuto e la marca temporale RFC 3161
+(best effort, TSA configurata in `V6_TSA_URL`). Ogni estrazione lascia una
+voce `registro_audit` in catena: il registro finale dimostra che a quell'ora
+è stato prodotto un estratto. A chiusura il PDF completo si genera come
+sempre. L'endpoint `POST /api/v1/attend/dashboard/sessioni/:id/sfida` apre
+il round manuale dalla dashboard azienda (che fa anche da schermo in aula).
 
 ## Endpoint corsista (PWA)
 
@@ -170,6 +232,12 @@ Senza `verificaIdentita`:
 { "checkpoint": 2, "foto": "data:image/jpeg;base64,..." }
 ```
 
+Se il checkpoint porta una sfida numero (policy `verifica`), il corpo deve
+includere `numero` (l'opzione premuta) e può includere `sorgente`
+(`pc` | `telefono`, da dove parte la cattura biometrica). Numero errato o
+fuori tempo → evidenza `sfida_fallita` (200, definitiva): il checkpoint è
+mancato. La risposta include `verifica: { sfidaNumero, numeroOk, latenzaMs }`.
+
 Con `verificaIdentita`: asserzione WebAuthn + **liveness multi-frame**:
 
 ```json
@@ -198,6 +266,7 @@ La sfida viene consumata alla prima evidenza accettata: niente replay.
 |---|---|---|
 | `sessione.creata` | creazione | `checkpointCount`, `corsisti` |
 | `checkpoint.mancato` | checkpoint scaduto senza evidenza | `checkpoint`, `corsisti[]` |
+| `verifica.esito` | evidenza con sfida numero o sfida scaduta senza risposta | `tipo` (`evidenza`/`sfida_scaduta`), `checkpoint`, `numeroOk`, `motivo`, `latenzaMs` (o `senzaRisposta`) |
 | `sessione.chiusa` | chiusura (API o scanner) | `esiti[]` |
 
 ## Test
