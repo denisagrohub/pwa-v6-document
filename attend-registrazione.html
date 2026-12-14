@@ -13,25 +13,25 @@
   <meta property="og:image" content="https://www.v6impresa.it/attend/icons/icon-512.png">
   <meta name="twitter:card" content="summary">
   <style>
-    :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; --blu: #1a73e8; }
+    :root { --bordo: #e3e3f2; --muto: #6b6b8f; --indigo: #4338ca; --indigo-dark: #312e81; --oro: #d4af37; }
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #f6f8fb; color: #202124; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: linear-gradient(160deg, #f5f5ff 0%, #eef 100%); color: #1e1b4b; }
     main { max-width: 720px; margin: 0 auto; padding: 32px 16px 56px; }
     .brand { text-align: center; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.78rem; color: var(--muto); font-weight: 600; margin-bottom: 4px; }
     h1 { text-align: center; font-size: 1.7rem; margin: 0 0 8px; }
     .sotto { text-align: center; color: var(--muto); margin: 0 auto 22px; max-width: 520px; line-height: 1.55; }
     .badge { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 22px; }
-    .badge span { display: inline-flex; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(26,115,232,0.08); color: var(--blu); border: 1px solid rgba(26,115,232,0.22); }
+    .badge span { display: inline-flex; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(67,56,202,0.08); color: var(--indigo); border: 1px solid rgba(67,56,202,0.22); }
     .passi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 22px; }
-    .passi > div { text-align: center; padding: 14px 10px; border-radius: 14px; background: rgba(26,115,232,0.05); border: 1px solid rgba(26,115,232,0.12); }
-    .passi strong { display: block; font-size: 1.3rem; color: var(--blu); margin-bottom: 4px; }
+    .passi > div { text-align: center; padding: 14px 10px; border-radius: 14px; background: rgba(67,56,202,0.05); border: 1px solid rgba(67,56,202,0.12); }
+    .passi strong { display: block; font-size: 1.3rem; color: var(--indigo); margin-bottom: 4px; }
     .passi small { color: var(--muto); font-size: 0.8rem; line-height: 1.4; display: block; }
     @media (max-width: 520px) { .passi { grid-template-columns: 1fr; } }
     .card { background: #fff; border: 1px solid var(--bordo); border-radius: 14px; padding: 18px; margin: 14px 0; }
     .card h2 { font-size: 1rem; margin: 0 0 12px; }
     label { display: block; font-size: 0.85rem; color: var(--muto); margin: 10px 0 4px; }
     input { width: 100%; padding: 10px 12px; border: 1px solid var(--bordo); border-radius: 10px; font-size: 0.95rem; }
-    button { background: var(--blu); color: #fff; border: 0; border-radius: 10px; padding: 11px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; width: 100%; }
+    button { background: linear-gradient(135deg, var(--indigo), var(--indigo-dark)); box-shadow: 0 2px 8px rgba(49,46,129,.25); color: #fff; border: 0; border-radius: 10px; padding: 11px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; width: 100%; }
     button:disabled { opacity: 0.5; cursor: default; }
     .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
     .copia-chiave { border: 1px solid #f9ab00; background: #fff; color: #7a5b00; border-radius: 8px; padding: 6px 14px; font-size: .8rem; font-weight: 600; cursor: pointer; margin-top: 6px; }
@@ -44,10 +44,10 @@
     .scelte { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
     @media (max-width: 520px) { .scelte { grid-template-columns: 1fr; } }
     .scelte a { display: block; text-align: center; text-decoration: none; border-radius: 10px; padding: 12px 10px; font-weight: 600; font-size: 0.9rem; }
-    .scelte .principale { background: var(--blu); color: #fff; }
+    .scelte .principale { background: var(--indigo); color: #fff; }
     .scelte .secondaria { background: #e8eaed; color: #202124; }
     .legale { text-align: center; color: var(--muto); font-size: 0.78rem; margin-top: 26px; line-height: 1.6; }
-    .legale a { color: var(--blu); }
+    .legale a { color: var(--indigo); }
   </style>
 </head>
 <body>

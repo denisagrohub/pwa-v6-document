@@ -11,30 +11,30 @@
     [aria-busy="true"] { opacity: .7; cursor: progress; }
   </style>
   <style>
-    :root { --bordo: rgba(0,0,0,0.08); --muto: #5f6368; }
+    :root { --bordo: #e3e3f2; --muto: #6b6b8f; }
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #f6f8fb; color: #202124; }
-    .topbar { background: #fff; border-bottom: 1px solid var(--bordo); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: linear-gradient(160deg, #f5f5ff 0%, #eef 100%); color: #1e1b4b; }
+    .topbar { background: linear-gradient(135deg, #312e81, #1e1b4b); color: #fff; box-shadow: inset 0 -2px 0 #d4af37; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
     .topbar h1 { font-size: 1.1rem; margin: 0; }
     main { max-width: 960px; margin: 0 auto; padding: 20px 16px 48px; }
     .card { background: #fff; border: 1px solid var(--bordo); border-radius: 14px; padding: 18px; margin: 14px 0; }
     .card h2 { font-size: 1rem; margin: 0 0 12px; }
     label { display: block; font-size: 0.85rem; color: var(--muto); margin: 10px 0 4px; }
     input[type=text], input[type=email], input[type=password], select { width: 100%; padding: 10px 12px; border: 1px solid var(--bordo); border-radius: 10px; font-size: 0.95rem; }
-    button { background: #1a73e8; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button { background: linear-gradient(135deg, #4338ca, #312e81); box-shadow: 0 2px 8px rgba(49,46,129,.25); color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
     button.secondario { background: #e8eaed; color: #202124; }
     button:disabled { opacity: 0.5; cursor: default; }
     .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
     .errore { background: #fce8e6; color: #c5221f; }
     .ok { background: #e6f4ea; color: #137333; }
     .quota-barra { height: 10px; background: rgba(0,0,0,0.08); border-radius: 8px; overflow: hidden; margin: 8px 0 4px; }
-    .quota-barra > div { height: 100%; background: #1a73e8; }
+    .quota-barra > div { height: 100%; background: linear-gradient(90deg, #4338ca, #d4af37); transition: width .25s; }
     .quota-testo { font-size: 0.85rem; color: var(--muto); }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--bordo); vertical-align: top; }
     th { color: var(--muto); font-weight: 600; }
     .profilo-scelta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
-    .profilo-scelta label { display: flex; align-items: center; gap: 6px; border: 1px solid var(--bordo); border-radius: 10px; padding: 10px 14px; margin: 0; cursor: pointer; font-size: 0.9rem; color: #202124; font-weight: 500; }
+    .profilo-scelta label { display: flex; align-items: center; gap: 6px; border: 1px solid var(--bordo); border-radius: 10px; padding: 10px 14px; margin: 0; cursor: pointer; font-size: 0.9rem; color: #1e1b4b; font-weight: 500; }
     .profilo-scelta input { margin: 0; }
     .chiavi { background: #fef7e0; border: 1px solid #f9ab00; border-radius: 10px; padding: 12px 14px; font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
     .muto { color: var(--muto); font-size: 0.83rem; }

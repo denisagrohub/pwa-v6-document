@@ -11,18 +11,18 @@
     [aria-busy="true"] { opacity: .7; cursor: progress; }
   </style>
   <style>
-    :root { --bordo: rgba(0,0,0,0.08); --muto: #9aa0a6; }
+    :root { --bordo: rgba(255,255,255,.1); --muto: #a5a3c4; }
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #202124; color: #e8eaed; }
-    .topbar { background: #171717; border-bottom: 1px solid var(--bordo); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; background: #1e1b4b; color: #e8eaed; }
+    .topbar { background: #14122e; box-shadow: inset 0 -2px 0 #d4af37; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
     .topbar h1 { font-size: 1.1rem; margin: 0; }
     main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
-    .card { background: #2b2c2f; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .card { background: #26234f; border: 1px solid rgba(255,255,255,.1); border-radius: 16px; padding: 18px; margin: 14px 0; }
     .card h2 { font-size: 1rem; margin: 0 0 12px; }
-    label { display: block; font-size: 0.85rem; color: #9aa0a6; margin: 10px 0 4px; }
-    input, select { width: 100%; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 0.95rem; background: #202124; color: #e8eaed; }
-    button { background: #1a73e8; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
-    button.secondario { background: #3c4043; color: #e8eaed; }
+    label { display: block; font-size: 0.85rem; color: #a5a3c4; margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; font-size: 0.95rem; background: #1e1b4b; color: #e8eaed; }
+    button { background: linear-gradient(135deg, #6366f1, #4338ca); box-shadow: 0 2px 8px rgba(0,0,0,.3); color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button.secondario { background: #3a3768; color: #e8eaed; box-shadow: none; }
     button.rosso { background: #b3261e; }
     button.piccolo { padding: 6px 12px; font-size: 0.8rem; margin-top: 0; }
     .avviso { border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 0.9rem; }
@@ -30,14 +30,14 @@
     .ok { background: #1e3a27; color: #a8dab5; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.08); vertical-align: middle; }
-    th { color: #9aa0a6; font-weight: 600; }
-    .muto { color: #9aa0a6; font-size: 0.83rem; }
+    th { color: #a5a3c4; font-weight: 600; }
+    .muto { color: #a5a3c4; font-size: 0.83rem; }
     .nascosto { display: none; }
     .piano-riga { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px; align-items: end; border-top: 1px solid rgba(255,255,255,0.06); padding: 12px 0; }
     .piano-riga input[type=checkbox] { width: auto; }
-    .piano-nome { font-weight: 700; }
-    .stat { display: inline-block; background: #3c4043; border-radius: 10px; padding: 8px 14px; margin: 4px 8px 4px 0; font-size: 0.85rem; }
-    .stat strong { font-size: 1.05rem; }
+    .piano-nome { font-weight: 700; color: #fff; }
+    .stat { display: inline-block; background: #3a3768; border-radius: 10px; padding: 8px 14px; margin: 4px 8px 4px 0; font-size: 0.85rem; }
+    .stat strong { font-size: 1.05rem; color: #fff; }
   </style>
 </head>
 <body>
