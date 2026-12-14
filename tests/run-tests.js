@@ -2219,8 +2219,20 @@ console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgen
   /* Round manuale su un checkpoint senza sfida (docente e piattaforma) */
   const apertura = engine.apriSfidaDocente(creaC.docenteToken, 'docente');
   ok(apertura.ok && apertura.sfida.target >= 10 && apertura.sfida.origine === 'manuale' && apertura.sfida.n !== sC.sfidaNumeri[0].n, 'round manuale aperto dal docente su un checkpoint ancora libero');
-  const schermo = engine.statoSfidaDocente(creaC.docenteToken);
-  ok(schermo.ok && schermo.sfida && schermo.sfida.target === apertura.sfida.target, 'schermo docente: target del round visibile');
+  /* Schermo del docente su sessione con policy manuale: un solo round, quindi
+   * lo schermo lo mostra sempre (con la policy casuale il round a sorte puo'
+   * essere attivo prima di quello manuale e vincere l'ordine di visibilita'). */
+  const creaSchermo = engine.creaSessione('p1', {
+    corso: 'Corso schermo docente', inizioAt: tempo + 1000, fineAt: tempo + 3600000, tolleranzaMin: 5,
+    verifica: { sfidaNumero: 'manuale' },
+    corsisti: [{ nome: 'Bo Schermo' }],
+    docente: { nome: 'Bruno Docente' }
+  });
+  tempo += 2000;
+  engine.scruta();
+  const apriSchermo = engine.apriSfidaDocente(creaSchermo.docenteToken, 'docente');
+  const schermo = engine.statoSfidaDocente(creaSchermo.docenteToken);
+  ok(apriSchermo.ok && schermo.ok && schermo.sfida && schermo.sfida.n === apriSchermo.sfida.n && schermo.sfida.target === apriSchermo.sfida.target, 'schermo docente: target del round visibile');
   const aperturaPlat = engine.apriSfidaNumero('p1', creaC.sessione.id, 'piattaforma:p1');
   ok(aperturaPlat.ok && aperturaPlat.sfida.origine === 'manuale', 'round manuale aperto anche via API piattaforma');
 
