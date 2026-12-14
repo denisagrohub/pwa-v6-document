@@ -30,7 +30,7 @@ for (const f of APP_FILES) {
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
   ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
-for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js', 'server/app-login.js', 'server/app-attend.js', 'server/app-attend-ingress.js', 'server/app-attend-saas.js', 'server/server-attend.js']) {
+for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js', 'server/app-login.js', 'server/app-attend.js', 'server/app-attend-ingress.js', 'server/app-attend-saas.js', 'server/server-attend.js', 'server/store-persist.js', 'server/store-mirror.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
@@ -2381,7 +2381,91 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   }
 }
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync]).then(() => {
+/* ---------- mirror Supabase Storage (durabilita' su Render effimero) ---------- */
+
+const mirrorAsync = (async () => {
+  const http = require('http');
+  const os = require('os');
+  const mirror = require('../server/store-mirror.js');
+  ok(mirror.attivo() === false, 'mirror: inattivo senza env, comportamento invariato');
+
+  /* Finto bucket Supabase Storage: le tre API REST usate dal mirror
+   * (lista, oggetti con upsert, cancellazione). */
+  const oggetti = new Map();
+  const srv = http.createServer((req, res) => {
+    const pezzi = [];
+    req.on('data', (c) => pezzi.push(c));
+    req.on('end', () => {
+      const buf = Buffer.concat(pezzi);
+      if (req.method === 'POST' && req.url === '/storage/v1/object/list/mirrortest') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify([...oggetti.keys()].map((name) => ({ name }))));
+      }
+      const m = /^\/storage\/v1\/object\/mirrortest\/([a-zA-Z0-9._-]+)$/.exec(req.url);
+      if (req.method === 'POST' && m) { oggetti.set(m[1], buf); res.writeHead(200); return res.end('"OK"'); }
+      if (req.method === 'GET' && m) {
+        if (!oggetti.has(m[1])) { res.writeHead(404); return res.end('assente'); }
+        res.writeHead(200);
+        return res.end(oggetti.get(m[1]));
+      }
+      if (req.method === 'DELETE' && m) { oggetti.delete(m[1]); res.writeHead(200); return res.end(); }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  process.env.V6_MIRROR_URL = 'http://127.0.0.1:' + srv.address().port;
+  process.env.V6_MIRROR_KEY = 'chiave-di-test';
+  process.env.V6_MIRROR_BUCKET = 'mirrortest';
+
+  const encPre = process.env.V6_DATA_ENC_KEY;
+  process.env.V6_DATA_ENC_KEY = Buffer.alloc(32, 7).toString('base64');
+  const dirPre = process.env.V6_DATA_DIR;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-mirror-'));
+  process.env.V6_DATA_DIR = dir;
+
+  persist.salvaJsonAtomico('v6-test-mirror.json', { ciao: 'mondo' });
+  ok(persist.salvaJsonCifrato('v6-test-cifrato.json', { segreto: true }), 'mirror: scrittura cifrata riuscita con chiave di test');
+  await mirror.attesa();
+  ok(oggetti.get('v6-test-mirror.json') && oggetti.get('v6-test-mirror.json').toString() === JSON.stringify({ ciao: 'mondo' }), 'mirror: il JSON scritto arriva sul bucket byte per byte');
+  ok(oggetti.has('v6-test-cifrato.json'), 'mirror: il file cifrato arriva sul bucket');
+  ok(!oggetti.get('v6-test-cifrato.json').toString('utf8').includes('segreto'), 'mirror: il contenuto sensibile non viaggia in chiaro sul bucket');
+
+  /* Simulo il redeploy Render: directory dati distrutta, il server riparte
+   * vuoto e l'idratazione ricostruisce tutto dal bucket. */
+  fs.rmSync(dir, { recursive: true, force: true });
+  const esito = await mirror.idrata(dir);
+  ok(esito.scaricati === 2 && esito.errori === 0 && esito.elencati === 2, 'mirror: idratazione scarica i file mancanti dopo il redeploy');
+  ok(JSON.parse(fs.readFileSync(path.join(dir, 'v6-test-mirror.json'), 'utf8')).ciao === 'mondo', 'mirror: il JSON idratato e identico');
+  ok(persist.leggiJsonCifrato('v6-test-cifrato.json', null).segreto === true, 'mirror: il cifrato idratato si decifra con la stessa chiave');
+
+  /* I file gia' in locale non vengono riscaricati (il disco ha l'ultima scrittura). */
+  const esito2 = await mirror.idrata(dir);
+  ok(esito2.presenti === 2 && esito2.scaricati === 0, 'mirror: i file gia\u2019 presenti non vengono toccati');
+
+  /* La rimozione locale cancella anche dal bucket. */
+  persist.rimuovi('v6-test-mirror.json');
+  await mirror.attesa();
+  ok(!oggetti.has('v6-test-mirror.json'), 'mirror: la rimozione locale propaga la cancellazione sul bucket');
+
+  /* Env rimosse: il mirror torna inattivo (nessuna chiamata al finto bucket). */
+  if (encPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encPre;
+  if (dirPre === undefined) delete process.env.V6_DATA_DIR; else process.env.V6_DATA_DIR = dirPre;
+  delete process.env.V6_MIRROR_URL;
+  delete process.env.V6_MIRROR_KEY;
+  delete process.env.V6_MIRROR_BUCKET;
+  await mirror.attesa();
+  ok(mirror.attivo() === false, 'mirror: senza env nessuna chiamata esterna');
+  const prima = oggetti.size;
+  persist.salvaJsonAtomico('v6-test-spegnimento.json', { dopo: 'spegnimento' });
+  await new Promise((r) => setTimeout(r, 80));
+  ok(oggetti.size === prima, 'mirror: a mirror spento le scritture restano solo locali');
+
+  srv.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+})();
+
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

@@ -78,4 +78,12 @@ Ogni script stampa la sintesi (latenze, errori, memoria) e si pulisce da solo
   impronte SHA-256); ripristino verificato: `node scripts/backup.js ripristina`.
 - Il disco dati (`V6_DATA_DIR`, volume persistente Render) è l'unico stato:
   salvarlo fuori macchina su schedule è la prima azione di DR.
-- Test di round-trip backup/ripristino incluso nella suite (`run-tests.js`).
+- Mirror Supabase Storage (consigliato su Render senza disco persistente):
+  con `V6_MIRROR_URL` + `V6_MIRROR_KEY` (e `V6_MIRROR_BUCKET`, default
+  `v6-sign-data`) ogni file dello store viene rispecchiato su un bucket
+  Supabase e all'avvio l'idratazione ricostruisce i file mancanti: un deploy
+  o un riavvio di Render non perde più registrazioni, inviti, envelope,
+  documenti firmati o audit. I file sensibili arrivano sul bucket già
+  cifrati (AES-256-GCM), la service key resta solo in env server-side.
+- Test di round-trip backup/ripristino incluso nella suite (`run-tests.js`),
+  con sezione dedicata al mirror (scrittura, idratazione, rimozione).
