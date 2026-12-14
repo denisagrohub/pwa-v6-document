@@ -462,6 +462,96 @@ function aspetta(cond, timeoutMs, passoMs) {
   ok(fotoDash.status === 200 && fotoDash.json.ok && fotoDash.json.retentionGiorni === 90, 'l\u2019azienda puo\u2019 anticipare l\u2019eliminazione delle foto dalla dashboard');
   fsFoto.unlinkSync(pathFoto.join(dirFoto, nomeRecente));
 
+  console.log('\n[14] sfida numero anti-proxy (policy verifica, round manuale, registro verificabile)');
+  const oraB = Date.now();
+  const creaB = await richiesta('POST', '/api/v1/attend/sessioni', {
+    corso: 'Corso con sfida numero',
+    inizioAt: oraB + 1000,
+    fineAt: oraB + 180000,
+    tolleranzaMin: 30,
+    checkpointCount: 3,
+    webhookUrl: HOOK_URL,
+    verifica: { sfidaNumero: 'automatico', ttlSec: 600 },
+    sogliaPercentuale: 30,
+    docente: { nome: 'Anna Docente', email: 'anna@esempio.it' },
+    corsisti: [{ nome: 'Mario Rossi' }, { nome: 'Luigi Bianchi' }]
+  }, KEY_UNO);
+  ok(creaB.status === 201 && creaB.json.sessione.verifica.sfidaNumero === 'automatico', 'sessione con policy verifica sfidaNumero automatico (201)');
+  const policyCattiva = await richiesta('POST', '/api/v1/attend/sessioni', {
+    corso: 'Policy errata', inizioAt: oraB, fineAt: oraB + 60000, tolleranzaMin: 30,
+    verifica: { sfidaNumero: 'on' }, corsisti: [{ nome: 'Bo Poli' }]
+  }, KEY_UNO);
+  ok(policyCattiva.status === 400 && policyCattiva.json.codice === 'verifica_non_valida', 'policy sfidaNumero non valida \u2192 400 verifica_non_valida');
+  const idB = creaB.json.sessione.id;
+  const tokBMario = creaB.json.tokens[0].token;
+  const tokBLuigi = creaB.json.tokens[1].token;
+  const tokDocenteB = creaB.json.docenteToken;
+  ok(typeof tokDocenteB === 'string' && tokDocenteB.startsWith(attend.TOKEN_DOCENTE_PREFIX), 'token docente emesso');
+
+  await aspetta(() => Date.now() >= oraB + 1000, 5000, 100);
+  srv.scrutaEInvia();
+  let sfidaMario = null;
+  for (let i = 0; i < 20 && !sfidaMario; i++) {
+    const r = await richiesta('GET', '/api/v1/attend/corsista/' + tokBMario);
+    if (r.json.ok && r.json.numeroSfida) sfidaMario = r.json.numeroSfida;
+    else await sleep(200);
+  }
+  ok(!!sfidaMario && sfidaMario.opzioni.length === 3, 'stato corsista: 3 opzioni della sfida numero mentre la finestra e\u2019 aperta');
+  const sfidaMario2 = await richiesta('GET', '/api/v1/attend/corsista/' + tokBMario);
+  ok(sfidaMario2.json.ok && JSON.stringify(sfidaMario2.json.numeroSfida.opzioni) === JSON.stringify(sfidaMario.opzioni), 'opzioni deterministiche per corsista (nessuna fuga ad ogni poll)');
+  const schermo = await richiesta('GET', '/api/v1/attend/docente/' + tokDocenteB + '/sfida');
+  ok(schermo.status === 200 && schermo.json.ok && schermo.json.sfida && schermo.json.sfida.attiva === true, 'schermo docente: round attivo con il target');
+  const target = schermo.json.sfida.target;
+  ok(sfidaMario.opzioni.includes(target), 'il target del docente e\u2019 una delle tre opzioni del corsista');
+  ok(sfidaMario.opzioni.filter((o) => o === target).length === 1, 'il target compare una volta sola tra le opzioni');
+
+  const sbagli = sfidaMario.opzioni.find((o) => o !== target);
+  const evSbaglio = await richiesta('POST', '/api/v1/attend/corsista/' + tokBMario + '/evidenza', { checkpoint: sfidaMario.n, numero: sbagli, sorgente: 'pc' });
+  ok(evSbaglio.status === 200 && evSbaglio.json.esito.esito === 'sfida_fallita' && evSbaglio.json.esito.motivo === 'numero_errato', 'numero sbagliato \u2192 evidenza sfida_fallita (checkpoint mancato)');
+  const sorgenteCattiva = await richiesta('POST', '/api/v1/attend/corsista/' + tokBLuigi + '/evidenza', { checkpoint: sfidaMario.n, numero: target, sorgente: 'tablet' });
+  ok(sorgenteCattiva.status === 400 && sorgenteCattiva.json.codice === 'sorgente_non_valida', 'sorgente biometrica non valida \u2192 400');
+  const evGiusto = await richiesta('POST', '/api/v1/attend/corsista/' + tokBLuigi + '/evidenza', { checkpoint: sfidaMario.n, numero: target, sorgente: 'telefono' });
+  ok(evGiusto.status === 200 && evGiusto.json.ok && evGiusto.json.verifica && evGiusto.json.verifica.numeroOk === true && evGiusto.json.esito.esito !== 'sfida_fallita', 'numero giusto dal telefono \u2192 evidenza valida con numeroOk');
+  await sleep(400);
+  ok(hookRicevuti.some((h) => h.body.includes('verifica.esito')), 'webhook verifica.esito consegnato alla piattaforma');
+
+  const chiudiB = await richiesta('POST', '/api/v1/attend/sessioni/' + idB + '/chiudi', {}, KEY_UNO);
+  ok(chiudiB.status === 200 && chiudiB.json.ok, 'sessione sfida chiusa');
+  const luigiEsito = chiudiB.json.esiti.find((e) => e.nome === 'Luigi Bianchi');
+  const marioEsito = chiudiB.json.esiti.find((e) => e.nome === 'Mario Rossi');
+  ok(luigiEsito && luigiEsito.esito === 'presente' && luigiEsito.continuita >= 33, 'Luigi (numero giusto) presente, continuita\u2019 ' + (luigiEsito && luigiEsito.continuita));
+  ok(marioEsito && marioEsito.esito === 'assente', 'Mario (numero sbagliato) assente');
+
+  const regEstratto = await richiesta('GET', '/api/v1/attend/dashboard/sessioni/' + idB + '/registro', undefined, KEY_UNO);
+  ok(regEstratto.status === 200 && String(regEstratto.ct || '').includes('pdf') && regEstratto.buf.subarray(0, 5).toString() === '%PDF-', 'registro verificabile scaricabile dalla dashboard azienda (estratto di audit, PDF)');
+
+  const oraM = Date.now();
+  const creaM = await richiesta('POST', '/api/v1/attend/sessioni', {
+    corso: 'Corso sfida manuale',
+    inizioAt: oraM + 1000, fineAt: oraM + 180000, tolleranzaMin: 30, checkpointCount: 2,
+    verifica: { sfidaNumero: 'manuale', ttlSec: 300 },
+    corsisti: [{ nome: 'Sole Nera' }]
+  }, KEY_UNO);
+  ok(creaM.status === 201, 'sessione con sfidaNumero manuale creata');
+  const idM = creaM.json.sessione.id;
+  await aspetta(() => Date.now() >= oraM + 1000, 5000, 100);
+  srv.scrutaEInvia();
+  const sfidaManuale = await richiesta('POST', '/api/v1/attend/sessioni/' + idM + '/sfida', {}, KEY_UNO);
+  ok(sfidaManuale.status === 200 && sfidaManuale.json.ok && sfidaManuale.json.sfida.target >= 10, 'round manuale aperto via API piattaforma con target a schermo');
+  const nessuno = await richiesta('POST', '/api/v1/attend/sessioni/' + idM + '/sfida', {}, KEY_UNO);
+  ok(nessuno.status === 200 && nessuno.json.sfida.n !== sfidaManuale.json.sfida.n, 'secondo round manuale sul checkpoint successivo');
+
+  const oraO = Date.now();
+  const creaO = await richiesta('POST', '/api/v1/attend/sessioni', {
+    corso: 'Corso senza sfida', inizioAt: oraO + 1000, fineAt: oraO + 180000, tolleranzaMin: 30,
+    corsisti: [{ nome: 'Bo Off' }]
+  }, KEY_UNO);
+  const idO = creaO.json.sessione.id;
+  await aspetta(() => Date.now() >= oraO + 1000, 5000, 100);
+  srv.scrutaEInvia();
+  const sfidaOff = await richiesta('POST', '/api/v1/attend/sessioni/' + idO + '/sfida', {}, KEY_UNO);
+  ok(sfidaOff.status === 409 && sfidaOff.json.codice === 'sfida_disattivata', 'sfida su sessione con policy off \u2192 409 sfida_disattivata');
+
   hook.close();
   srv.server.close();
   console.log('\nRisultato: ' + passed + ' ok, ' + failures + ' falliti');

@@ -153,6 +153,8 @@ function icsSemplice() {
   ok(dash.status === 200 && dash.json.ok && dash.json.azienda === 'Formazione Rossi', 'dashboard con i dati dell\u2019azienda');
   ok(dash.json.quota.usate === 0 && dash.json.quota.limite === 2, 'quota pilota: 0/2 sessioni');
   ok(Array.isArray(dash.json.pianiDisponibili) && dash.json.pianiDisponibili.length === 4, 'listino piani visibile (4 piani)');
+  const prezzi = Object.fromEntries(dash.json.pianiDisponibili.map((p) => [p.id, p.prezzoMese]));
+  ok(prezzi.pilota === 0 && prezzi.starter === 39 && prezzi.business === 129 && prezzi.enterprise === 499, 'listino: prezzi di default visibili alla dashboard (0/39/129/499)');
   const dashNoKey = await richiesta('GET', B + '/dashboard');
   ok(dashNoKey.status === 401, 'dashboard senza chiave \u2192 401');
   const pagina = await richiesta('GET', '/dashboard-attend');
@@ -261,6 +263,8 @@ function icsSemplice() {
   ok(pianiBad.status === 200 && pianiBad.json.piani.find((p) => p.id === 'pilota').sessioniMese >= 0, 'valore non valido corretto col default');
   const pianiNew = await richiesta('POST', B + '/admin/impostazioni', { piani: { pilota: { sessioniMese: 4, verificaIdentita: true }, starter: { sessioniMese: 30 } } }, 'admin-chiave-test');
   ok(pianiNew.status === 200 && pianiNew.json.piani.find((p) => p.id === 'pilota').sessioniMese === 4, 'listino aggiornato: pilota \u2192 4 sessioni');
+  const conPrezzo = await richiesta('POST', B + '/admin/impostazioni', { piani: { business: { prezzoMese: 149 } } }, 'admin-chiave-test');
+  ok(conPrezzo.status === 200 && conPrezzo.json.piani.find((p) => p.id === 'business').prezzoMese === 149, 'listino: prezzo modificabile a runtime (business \u2192 149 \u20ac)');
   const KEY_ROSSI = KEY;
   const s4 = await richiesta('POST', B + '/sessioni', { corso: 'Sicurezza 4', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Sara', email: 'sara@x.it' }] }, KEY_ROSSI);
   ok(s4.status === 201, 'dopo l\u2019aggiornamento del listino la terza sessione passa (3/4, senza riavvio)');
