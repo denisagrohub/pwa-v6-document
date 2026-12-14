@@ -2075,6 +2075,30 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   const pagPartner = leggiPagina('partner.html');
   ok(conta(pagPartner, '<meta name="theme-color" content="#1e1b4b">') === 1, 'contratto partner: theme-color indigo');
   ok(conta(pagPartner, 'id="stato" class="status hidden" role="status" aria-live="polite"') === 1, 'contratto partner: area stato aria-live');
+  ok(conta(pagPartner, '<form id="form-registrazione">') === 1 && conta(pagPartner, 'type="submit"') === 1, 'contratto partner: form di registrazione con submit (Invio funziona)');
+  ok(conta(pagPartner, 'id="btn-copia"') === 1 && conta(pagPartner, 'btn-copia\'\').addEventListener') === 1, 'contratto partner: pulsante copia-tutte presente E collegato (bug #btn-copia chiuso)');
+  ok(conta(pagPartner, 'data-copia') >= 3, 'contratto partner: copia singola per ogni credenziale');
+  ok(conta(pagPartner, 'id="btn-env"') === 1, 'contratto partner: download v6-sign.env');
+  ok(conta(pagPartner, 'partner-canali') === 1 && conta(pagPartner, 'href="/myv6sign"') === 1, 'contratto partner: scelta canale dashboard/API');
+  ok(conta(pagPartner, 'partner-check') === 1, 'contratto partner: lista di attivazione post-registrazione');
+  ok(!pagPartner.includes('#070d1a') && !pagPartner.includes('#0b1426') && pagPartner.includes('#1e1b4b'), 'contratto partner: famiglia indigo, nessun navy legacy');
+  ok(conta(pagPartner, 'property="og:title"') === 1, 'contratto partner: meta OG');
+
+  ok(conta(pagRev, 'height:clamp(420px, calc(100vh - 300px), 780px)') === 1, 'contratto revisione: PDF responsive, non piu altezza fissa');
+  ok(conta(pagRev, 'class="colonne"') === 1 && conta(pagRev, 'class="destra"') === 1, 'contratto revisione: vista a due colonne su desktop');
+  ok(conta(pagRev, 'class="skeleton"') === 3, 'contratto revisione: skeleton di caricamento');
+  ok(!pagRev.includes("font-family:'Segoe UI'"), 'contratto revisione: tipografia di famiglia');
+  for (const id of ['esito', 'note', 'note-cert', 'errore-parere', 'errore-cert', 'card-parere', 'card-certificata', 'blocco-caricamento', 'blocco-errore', 'blocco-fine', 'pdf-frame', 'pdf-apri']) {
+    ok(conta(pagRev, 'id="' + id + '"') === 1, 'contratto revisione: #' + id + ' preservato');
+  }
+
+  ok(conta(pagDocs, 'class="indice"') === 1 && conta(pagDocs, 'href="#envelope"') === 1, 'contratto api-docs: indice sticky con ancore');
+  ok(conta(pagDocs, 'copia-pre') === 2 && conta(pagDocs, "querySelectorAll('pre')") === 1, 'contratto api-docs: copia su ogni blocco di codice');
+  ok(conta(pagDocs, 'curl -X POST') === 1 && conta(pagDocs, 'await fetch(') === 1, 'contratto api-docs: prima chiamata curl/fetch copiabile');
+  ok(conta(pagDocs, '.metodo.get') === 1, 'contratto api-docs: badge GET distinto da POST');
+  for (const id of ['basia', 'registrazione', 'envelope', 'parti', 'revisione', 'webhook', 'piani', 'errori', 'checklist']) {
+    ok(conta(pagDocs, 'id="' + id + '"') === 1, 'contratto api-docs: anchor #' + id + ' preservato');
+  }
 }
 
 Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async]).then(() => {
