@@ -2083,8 +2083,8 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(conta(pagPartner, "getElementById('btn-copia').addEventListener") === 1, 'contratto partner: pulsante copia-tutte presente E collegato (bug #btn-copia chiuso)');
   ok(conta(pagPartner, 'data-copia') >= 3, 'contratto partner: copia singola per ogni credenziale');
   ok(conta(pagPartner, 'id="btn-env"') === 1, 'contratto partner: download v6-sign.env');
-  ok(conta(pagPartner, 'partner-canali') >= 3 && conta(pagPartner, 'href="/myv6sign"') === 1, 'contratto partner: scelta canale dashboard/API');
-  ok(conta(pagPartner, 'partner-check') >= 3, 'contratto partner: lista di attivazione post-registrazione');
+  ok(conta(pagPartner, 'partner-canali') >= 2 && conta(pagPartner, 'href="/myv6sign"') === 2, 'contratto partner: scelta canale dashboard/API (card + prossimo passo)');
+  ok(conta(pagPartner, 'class="sezione-label"') === 3 && !pagPartner.includes('partner-check'), 'contratto partner: landing in sezioni pulite, niente checklist');
   ok(!pagPartner.includes('#070d1a') && !pagPartner.includes('#0b1426') && pagPartner.includes('#1e1b4b'), 'contratto partner: famiglia indigo, nessun navy legacy');
   ok(conta(pagPartner, 'property="og:title"') === 1, 'contratto partner: meta OG');
 
