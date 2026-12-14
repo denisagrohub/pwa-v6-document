@@ -124,16 +124,17 @@
           <button type="button" id="ns-toggle" class="secondario">➕ Nuova sessione di prova (manuale)</button>
         </div>
         <div id="ns-form" class="nascosto">
+          <p class="muto" style="margin-top:0;">Sessione di prova gratuita: <strong>non consuma la quota</strong> (max 3 al mese, durata massima 30 minuti, parte subito).</p>
           <label for="ns-corso">Nome corso</label>
           <input type="text" id="ns-corso" placeholder="Prova Formanext — presenze">
           <div class="ns-due">
-            <div><label for="ns-durata">Durata (ore)</label><input type="number" id="ns-durata" min="1" max="12" value="2"></div>
+            <div><label for="ns-durata">Durata (minuti, max 30)</label><input type="number" id="ns-durata" min="5" max="30" value="30"></div>
             <div><label for="ns-checkpoint">Checkpoint</label><input type="number" id="ns-checkpoint" min="1" max="12" value="3"></div>
           </div>
           <label for="ns-corsisti">Corsisti (uno per riga)</label>
           <textarea id="ns-corsisti" rows="3">Corsista Prova</textarea>
           <label style="margin-top:0;"><input type="checkbox" id="ns-identita"> Richiedi verifica identità (passkey) — se inclusa nel piano</label>
-          <div class="riga-azioni"><button type="button" id="ns-crea">Crea sessione e genera i codici</button></div>
+          <div class="riga-azioni"><button type="button" id="ns-crea">Crea sessione di prova e genera i codici</button></div>
           <div id="ns-esito" role="status" aria-live="polite"></div>
         </div>
         <div class="riga-azioni" style="margin-bottom: 10px;">
@@ -390,17 +391,18 @@ v6Conferma('Eliminare tutte le foto?', 'Verranno eliminate subito le foto dei ch
       chiama('POST', '/sessioni', {
         corso: $('ns-corso').value.trim() || 'Sessione di prova',
         inizioAt: ora,
-        fineAt: ora + (parseInt($('ns-durata').value, 10) || 2) * 3600000,
+        fineAt: ora + Math.min(parseInt($('ns-durata').value, 10) || 30, 30) * 60000,
         tolleranzaMin: 10,
         checkpointCount: parseInt($('ns-checkpoint').value, 10) || 3,
+        diProva: true,
         verificaIdentita: $('ns-identita').checked,
         corsisti: corsisti
       }).then(function (r) {
-        if (!r.json.ok) { esito($('ns-esito'), r.json.error || 'Creazione non riuscita. Se il profilo è Meet/Zoom, passalo ad API nel riquadro qui sopra.', 'errore'); return; }
+        if (!r.json.ok) { esito($('ns-esito'), r.json.error || 'Creazione non riuscita.', 'errore'); return; }
         var righe = r.json.tokens.map(function (t) {
           return '<div style="margin:6px 0;"><code>' + t.token + '</code> <button type="button" class="copia-chiave" data-copia-chiave="' + t.token + '">Copia</button>' + (t.nome ? ' <span class="muto">— ' + t.nome + '</span>' : '') + '</div>';
         }).join('');
-        esito($('ns-esito'), 'Sessione "' + r.json.sessione.corso + '" creata e attiva per ' + (parseInt($('ns-durata').value, 10) || 2) + ' ore. Un codice per corsista: aprilo nell\'app Attend o incollalo nel campo codice.<br>' + righe, 'ok');
+        esito($('ns-esito'), 'Sessione di prova "' + r.json.sessione.corso + '" attiva per ' + Math.round((r.json.sessione.fineAt - r.json.sessione.inizioAt) / 60000) + ' minuti (non consuma la quota). Un codice per corsista: aprilo nell\'app Attend o incollalo nel campo codice.<br>' + righe, 'ok');
         carica();
       });
     };

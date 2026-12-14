@@ -188,6 +188,20 @@ function icsSemplice() {
   const dash2 = await richiesta('GET', B + '/dashboard', undefined, KEY);
   ok(dash2.json.quota.usate === 2 && dash2.json.quota.limite === 2, 'quota aggiornata in dashboard (2/2)');
 
+  console.log('\n[5b] sessioni di prova: gratuite, brevi, a numero chiuso');
+  const p1 = await richiesta('POST', B + '/sessioni', { corso: 'Prova uno', inizioAt: Date.now(), fineAt: Date.now() + 30 * 60000, diProva: true, corsisti: [{ nome: 'Prova Uno' }] }, KEY);
+  ok(p1.status === 201 && p1.json.sessione.diProva === true, 'sessione di prova creata con quota piena (2/2): non consuma la quota');
+  const pLunga = await richiesta('POST', B + '/sessioni', { corso: 'Prova lunga', inizioAt: Date.now(), fineAt: Date.now() + 24 * 3600000, diProva: true, corsisti: [{ nome: 'Prova Due' }] }, KEY);
+  ok(pLunga.status === 201 && pLunga.json.sessione.fineAt <= pLunga.json.sessione.inizioAt + 31 * 60000, 'durata prova frenata dal server (max 30 minuti)');
+  const dashProva = await richiesta('GET', B + '/dashboard', undefined, KEY);
+  ok(dashProva.json.quota.usate === 2, 'la quota resta 2/2 dopo due sessioni di prova');
+  const p3 = await richiesta('POST', B + '/sessioni', { corso: 'Prova tre', inizioAt: Date.now(), fineAt: Date.now() + 15 * 60000, diProva: true, corsisti: [{ nome: 'Prova Tre' }] }, KEY);
+  ok(p3.status === 201, 'terza prova creata (3/3 del mese)');
+  const p4 = await richiesta('POST', B + '/sessioni', { corso: 'Prova quattro', inizioAt: Date.now(), fineAt: Date.now() + 15 * 60000, diProva: true, corsisti: [{ nome: 'Prova Quattro' }] }, KEY);
+  ok(p4.status === 403 && p4.json.codice === 'prova_esaurite', 'quarta prova \u2192 403 prova_esaurite');
+  const normProva = await richiesta('POST', B + '/sessioni', { corso: 'Normale dopo prove', inizioAt: Date.now() + 3600000, fineAt: Date.now() + 7200000, corsisti: [{ nome: 'Anna Due', email: 'annadue@x.it' }] }, KEY);
+  ok(normProva.status === 402 && normProva.json.codice === 'quota_esaurita', 'le prove non sbloccano la quota per le sessioni normali (402)');
+
   console.log('\n[6] webhook e piano dalla dashboard');
   const webhookBad = await richiesta('POST', B + '/dashboard/webhook', { webhookUrl: 'nota-un-url' }, KEY);
   ok(webhookBad.status === 400 && webhookBad.json.codice === 'webhook_non_valido', 'webhook malformato \u2192 400');
