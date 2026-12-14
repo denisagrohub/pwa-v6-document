@@ -289,6 +289,8 @@ function sessioniNelMese(sessioni, partnerId, adesso) {
   let n = 0;
   for (const s of sessioni) {
     if (s.partnerId !== partnerId) continue;
+    /* Le sessioni di prova sono gratuite: non consumano la quota mensile. */
+    if (s.diProva) continue;
     if ((s.createdAt || 0) >= inizioMese.getTime()) n++;
   }
   return n;

@@ -246,11 +246,24 @@ function autenticaPiattaforma(req) {
   return { ok: false, stato: 401, error: 'Chiave piattaforma non riconosciuta' };
 }
 
+/* Sessioni di prova: gratuite (non consumano la quota), brevi (max 30 minuti,
+ * partono subito) e a numero chiuso (max 3 al mese per azienda, env
+ * V6_ATTEND_PROVA_MAX). Servono per provare il servizio senza aprire il piano. */
+const PROVA_MAX = Math.max(1, Number(process.env.V6_ATTEND_PROVA_MAX) || 3);
+const PROVA_MINUTI_MAX = Math.max(5, Number(process.env.V6_ATTEND_PROVA_MINUTI) || 30);
+
+function proveNelMese(partnerId, adesso) {
+  const inizioMese = new Date(Number(adesso) || Date.now());
+  inizioMese.setDate(1);
+  inizioMese.setHours(0, 0, 0, 0);
+  return engine.lista(partnerId).filter((s) => s.diProva && (s.createdAt || 0) >= inizioMese.getTime()).length;
+}
+
 /* Controlli di piano sulle creazioni: quota mensile, verifica identita',
  * profilo attivo. Ritorna null se tutto ok, altrimenti la risposta d'errore. */
 function controlloCreazione(auth, opzioni) {
   const p = auth.piattaforma;
-  if (p.registrata && opzioni.profiloRichiesto && p.profilo !== 'entrambi' && p.profilo !== opzioni.profiloRichiesto) {
+  if (!opzioni.diProva && p.registrata && opzioni.profiloRichiesto && p.profilo !== 'entrambi' && p.profilo !== opzioni.profiloRichiesto) {
     return { stato: 403, corpo: { ok: false, codice: 'profilo_non_attivo', error: 'Profilo attivo: ' + p.profilo + '. Cambialo dalla tua dashboard per usare questo canale.' } };
   }
   if (opzioni.verificaIdentita) {
@@ -265,9 +278,11 @@ function controlloCreazione(auth, opzioni) {
       return { stato: 403, corpo: { ok: false, codice: 'corsisti_oltre_piano', error: 'Il piano ' + p.piano + ' copre fino a ' + piano.corsistiMax + ' corsisti per sessione.' } };
     }
   }
-  const quota = attendSaas.controlloQuota(engine.lista(p.id), p, Date.now(), impostazioni.piani());
-  if (!quota.ok) {
-    return { stato: 402, corpo: { ok: false, codice: 'quota_esaurita', error: 'Quota del piano ' + p.piano + ' esaurita (' + quota.usate + '/' + quota.limite + ' sessioni questo mese). Nuova disponibilita\u2019 il ' + new Date(quota.resetIl).toISOString().slice(0, 10) + '.' } };
+  if (!opzioni.diProva) {
+    const quota = attendSaas.controlloQuota(engine.lista(p.id), p, Date.now(), impostazioni.piani());
+    if (!quota.ok) {
+      return { stato: 402, corpo: { ok: false, codice: 'quota_esaurita', error: 'Quota del piano ' + p.piano + ' esaurita (' + quota.usate + '/' + quota.limite + ' sessioni questo mese). Nuova disponibilita\u2019 il ' + new Date(quota.resetIl).toISOString().slice(0, 10) + '.' } };
+    }
   }
   return null;
 }
@@ -970,11 +985,20 @@ async function route(req, res) {
           return sendJson(res, 200, prec.risposta, cors);
         }
       }
-      const blocco = controlloCreazione(auth, { profiloRichiesto: 'api', verificaIdentita: corpo.verificaIdentita === true, corsistiCount: Array.isArray(corpo.corsisti) ? corpo.corsisti.length : undefined });
+      const diProva = corpo.diProva === true;
+      if (diProva) {
+        if (proveNelMese(auth.piattaforma.id, Date.now()) >= PROVA_MAX) {
+          return sendJson(res, 403, { ok: false, codice: 'prova_esaurite', error: 'Hai gia\u2019 creato ' + PROVA_MAX + ' sessioni di prova questo mese: la prossima con il reset mensile.' }, cors);
+        }
+        /* La prova parte subito e resta breve: il server frena le finestre troppo larghe. */
+        corpo.fineAt = Math.min(Number(corpo.fineAt) || 0, Number(corpo.inizioAt) + PROVA_MINUTI_MAX * 60000);
+      }
+      const blocco = controlloCreazione(auth, { profiloRichiesto: 'api', diProva, verificaIdentita: corpo.verificaIdentita === true, corsistiCount: Array.isArray(corpo.corsisti) ? corpo.corsisti.length : undefined });
       if (blocco) return sendJson(res, blocco.stato, blocco.corpo, cors);
       /* Canale API: webhook esplicito nella richiesta; in mancanza vale
        * quello salvato dall'azienda in dashboard (come per l'import ICS). */
       const r = engine.creaSessione(auth.piattaforma.id, Object.assign({}, corpo, {
+        diProva,
         webhookUrl: corpo.webhookUrl || auth.piattaforma.webhookUrl || ''
       }));
       if (!r.ok) return sendJson(res, r.stato, { ok: false, codice: r.codice, error: r.error }, cors);

@@ -270,7 +270,7 @@ function validateSessioneInput(input) {
   }
   return {
     ok: true,
-    valore: { corso, inizioAt, fineAt, corsisti, docente, firmeCorsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true }
+    valore: { corso, inizioAt, fineAt, corsisti, docente, firmeCorsisti, checkpointCount, tolleranzaMin, sogliaPercentuale, webhookUrl, verificaIdentita: v.verificaIdentita === true, diProva: v.diProva === true }
   };
 }
 
@@ -482,6 +482,7 @@ function createAttendEngine(opts) {
       tolleranzaMin: s.tolleranzaMin,
       sogliaPercentuale: s.sogliaPercentuale,
       verificaIdentita: s.verificaIdentita === true,
+      diProva: s.diProva === true,
       docente: s.docente || null,
       firmeCorsisti: s.firmeCorsisti !== false,
       firme: (s.firme || []).map((f) => ({ ruolo: f.ruolo, momento: f.momento, corsistaId: f.corsistaId || null, nome: f.nome, ts: f.ts, catenaN: f.catenaN })),
@@ -516,6 +517,7 @@ function createAttendEngine(opts) {
       corso: v.valore.corso,
       inizioAt: v.valore.inizioAt,
       fineAt: v.valore.fineAt,
+      diProva: v.valore.diProva === true,
       corsisti: v.valore.corsisti,
       checkpointCount: v.valore.checkpointCount,
       tolleranzaMin: v.valore.tolleranzaMin,
