@@ -14,7 +14,11 @@ stanno su V6 Impresa (`www.v6impresa.it/attend*`): qui vivono i dati
 
 Autenticazione piattaforma: `Authorization: Bearer v6at_...` (env
 `V6_ATTEND_PARTNERS = "id:chiave:webhookSecret[,...]"`; la chiave vive solo
-come hash). Autenticazione corsista: token monouso `v6atc_...` restituito una
+come hash). **Le persone non usano la chiave API**: in dashboard si accede con
+l'email dell'azienda + codice a 6 cifre (`POST /api/v1/attend/dashboard/accesso`
+poi `/accesso/verifica`); il token sessione risultante vale come Bearer su
+tutte le rotte dashboard, rispetta le stesse quote e muore se l'azienda
+viene revocata. La chiave API resta per le integrazioni (LMS, webhook, ICS). Autenticazione corsista: token monouso `v6atc_...` restituito una
 sola volta alla creazione della sessione (il server conserva solo l'hash).
 
 ## Pagine di servizio

@@ -4513,6 +4513,10 @@ async function sendEmail(mail) {
   }
 }
 
+/* Il servizio Attend (montato piu' sopra) invia i propri codici di accesso
+ * con lo stesso trasporto Brevo/SMTP di tutto il resto. */
+attendSrv.setEmailSender(sendEmail);
+
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,

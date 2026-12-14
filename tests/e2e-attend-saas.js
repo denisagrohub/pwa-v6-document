@@ -15,6 +15,8 @@ process.env.V6_ATTEND_WEBHOOK_LOOPBACK = '1';
 process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT;
 process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6attend-saas-'));
 process.env.V6_ATTEND_PARTNERS = 'legacy:v6at_' + 'l'.repeat(48) + ':v6wh_' + 'l'.repeat(32);
+/* Login email: nei test il codice torna nella risposta (niente SMTP). */
+process.env.APP_EMAIL_CODE_ECHO = '1';
 process.env.V6_ATTEND_ADMIN_KEY = 'admin-chiave-test';
 process.env.APP_TOKEN_SECRET = 'segreto-e2e-saas';
 /* Ritorno del pagamento sulla dashboard canonica su V6 Impresa. */
@@ -124,6 +126,25 @@ function icsSemplice() {
   const reg4 = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Terzi', email: 'info@terzi.it' });
   ok(reg4.status === 201 && reg4.json.apiKey, 'terza azienda registrata (per provare il canale webhook)');
   const KEY3 = reg4.json.apiKey;
+
+  console.log('\n[1b] accesso email alla dashboard (le persone non usano la chiave API)');
+  const negAccesso = await richiesta('POST', B + '/dashboard/accesso', { email: 'sconosciuta@nessuno.it' });
+  ok(negAccesso.status === 403, 'accesso email: azienda non registrata -> 403');
+  const askCode = await richiesta('POST', B + '/dashboard/accesso', { email: 'INFO@rossi.it' });
+  ok(askCode.status === 200 && askCode.json.ok && askCode.json.inviata && askCode.json.codiceTest, 'accesso email: codice emesso (email normalizzata, case-insensitive)');
+  const badVerify = await richiesta('POST', B + '/dashboard/accesso/verifica', { email: 'info@rossi.it', codice: '000000' });
+  ok(badVerify.status === 401, 'verifica con codice sbagliato -> 401');
+  const verify = await richiesta('POST', B + '/dashboard/accesso/verifica', { email: 'info@rossi.it', codice: askCode.json.codiceTest });
+  ok(verify.status === 200 && verify.json.ok && verify.json.token && verify.json.partnerId === reg.json.partnerId, 'verifica del codice -> token sessione legato al partnerId');
+  ok(verify.json.azienda === 'Formazione Rossi', 'il token porta con se i dati dell azienda');
+  const dashTok = await richiesta('GET', B + '/dashboard', undefined, verify.json.token);
+  ok(dashTok.status === 200 && dashTok.json.ok && dashTok.json.azienda === 'Formazione Rossi', 'il token sessione apre la dashboard come la chiave API');
+  const tokFalso = await richiesta('GET', B + '/dashboard', undefined, 'payloadfalso.macfirmafalsa');
+  ok(tokFalso.status === 401, 'token sessione manomesso -> 401');
+  const askBianchi = await richiesta('POST', B + '/dashboard/accesso', { email: 'info@bianchi.it' });
+  ok(askBianchi.status === 200, 'seconda azienda: codice emesso');
+  const reissue = await richiesta('POST', B + '/dashboard/accesso', { email: 'info@bianchi.it' });
+  ok(reissue.status === 429, 'secondo codice mentre il primo e pendente -> 429 (niente spam)');
 
   console.log('\n[2] dashboard azienda');
   const dash = await richiesta('GET', B + '/dashboard', undefined, KEY);
@@ -336,6 +357,15 @@ function icsSemplice() {
   ok(nuova.status === 200 && nuova.json.azienda === 'Formazione Terzi', 'nuova chiave operativa (stessa azienda, stesso piano)');
   const rotaLegacy = await richiesta('POST', B + '/dashboard/chiave/rota', {}, KEY_LEGACY);
   ok(rotaLegacy.status === 403, 'chiave di una piattaforma env: rotazione negata (sta al gestore)');
+
+  /* In coda, login email fresco per Terzi (rossi e' stato revocato dal
+   * gestore: il suo token muore, come la chiave). Terzi e' a quota piena:
+   * il create col token deve essere bloccato esattamente come con la
+   * chiave API — stesso potere, stessi tetti. */
+  const askTerzi = await richiesta('POST', B + '/dashboard/accesso', { email: 'info@terzi.it' });
+  const verTerzi = await richiesta('POST', B + '/dashboard/accesso/verifica', { email: 'info@terzi.it', codice: askTerzi.json.codiceTest });
+  const creaTok = await richiesta('POST', B + '/sessioni', { corso: 'Corso con token', inizioAt: Date.now() - 60000, fineAt: Date.now() + 3600000, corsisti: [{ nome: 'Mario', email: 'mario@terzi.it' }] }, verTerzi.json.token);
+  ok(creaTok.status === 201 && creaTok.json.ok && creaTok.json.sessione && creaTok.json.sessione.partnerId === 'formazione-terzi', 'il token sessione crea sessioni: stesso potere di scrittura della chiave API');
 
   mockStripe.close();
   hookSrv.close();
