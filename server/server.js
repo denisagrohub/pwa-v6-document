@@ -30,6 +30,7 @@ const ATTEND_PAGINE = new Set([
   '/dashboard-attend', '/dashboard-attend.html'
 ]);
 const tsa = require('./app-tsa.js');
+const certificatoPagina = require('./certificato-pagina.js');
 const pdfpool = require('./app-pdfpool.js');
 const VERSIONE_SERVIZIO = require('./package.json').version;
 const devlog = require('./app-devlog.js').install();
@@ -2850,68 +2851,48 @@ async function assembleFinal(docSha, docName) {
         } catch (_) { /* firma singola non blocca il resto */ }
       }
     }
-    /* Certificato server: numero, documento, firmatari con IP e ordine, radice. */
+    /* Certificato del documento finale: stesso layout del certificato del
+     * firmatario (logo, intestazione navy, sezioni, catena di hash, QR),
+     * disegnato dal modulo condiviso con le formule di hash di sempre. */
     const finalBytes = Buffer.from(await doc.save());
     const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
-    const rnd = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const cid = 'V6S-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + rnd;
-    const issued = new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
-    const genesis = crypto.createHash('sha256').update(cid + signedSha).digest('hex');
-    const events = eventStore.list(docSha);
-    let evHash = genesis;
-    for (const ev of events) {
-      evHash = crypto.createHash('sha256').update(JSON.stringify(ev) + evHash).digest('hex');
-    }
-    const root = crypto.createHash('sha256').update(signedSha + evHash + issued + cid).digest('hex');
-    const cert = doc.addPage([595.28, 841.89]);
-    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-    let y = 800;
-    const line = (t, f, s, col) => { cert.drawText(String(t), { x: 48, y, size: s, font: f || font, color: col || rgb(0.1, 0.12, 0.11) }); y -= s + 6; };
-    line('CERTIFICATO DI FIRMA V6 — ' + cid, bold, 13);
-    line('Emesso il ' + issued + ' (UTC) dal server V6', font, 8, rgb(0.42, 0.48, 0.45));
-    y -= 8;
-    line('Documento: ' + docName, bold, 10);
-    const metaCert = signedStore.meta(docSha) || {};
-    if (metaCert.codice) line('Codice documento/contratto: ' + metaCert.codice, bold, 10);
-    line('SHA-256 firmato: ' + signedSha, font, 7.5);
-    line('Firmatari (' + events.length + '):', bold, 10);
-    for (const ev of events) {
-      line('  ' + (ev.n || '') + '. ' + ev.email + ' — ' + ev.signed_at + ' — IP ' + ev.ip, font, 8.5);
-      line('     metodo: ' + ev.method, font, 7, rgb(0.42, 0.48, 0.45));
-    }
-    y -= 6;
-    /* La revisione professionale del modello di origine resta nel
-     * certificato: attesta chi ha revisionato il documento e quando. */
-    const metaFirma = signedStore.meta(docSha);
-    const rev = metaFirma && metaFirma.revisione;
-    if (rev && rev.esito) {
-      line('Revisione professionale: ' + rev.esito + ' \u2014 ' + (rev.ruolo || 'professionista') + ' ' + (rev.nome || '')
-        + (rev.pacchetto ? ' (pacchetto ' + rev.pacchetto + ')' : ''), bold, 9, rgb(0.1, 0.12, 0.11));
-      line('   del ' + new Date(Number(rev.il) || Date.now()).toISOString().slice(0, 16).replace('T', ' ') + ' UTC', font, 7.5, rgb(0.42, 0.48, 0.45));
-      if (rev.note) line('   nota: ' + String(rev.note).slice(0, 200), font, 7.5, rgb(0.42, 0.48, 0.45));
-    }
-    line('Catena di hash (genesis): ' + genesis, font, 7);
-    line('Ultimo hash evento: ' + evHash, font, 7);
-    line('Radice del certificato: ' + root, bold, 7.5);
+    const metaFirma = signedStore.meta(docSha) || {};
     /* Timestamp RFC 3161 del documento firmato (TSA esterna, best-effort):
      * il token DER conservato nel registro attesta l'esistenza del PDF con
-     * queste impronte a una data certa, verificabile con openssl anche dopo. */
+     * queste impronte a una data certa, verificabile con openssl anche dopo.
+     * Lo si chiede PRIMA di disegnare la pagina: la sezione ancoraggio del
+     * certificato ne riporta l'esito. */
     let tsaInfo = null;
+    let tsaNota = { tipo: 'non-richiesto' };
     if (tsa.urlTsa()) {
       try {
         const t = await tsa.richiediTimestamp(finalBytes);
         if (t.ok) {
           tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
+          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl };
           console.log('TSA: timestamp RFC 3161 ottenuto da ' + t.tsaUrl + ' per ' + docSha.slice(0, 8));
         } else {
+          tsaNota = { tipo: 'rifiutato', motivo: t.reason };
           console.warn('TSA: timestamp non ottenuto (' + t.reason + '), certificato emesso senza timestamp esterno');
         }
       } catch (e) {
+        tsaNota = { tipo: 'fallito', motivo: e.message };
         console.warn('TSA: richiesta fallita (' + e.message + '), certificato emesso senza timestamp esterno');
       }
     }
-    line('Timestamp RFC 3161: ' + (tsaInfo ? tsaInfo.tsaUrl + ' (token conservato nel registro)' : 'non richiesto (TSA non configurata)'), font, 7, rgb(0.42, 0.48, 0.45));
-    line('Il certificato si verifica confrontando le impronte con il documento.', font, 7, rgb(0.42, 0.48, 0.45));
+    const certificato = await certificatoPagina.aggiungiPaginaCertificato({
+      doc,
+      pdfLib,
+      docName,
+      codice: metaFirma.codice || '',
+      /* La revisione professionale del modello di origine resta nel
+       * certificato: attesta chi ha revisionato il documento e quando. */
+      revisione: metaFirma.revisione || null,
+      signedSha,
+      eventi: eventStore.list(docSha),
+      tsaInfo,
+      tsaNota
+    });
     const outBytes = Buffer.from(await doc.save());
     signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
@@ -2965,7 +2946,7 @@ async function assembleFinal(docSha, docName) {
           to: dest,
           subject: 'Documento completato' + perChi + ' — tutte le firme apposte — ' + docName,
           text: 'Tutti i firmatari hanno apposto la firma su “' + docName + '”'
-            + (nomeTenant ? ' (azienda: ' + nomeTenant + ')' : '') + '.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + cid + ').',
+            + (nomeTenant ? ' (azienda: ' + nomeTenant + ')' : '') + '.\nIn allegato il documento completo con tutte le firme e il certificato di firma V6 (' + certificato.cid + ').',
           attachments: [{ filename: safe, content: outBytes }]
         });
         console.log('Email documento completo inviata a ' + dest.join(', '));
