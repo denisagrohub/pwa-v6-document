@@ -500,14 +500,23 @@ function assert(cond, msg) {
   const inviaBad = await req('POST', '/api/app/gestione/documenti/invia', { nome: 'x.pdf', pdfBase64: 'junk', parti: [{ email: 'non-valida', campi: ['firma'] }] }, tok);
   assert(inviaBad.status === 400 || inviaBad.status === 503, 'invia documento dalla dashboard: input non valido o email non configurata rifiutato (' + inviaBad.status + ')');
 
-  /* Depositi certificati (data certa): dashboard gestore/azienda. */
-  const depPdf = envPdf;
+  /* Depositi certificati (data certa): dashboard gestore/azienda. Il
+   * documento scaricato porta il certificato unito in coda: serve un PDF
+   * reale (pdf-lib), un file finto viene servito intatto senza certificato. */
+  const { PDFDocument: PDFlDep, StandardFonts: SFD } = require('../server/node_modules/pdf-lib');
+  const docDep = await PDFlDep.create();
+  const pgDep = docDep.addPage([595.28, 841.89]);
+  pgDep.drawText('Deposito e2e', { x: 48, y: 780, size: 14, font: await docDep.embedFont(SFD.Helvetica) });
+  const depPdf = Buffer.from(await docDep.save()).toString('base64');
   const dep1 = await req('POST', '/api/app/gestione/depositi', { nome: 'contratto-firmato.pdf', pdfBase64: depPdf }, tok);
   assert(dep1.status === 200 && dep1.json().deposito.cid.startsWith('V6D-') && dep1.json().deposito.sha256.length === 64,
     'deposito: la dashboard crea il deposito con cid V6D- e impronta sha256');
   const depDoc = await req('GET', '/api/app/gestione/depositi/' + dep1.json().deposito.id + '/documento', null, tok);
-  assert(depDoc.status === 200 && depDoc.buf.toString('latin1').startsWith('%PDF-') && depDoc.buf.equals(Buffer.from(envPdf, 'base64')),
-    'deposito: il documento originale torna intatto (byte identici, non modificato)');
+  const depOrig = Buffer.from(depPdf, 'base64');
+  const depOrigPagine = PDFlDep ? (await PDFlDep.load(depOrig)).getPageCount() : 0;
+  const depCombPagine = PDFlDep && depDoc.status === 200 ? (await PDFlDep.load(depDoc.buf)).getPageCount() : -1;
+  assert(depDoc.status === 200 && depDoc.buf.subarray(0, 5).toString() === '%PDF-' && depCombPagine === depOrigPagine + 1,
+    'deposito: il documento scaricato porta il certificato unito in coda (originale + pagina certificato)');
   const depCert = await req('GET', '/api/app/gestione/depositi/' + dep1.json().deposito.id + '/certificato', null, tok);
   assert(depCert.status === 200 && depCert.hdr['content-type'] === 'application/pdf' && depCert.buf.subarray(0, 5).toString() === '%PDF-',
     'deposito: certificato PDF scaricabile dalla dashboard');

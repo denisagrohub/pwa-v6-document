@@ -3573,7 +3573,7 @@ async function handleSaasDepositoDocumento(req, res, id) {
   if (!auth) return;
   const rec = depositiStore.get(id);
   if (!rec || rec.tenant !== auth.partnerId) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
-  const bytes = depositiStore.documento(id);
+  const bytes = await depositiStore.documentoConCertificato(id);
   if (!bytes) return sendJson(res, 404, { ok: false, error: 'Documento non piu conservato' });
   return sendPdf(res, bytes, rec.nome);
 }
@@ -3640,7 +3640,7 @@ async function handleGestioneDepositoPdf(req, res, id, tipo) {
   const rec = depositiStore.get(id);
   if (!rec) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
   if (tipo === 'documento') {
-    const bytes = depositiStore.documento(id);
+    const bytes = await depositiStore.documentoConCertificato(id);
     if (!bytes) return sendJson(res, 404, { ok: false, error: 'Documento non piu conservato' });
     return sendPdf(res, bytes, rec.nome);
   }

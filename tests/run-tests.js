@@ -2195,6 +2195,28 @@ const depositiAsync = (async () => {
   ok(cert.length > 1000, 'depositi: certificato PDF non vuoto (' + cert.length + ' byte)');
   ok(await store.certificato('inventato') === null, 'depositi: certificato di deposito inesistente -> null');
 
+  /* Documento depositato con il certificato unito in coda (stessa grafica
+   * del certificato di firma) e fallback intatto per file non apribili. */
+  const pdfLibDep = (() => { try { return require(path.join(ROOT, 'server', 'node_modules', 'pdf-lib')); } catch (_) { return null; } })();
+  if (pdfLibDep) {
+    const pdfVero = await pdfLibDep.PDFDocument.create();
+    pdfVero.addPage([595.28, 841.89]);
+    const pdfVeroBytes = Buffer.from(await pdfVero.save());
+    const r4 = store.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'vero.pdf', bytes: pdfVeroBytes });
+    await store.ancoraTsa(r4.deposito.id);
+    const certGrafica = await store.certificato(r4.deposito.id);
+    ok(certGrafica.length > 10000, 'depositi: certificato con la grafica del certificato di firma (logo e QR, ' + certGrafica.length + ' byte)');
+    const combinato = await store.documentoConCertificato(r4.deposito.id);
+    ok(Buffer.isBuffer(combinato) && combinato.subarray(0, 5).toString() === '%PDF-', 'depositi: documento scaricato con certificato unito (PDF valido)');
+    const ricaricato = await pdfLibDep.PDFDocument.load(combinato);
+    ok(ricaricato.getPageCount() === 2, 'depositi: certificato appeso al documento (documento + 1 pagina)');
+    const grezzo = await store.documentoConCertificato(r1.deposito.id);
+    ok(Buffer.compare(grezzo, pdfA) === 0, 'depositi: file non apribile servito intatto (il deposito non lo altera mai)');
+    ok(await store.documentoConCertificato('inventato') === null, 'depositi: documento+certificato di deposito inesistente -> null');
+  } else {
+    ok(true, 'pdf-lib non installata: unione documento+certificato saltata');
+  }
+
   ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
   const primaDi = store.lista().length;
   ok(store.elimina(r2.deposito.id, 't1') === false, 'depositi: un tenant non elimina i depositi di un altro');

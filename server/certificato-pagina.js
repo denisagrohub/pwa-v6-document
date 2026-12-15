@@ -323,4 +323,177 @@ async function aggiungiPaginaCertificato(opts) {
   return { cid, issued, genesis, evHash, root };
 }
 
-module.exports = { aggiungiPaginaCertificato };
+/* Pagina di certificato di DEPOSITO (data certa): la stessa grafica del
+ * certificato di firma (logo, intestazione navy, sezioni numerate, riquadro
+ * dell'impronta, QR di verifica, nota giuridica oro) con i dati del sigillo
+ * del deposito (app-depositi.js): impronta SHA-256, marca temporale RFC 3161,
+ * catena dei depositi. Viene chiamata in due modi: su un documento vuoto per
+ * il certificato standalone, e sulla pagina caricata del documento depositato
+ * per unire il certificato al documento scaricato. L'impronta radice usa una
+ * formula propria del deposito (hash documento + ingresso catena + data di
+ * deposito + numero certificato): e' un certificato nuovo, senza vincoli di
+ * compatibilita' con quelli gia' emessi. Ritorna { cid, root }. */
+async function aggiungiPaginaCertificatoDeposito(opts) {
+  const doc = opts.doc;
+  const { rgb, StandardFonts } = opts.pdfLib;
+  const d = opts.deposito || {};
+  const cid = String(d.cid || 'V6D');
+  const nome = String(d.nome || 'documento.pdf');
+  const depositatoAt = String(d.depositatoAt || '');
+  const shaOk = /^[0-9a-fA-F]{64}$/.test(String(d.sha256)) ? String(d.sha256).toLowerCase()
+    : crypto.createHash('sha256').update(String(d.sha256 || '')).digest('hex');
+  const ingresso = (d.catena && d.catena.entry) ? String(d.catena.entry) : '';
+  const root = crypto.createHash('sha256').update(shaOk + ingresso + depositatoAt + cid).digest('hex');
+  const issued = new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+  const pagine = Number(opts.pagine) > 0 ? Number(opts.pagine) : null;
+
+  const NAVY = rgb(0.051, 0.137, 0.278);
+  const GOLD = rgb(0.788, 0.541, 0.235);
+  const INK = rgb(0.106, 0.122, 0.114);
+  const MUTED = rgb(0.42, 0.478, 0.451);
+  const LINE = rgb(0.788, 0.827, 0.804);
+  const BOXBG = rgb(0.957, 0.965, 0.961);
+  const GOLD_BG = rgb(0.996, 0.973, 0.929);
+
+  const helv = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const tw = (t, s, f) => (f || helv).widthOfTextAtSize(String(t), s);
+  const pulito = (t) => String(t || '').replace(/[^\x20-\x7E]/g, '?');
+
+  const page = doc.addPage([W, H]);
+  let y = H - M;
+
+  /* intestazione: logo a sinistra, numero certificato a destra, filetto navy */
+  const logo = logoV6Sign();
+  if (logo) {
+    try {
+      const img = await doc.embedPng(logo);
+      page.drawImage(img, { x: M, y: y - 34, width: 34, height: 34 });
+    } catch (_) { /* senza logo l'intestazione resta pulita */ }
+  }
+  const headR = 'CERTIFICATO DI DEPOSITO N. ' + cid;
+  page.drawText(headR, { x: W - M - tw(headR, 8, bold), y: y - 14, size: 8, font: bold, color: NAVY });
+  page.drawText('Emesso il ' + issued + ' (UTC) dal server V6', { x: W - M - tw('Emesso il ' + issued + ' (UTC) dal server V6', 7.5), y: y - 26, size: 7.5, color: MUTED });
+  y -= 42;
+  page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 1.2, color: NAVY });
+  y -= 20;
+
+  page.drawText('Certificato di deposito', { x: M, y, size: 16, font: bold, color: NAVY });
+  y -= 15;
+  page.drawText('Attestazione di esistenza, integrit\u00e0 e data certa del documento depositato tramite V6 Sign', { x: M, y, size: 8.5, color: MUTED });
+  y -= 17;
+
+  const section = (title) => {
+    y -= 4;
+    page.drawText(title, { x: M, y, size: 8.5, font: bold, color: NAVY });
+    y -= 6;
+    page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.5, color: LINE });
+    y -= 12;
+  };
+  const kv = (label, value, small) => {
+    page.drawText(pulito(label), { x: M, y, size: 8, color: MUTED });
+    const righe = wrapTesto(pulito(value), (t) => tw(t, small ? 7.5 : 8, small ? helv : bold), W - M * 2 - 118);
+    for (const ln of righe) {
+      page.drawText(ln, { x: M + 110, y, size: small ? 7.5 : 8, font: small ? helv : bold, color: INK });
+      y -= small ? 10.5 : 13;
+    }
+    if (!righe.length) y -= small ? 10.5 : 13;
+  };
+
+  /* 1. documento */
+  section('1. DOCUMENTO');
+  kv('Nome file', nome);
+  kv('Depositato da', d.azienda || d.tenant || '-');
+  kv('Dimensione', (d.dimensione != null ? d.dimensione : (d.bytes ? d.bytes.length : 0)) + ' byte');
+  if (pagine) kv('Pagine', String(pagine));
+  kv('Hash del documento (SHA-256)', '');
+  y += 5;
+  for (const riga of wrapHex(shaOk, 32)) {
+    page.drawText(riga, { x: M + 110, y, size: 7.5, color: INK });
+    y -= 11;
+  }
+  y -= 6;
+
+  /* 2. data certa */
+  section('2. DATA CERTA');
+  kv('Registrato il', depositatoAt + ' (UTC)');
+  if (d.tsa && d.tsa.ok) {
+    kv('Marca temporale', 'RFC 3161 confermata da ' + (d.tsa.tsaUrl || 'gestore TSA') + ' il ' + d.tsa.at, true);
+  } else {
+    const motivo = d.tsa && d.tsa.reason ? ' (' + d.tsa.reason + ')' : '';
+    kv('Marca temporale', 'Non disponibile' + motivo + ': la data resta quella del registro V6', true);
+    page.drawText('Finche\u2019 non e\u2019 riportato un ancoraggio verificabile, la data ha valore indicativo e non di data certa.', { x: M + 110, y, size: 7.2, color: MUTED });
+    y -= 11;
+  }
+  y -= 6;
+
+  /* 3. catena dei depositi */
+  section('3. CATENA DEI DEPOSITI');
+  kv('Ingresso precedente', (d.catena && d.catena.prev) ? d.catena.prev : '(primo deposito della catena)', true);
+  kv('Ingresso del deposito', ingresso || '-', true);
+  y -= 6;
+
+  /* 4. impronta del certificato */
+  section('4. IMPRONTA DEL CERTIFICATO');
+  const rootLabel = 'Hash radice del certificato (SHA-256 di: hash documento + ingresso catena + data di deposito + numero certificato)';
+  const labelLines = wrapTesto(rootLabel, (t) => tw(t, 7.4), W - M * 2 - 20);
+  const rootBoxH = 12 + labelLines.length * 9 + wrapHex(root, 32).length * 9 + 8;
+  page.drawRectangle({ x: M, y: y - rootBoxH, width: W - M * 2, height: rootBoxH, borderColor: NAVY, borderWidth: 1, color: BOXBG });
+  let ry = y - 12;
+  for (const ln of labelLines) {
+    page.drawText(ln, { x: M + 10, y: ry, size: 7.4, color: MUTED });
+    ry -= 9;
+  }
+  for (const riga of wrapHex(root, 32)) {
+    page.drawText(riga, { x: M + 10, y: ry, size: 7.6, font: bold, color: NAVY });
+    ry -= 9;
+  }
+  y = y - rootBoxH - 10;
+
+  /* 5. verifica */
+  section('5. VERIFICA');
+  const qrPayload = 'V6SIGN-DEP|' + cid + '|' + root;
+  let qrDrawn = false;
+  try {
+    const qrcode = qrcodeLib();
+    if (qrcode) {
+      const qr = qrcode(0, 'L');
+      qr.addData(qrPayload);
+      qr.make();
+      const qrSize = 74;
+      drawQrOnPage(page, qr, M, y, qrSize, INK);
+      qrDrawn = true;
+    }
+  } catch (_) { /* senza QR restano le istruzioni testuali */ }
+  const verifySteps = [
+    'Il codice QR contiene numero certificato e hash radice. Per verificare in autonomia:',
+    '1. calcola lo SHA-256 del documento ricevuto e confrontalo con l\u2019hash del punto 1;',
+    '2. confronta l\u2019hash radice del punto 4 con quello del QR;',
+    '3. la marca temporale (se presente) si verifica con openssl contro la TSA indicata.'
+  ];
+  const vx = qrDrawn ? M + 84 + 14 : M;
+  let vy = y - 2;
+  for (let i = 0; i < verifySteps.length; i++) {
+    page.drawText(verifySteps[i], { x: vx, y: vy, size: 7.6, font: i === 0 ? bold : helv, color: i === 0 ? INK : MUTED });
+    vy -= 10;
+  }
+  y = Math.min(y - 74 - 8, vy - 8);
+
+  /* nota giuridica */
+  const legalLines = [
+    'Il presente certificato attesta che il documento con l\u2019impronta indicata esisteva in data certa',
+    'presso V6 Sign e che ogni modifica successiva al contenuto e\u2019 rilevabile ricalcolando l\u2019hash.',
+    'NON attesta l\u2019autenticita\u2019 delle firme eventualmente apposte a penna sul documento, ne\u2019 la',
+    'veridicita\u2019 del contenuto. Copie verificabili e il registro a catena di hash sono conservati da V6 Sign.'
+  ];
+  page.drawRectangle({ x: M, y: y - legalLines.length * 10 - 8, width: W - M * 2, height: legalLines.length * 10 + 8, borderColor: GOLD, borderWidth: 1, color: GOLD_BG });
+  let ly = y - 12;
+  for (const ln of legalLines) {
+    page.drawText(ln, { x: M + 8, y: ly, size: 7.2, color: INK });
+    ly -= 10;
+  }
+
+  return { cid, root };
+}
+
+module.exports = { aggiungiPaginaCertificato, aggiungiPaginaCertificatoDeposito };
