@@ -30,7 +30,7 @@ for (const f of APP_FILES) {
   const r = spawnSync(process.execPath, ['--input-type=module', '--check'], { encoding: 'utf8', input: src });
   ok(r.status === 0, 'js/' + f + ' sintassi valida (modulo ES)' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
-for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js', 'server/app-login.js', 'server/app-attend.js', 'server/app-attend-ingress.js', 'server/app-attend-saas.js', 'server/server-attend.js', 'server/store-persist.js', 'server/store-mirror.js']) {
+for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-invite.js', 'server/app-pratiche.js', 'server/app-login.js', 'server/app-attend.js', 'server/app-attend-ingress.js', 'server/app-attend-saas.js', 'server/server-attend.js', 'server/store-persist.js', 'server/store-mirror.js', 'server/certificato-pagina.js', 'server/pdf-assemblaggio-worker.js']) {
   const r = spawnSync(process.execPath, ['--check', path.join(ROOT, f)], { encoding: 'utf8' });
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
@@ -2548,7 +2548,47 @@ const mirrorAsync = (async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync]).then(() => {
+/* Pagina di certificato del documento finale: stesso layout del certificato
+ * del firmatario (logo, sezioni, catena di hash, QR) disegnato con pdf-lib.
+ * Serve pdf-lib dalle dipendenze del server: se manca (npm non eseguito) la
+ * sezione salta, come il resto della suite non tocca il PDF. */
+const certificatoAsync = (async () => {
+  console.log('\n[41] Pagina di certificato del documento finale (V6 Sign)');
+  let pdfLib;
+  try { pdfLib = require(path.join(ROOT, 'server', 'node_modules', 'pdf-lib')); } catch (_) {}
+  if (!pdfLib) { ok(true, 'pdf-lib non installata: sezione saltata'); return; }
+  const certificato = require(path.join(ROOT, 'server', 'certificato-pagina.js'));
+  const doc = await pdfLib.PDFDocument.create();
+  doc.addPage([595.28, 841.89]);
+  const sha = require('crypto').createHash('sha256').update('documento-di-prova').digest('hex');
+  const esito = await certificato.aggiungiPaginaCertificato({
+    doc,
+    pdfLib,
+    docName: 'contratto-di-prova.pdf',
+    codice: 'DOC-42',
+    revisione: null,
+    signedSha: sha,
+    eventi: [{ n: 1, email: 'firmatario@esempio.it', ip: '203.0.113.7', method: 'firma elettronica', signed_at: '2026-12-15T10:00:00Z' }],
+    tsaInfo: null,
+    tsaNota: { tipo: 'non-richiesto' }
+  });
+  ok(/^V6S-\d{8}-[0-9A-F]{8}$/.test(esito.cid), 'certificato finale: numero nel formato V6S-aaaammgg-xxxxxxxx (' + esito.cid + ')');
+  ok(/^[0-9a-f]{64}$/.test(esito.root) && /^[0-9a-f]{64}$/.test(esito.genesis), 'certificato finale: radice e genesis SHA-256');
+  ok(doc.getPageCount() === 2, 'certificato finale: pagina aggiunta al documento');
+  const bytes = Buffer.from(await doc.save());
+  ok(bytes.subarray(0, 5).toString() === '%PDF-', 'certificato finale: PDF valido (header %PDF)');
+  ok(bytes.length > 10000, 'certificato finale: pagina con logo e QR disegnati (' + bytes.length + ' byte)');
+  const revisione = { esito: 'approvata', ruolo: 'commercialista', nome: 'Mario Rossi', il: Date.now(), note: 'ok' };
+  const doc2 = await pdfLib.PDFDocument.create();
+  doc2.addPage([595.28, 841.89]);
+  const esito2 = await certificato.aggiungiPaginaCertificato({
+    doc: doc2, pdfLib, docName: 'con-revisione.pdf', codice: '', revisione,
+    signedSha: sha, eventi: [], tsaInfo: { tsaUrl: 'https://tsa.example' }, tsaNota: { tipo: 'ottenuto', tsaUrl: 'https://tsa.example' }
+  });
+  ok(doc2.getPageCount() === 2 && /^V6S-/.test(esito2.cid), 'certificato finale: con revisione e timestamp TSA');
+})();
+
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
