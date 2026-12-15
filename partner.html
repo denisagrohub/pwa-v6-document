@@ -178,7 +178,7 @@
       var callback = document.getElementById('callback').value.trim();
       if (azienda.length < 2) { stato('Inserisci la ragione sociale.', 'err'); return; }
       if (!email) { stato('Inserisci l\u2019email tecnica di riferimento.', 'err'); return; }
-      stato('\u23f3 Generazione delle credenziali\u2026', 'info');
+      stato('\u23f3 Registrazione in corso\u2026', 'info');
       var btn = document.getElementById('btn-registra');
       btn.disabled = true;
       fetch(base + '/api/saas/v1/registrazione', {
@@ -191,23 +191,12 @@
           stato('\u274c ' + (res.d.error || 'Registrazione non riuscita.'), 'err');
           return;
         }
-        /* La landing vende: le chiavi non si mostrano qui. Il testimone passa
-         * alla dashboard aziendale (myv6sign) nel fragment, stesso schema degli
-         * inviti #invito=: la dashboard le mostra una sola volta e pulisce
-         * subito l'URL dalla cronologia. */
-        stato('\u2705 Registrazione completata: ti porto nella tua dashboard\u2026', 'info');
-        var handoff = '';
-        try {
-          handoff = encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify({
-            azienda: azienda,
-            email: email,
-            partnerId: res.d.partnerId,
-            apiKey: res.d.apiKey,
-            webhookSecret: res.d.webhookSecret
-          })))));
-        } catch (_) {}
+        /* La landing vende: niente chiavi qui. L'account nasce senza chiavi:
+         * il titolare le attiva quando vuole dalla sua dashboard aziendale
+         * (sezione Le mie API), dove le vede una sola volta. */
+        stato('\u2705 Registrazione completata: ti porto alla pagina di accesso\u2026', 'info');
         setTimeout(function () {
-          location.href = base + '/myv6sign' + (handoff ? '#attivazione=' + handoff : '');
+          location.href = base + '/myv6sign';
         }, 900);
       }).catch(function () {
         btn.disabled = false;

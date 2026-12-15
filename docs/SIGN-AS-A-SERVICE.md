@@ -56,15 +56,18 @@ intermediazione. La registrazione è **generica**: non si sceglie ora COME usare
 V6 Sign, si sceglie dopo — e si può cambiare quando vuoi:
 
 1. `POST /api/saas/v1/registrazione` con `{ azienda, email, callbackUrl? }` (endpoint pubblico).
-2. Il server genera `apiKey` (`v6sk_…`) e `webhookSecret` (`v6wh_…`), attiva subito
-   il partner sul piano **gratuita** e risponde con le credenziali **in chiaro una
-   sola volta** (più il campo `piano`): la pagina le mostra con copia facile e
-   l'avviso di salvarle nel vault. Sul server resta solo l'hash della chiave.
-3. La pagina offre subito la scelta del canale, che resta modificabile:
-   **dashboard aziendale** (invio diretto dal menu "Invia documento", senza
-   integrare nulla — accesso con codice via email usando l'email di
-   registrazione) oppure **API** (aprire envelope con una POST, documentazione a
-   fronte). I due canali condividono la stessa quota del piano.
+2. Il server attiva subito il partner sul piano **gratuita** ma **senza chiavi**:
+   la risposta contiene `chiavi: "da_attivare"`, nessuna credenziale. La
+   registrazione vende l'account, non le chiavi.
+3. Le chiavi le attiva il titolare quando vuole, dalla **dashboard aziendale**
+   (`/myv6sign` → sezione *Le mie API* → pulsante "🔓 Attiva le API"): il
+   server genera `apiKey` (`v6sk_…`) e `webhookSecret` (`v6wh_…`) sulla
+   registrazione esistente (stesso `partnerId`, nessun doppione) e le mostra
+   **in chiaro una sola volta**, lì. Sul server resta solo l'hash della chiave.
+   Canali (modificabili sempre): **dashboard aziendale** (invio diretto dal
+   menu "Invia documento", accesso con codice via email) oppure **API**
+   (aprire envelope con una POST, documentazione a fronte). I due canali
+   condividono la stessa quota del piano.
 4. Anti-abuso: max 3 richieste per email e 5 per IP all'ora; `partnerId` slug
    derivato dalla ragione sociale (suffisso casuale in caso di collisione).
 5. Persistenza best-effort su `/tmp/v6-saas-partner.json` (stesso approccio dei

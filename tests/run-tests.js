@@ -1205,6 +1205,23 @@ ok(regStore2.list().length === regRows.length && regStore2.list()[0].keyHash ===
 regStore2.hydrate([{ partnerId: 'rotto', keyHash: 'no' }]);
 ok(regStore2.sizes().partner === regRows.length, 'saas: hydrate scarta le righe malformate');
 
+/* Registrazione senza chiavi + attivazione dalla dashboard: la registrazione
+ * pubblica crea l'account SENZA chiavi (le attiva il titolare dalla sezione
+ * Le mie API, stesso partnerId, nessun doppione). */
+const regKeyless = saas.createRegistrazioniStore(() => T0);
+const recKeyless = regKeyless.richiedi({ azienda: 'Fattoria SRL', email: 'info@fattoria.it' }, '10.8.8.8', null);
+ok(recKeyless.ok && recKeyless.partner.partnerId === 'fattoria-srl' && recKeyless.partner.stato === 'attiva', 'saas: registrazione senza chiavi -> account attivo con partnerId');
+ok(recKeyless.partner.keyHash === '' && recKeyless.partner.webhookSecret === '', 'saas: registrazione senza chiavi -> keyHash e webhookSecret vuoti');
+ok(!regKeyless.list()[0].keyHash, 'saas: il record senza chiavi non autentica (keyHash vuoto)');
+const chiaviAtt = saas.generaChiavi();
+ok(regKeyless.attivaChiavi('inesistente', chiaviAtt) === null, 'saas: attivazione di un id inesistente -> null');
+ok(regKeyless.attivaChiavi(recKeyless.partner.partnerId, null) === null, 'saas: attivazione senza chiavi -> null');
+const attivato = regKeyless.attivaChiavi(recKeyless.partner.partnerId, chiaviAtt);
+ok(attivato && attivato.partnerId === recKeyless.partner.partnerId && attivato.keyHash === saas.sha256hex(chiaviAtt.apiKey),
+  'saas: attivazione -> STESSO partnerId con keyHash della nuova chiave');
+ok(regKeyless.list().length === 1, 'saas: attivazione -> nessun doppione nel registro');
+ok(regKeyless.attivaChiavi(recKeyless.partner.partnerId, chiaviAtt).keyHash === attivato.keyHash, 'saas: riattivazione idempotente (sovrascrive le chiavi)');
+
 /* Piani: quota gratuita 2/settimana e cambio piano */
 ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
 ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
@@ -2412,7 +2429,7 @@ console.log('\n[40] Contratto frontend (pagine servite dall API)');
   ok(conta(pagPartner, 'id="stato" class="status hidden" role="status" aria-live="polite"') === 1, 'contratto partner: area stato aria-live');
   ok(conta(pagPartner, '<form id="form-registrazione">') === 1 && conta(pagPartner, 'type="submit"') === 1, 'contratto partner: form di registrazione con submit (Invio funziona)');
   ok(!pagPartner.includes('out-apikey') && !pagPartner.includes('btn-env') && !pagPartner.includes('partner-key'), 'contratto partner: la landing vende, le chiavi non si mostrano qui');
-  ok(pagPartner.includes('#attivazione=') && pagPartner.includes("base + '/myv6sign'"), 'contratto partner: registrazione con handoff alla dashboard aziendale');
+  ok(!pagPartner.includes('#attivazione=') && pagPartner.includes("base + '/myv6sign'"), 'contratto partner: registrazione senza chiavi, redirect semplice alla pagina di accesso');
   ok(conta(pagPartner, 'href="/myv6sign"') === 1 && conta(pagPartner, 'partner-canali') >= 2, 'contratto partner: scelta canale dashboard/API (solo card canale)');
   ok(conta(pagPartner, 'class="sezione-label"') === 3 && !pagPartner.includes('partner-check'), 'contratto partner: landing in sezioni pulite, niente checklist');
   ok(!pagPartner.includes('#070d1a') && !pagPartner.includes('#0b1426') && pagPartner.includes('#1e1b4b'), 'contratto partner: famiglia indigo, nessun navy legacy');

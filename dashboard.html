@@ -261,6 +261,7 @@
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
     <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
     <button class="voce-laterale" data-vai="sec-api" type="button"><span class="ico">🔑</span><span class="voce-testo">Le mie API</span></button>
+    <button class="voce-laterale" data-vai="sec-aziende" type="button" id="voce-aziende"><span class="ico">🏢</span><span class="voce-testo">Aziende registrate</span></button>
     <button class="voce-laterale" data-vai="sec-impostazioni" type="button" id="voce-impostazioni" style="display:none"><span class="ico">⚙️</span><span class="voce-testo">Impostazioni</span></button>
     <button class="voce-laterale" data-vai="sec-sistema" type="button" id="voce-sistema"><span class="ico">🖥️</span><span class="voce-testo">Sistema</span></button>
     <button class="voce-laterale" data-vai="sec-sviluppatore" type="button" id="voce-sviluppatore"><span class="ico">🧑‍💻</span><span class="voce-testo">Sviluppatore</span></button>
@@ -349,8 +350,17 @@
         <h2>🔑 Le mie API</h2>
         <button class="btn mini" id="btn-crea-api" type="button">➕ Crea chiave API</button>
       </div>
-      <p class="vuoto" id="nota-mie-api" style="display:none">Le API dell'azienda che ha effettuato l'accesso: qui ci sono le TUE chiavi Sign as a Service con piano e quota, non il registro delle altre piattaforme (quello resta nella vista classica).</p>
+      <p class="vuoto" id="nota-mie-api" style="display:none">Le API dell'azienda che ha effettuato l'accesso: qui ci sono le TUE chiavi Sign as a Service con piano e quota, non il registro delle altre aziende (quello è nella pagina Aziende registrate).</p>
       <div id="lista-mie-api"></div>
+    </section>
+
+    <section class="sezione" id="sec-aziende">
+      <div class="intestazione">
+        <h2>🏢 Aziende registrate</h2>
+        <button class="btn mini" id="btn-aziende-ricarica" type="button">🔄 Ricarica</button>
+      </div>
+      <p class="vuoto">Registro di tutte le aziende iscritte al servizio, anche quelle registrate dalla pagina pubblica: piano, stato, uso e ultima attività. Visibile solo all’amministrazione V6.</p>
+      <div id="lista-aziende"></div>
     </section>
 
     <section class="sezione" id="sec-impostazioni">
@@ -413,7 +423,7 @@
   var RUOLO_KEY = 'v6-sign-ruolo';
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
-  var modelli = [], documenti = [], mieApi = [], richieste = [];
+  var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [];
   var depositiMiei = [], depositiRegistro = [];
   var mieQuota = null;
   var servizioOn = false;
@@ -672,33 +682,74 @@
         (mieQuota ? '<div class="riga"><div class="principale"><strong>Quota del piano</strong>' +
           '<span class="dettaglio">Le firme inviate dal menu e quelle delle tue chiavi API si contano insieme.</span>' +
           bloccoQuota(mieQuota) + '</div></div>' : '');
-      wrap.querySelector('[data-crea-api]').addEventListener('click', creaChiaveApi);
+      wrap.querySelector('[data-crea-api]').addEventListener('click', function () { creaChiaveApi(); });
       return;
     }
     wrap.innerHTML = '';
     mieApi.forEach(function (p) {
+      var senzaChiavi = !p.chiaviAttive;
       var riga = document.createElement('div');
       riga.className = 'riga';
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(p.azienda) + '</strong>' +
-        '<span class="dettaglio">Chiave ' + esc(p.chiave || '') + ' · creata il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' · webhook: ' + esc(p.callbackUrl) : ' · webhook non configurato') + '</span>' +
+        (senzaChiavi
+          ? '<span class="dettaglio">Chiavi API da attivare: premi il pulsante, le vedrai una sola volta · registrata il ' + fmtDate(p.createdAt) + '</span>'
+          : '<span class="dettaglio">Chiave ' + esc(p.chiave || '') + ' · creata il ' + fmtDate(p.createdAt) + (p.callbackUrl ? ' · webhook: ' + esc(p.callbackUrl) : ' · webhook non configurato') + '</span>') +
         bloccoQuota(p.uso) +
         '</div>' +
-        '<div class="azioni"><span class="badge ' + (p.stato === 'attiva' ? 'ok' : 'err') + '">' + (p.stato === 'attiva' ? 'Attiva' : 'Revocata') + '</span>' +
-        '<select class="piano-select" aria-label="Piano">' +
-        Object.keys(PIANO_QUOTA).map(function (k) {
-          return '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + esc(PIANO_QUOTA[k]) + '</option>';
-        }).join('') + '</select>' +
-        '<button class="btn mini ghost" type="button" data-azione="piano">⬆️ Aggiorna piano</button></div>';
-      riga.querySelector('[data-azione="piano"]').addEventListener('click', function () {
-        cambioPiano(p.partnerId, riga.querySelector('.piano-select').value);
-      });
+        '<div class="azioni">' +
+        (senzaChiavi
+          ? '<button class="btn mini" type="button" data-attiva-api>🔓 Attiva le API</button>'
+          : '<span class="badge ' + (p.stato === 'attiva' ? 'ok' : 'err') + '">' + (p.stato === 'attiva' ? 'Attiva' : 'Revocata') + '</span>' +
+            '<select class="piano-select" aria-label="Piano">' +
+            Object.keys(PIANO_QUOTA).map(function (k) {
+              return '<option value="' + k + '"' + (k === p.piano ? ' selected' : '') + '>' + esc(PIANO_QUOTA[k]) + '</option>';
+            }).join('') + '</select>' +
+            '<button class="btn mini ghost" type="button" data-azione="piano">⬆️ Aggiorna piano</button>') +
+        '</div>';
+      if (senzaChiavi) {
+        riga.querySelector('[data-attiva-api]').addEventListener('click', function () {
+          creaChiaveApi(p.azienda);
+        });
+      } else {
+        riga.querySelector('[data-azione="piano"]').addEventListener('click', function () {
+          cambioPiano(p.partnerId, riga.querySelector('.piano-select').value);
+        });
+      }
       wrap.appendChild(riga);
     });
   }
 
-  function creaChiaveApi() {
-    var azienda = window.prompt('Nome azienda per la nuova chiave API:', (mieApi[0] && mieApi[0].azienda) || 'V6 Impresa');
+  /* Registro completo delle aziende iscritte (solo operatore V6): arriva
+   * dall'endpoint osservabilita'; per l'azienda tenant resta 403 e la
+   * sezione non esiste. */
+  function renderAziende() {
+    var wrap = $('lista-aziende');
+    if (!wrap) return;
+    if (!aziende.length) {
+      wrap.innerHTML = '<p class="vuoto">Nessuna azienda registrata al momento: quando un’azienda si iscrive dalla pagina pubblica, compare qui subito.</p>';
+      return;
+    }
+    wrap.innerHTML = '';
+    aziende.forEach(function (a) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(a.azienda) + '</strong>' +
+        '<span class="dettaglio">' + esc(a.email) + ' · piano ' + esc(a.piano || 'gratuita') + ' · iscritta il ' + (a.creatoIl ? fmtDate(a.creatoIl) : '—') +
+        (a.webhook ? ' · webhook configurato' : ' · senza webhook') + '</span>' +
+        '<span class="dettaglio">Envelope: ' + (a.envelopeTotali || 0) + ' totali, ' + (a.envelope7gg || 0) + ' negli ultimi 7 giorni, ' + (a.envelopeComplete || 0) + ' complete' +
+        (a.ultimaAttivita ? ' · ultima attività ' + fmtDate(a.ultimaAttivita) : '') + '</span>' +
+        '</div>' +
+        '<div class="azioni"><span class="badge ' + (a.stato === 'attiva' ? 'ok' : 'err') + '">' + (a.stato === 'attiva' ? 'Attiva' : 'Revocata') + '</span></div>';
+      wrap.appendChild(riga);
+    });
+  }
+
+  /* Senza nome predefinito (prima chiave dallo stato vuoto) chiede all'utente;
+   * con nome predefinito (attivazione di una registrazione) va dritto. */
+  function creaChiaveApi(aziendaPredefinita) {
+    var azienda = aziendaPredefinita || window.prompt('Nome azienda per la nuova chiave API:', (mieApi[0] && mieApi[0].azienda) || 'V6 Impresa');
     if (!azienda) return;
     stato('⏳ Creo la chiave API…');
     richiedi('/api/app/gestione/le-mie-api', {
@@ -1215,6 +1266,7 @@
     renderRevisioni();
     renderServizio();
     renderMieApi();
+    renderAziende();
     renderDepositi();
     if (TENANT) renderImpostazioni(); else renderSistema();
     aggiornaOnboarding();
@@ -1235,9 +1287,10 @@
       TENANT
         ? richiedi('/api/app/gestione/impostazioni').then(leggiJson).catch(function () { return null; })
         : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; }),
-      richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; })
+      richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; }),
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { return r.aziende || []; }).catch(function () { return []; })
     ]).then(function (esiti) {
-      modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4];
+      modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4]; aziende = esiti[7] || [];
       if (TENANT) impostazioni = esiti[5]; else sistema = esiti[5];
       if (esiti[6]) { depositiMiei = esiti[6].miei || []; depositiRegistro = esiti[6].registro || []; }
       renderTutto();
@@ -1825,7 +1878,16 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
   $('btn-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   $('btn-aggiorna').addEventListener('click', carica);
   $('file-modello').addEventListener('change', function (e) { uploadModello(e.target.files[0]); e.target.value = ''; });
-  $('btn-crea-api').addEventListener('click', creaChiaveApi);
+  $('btn-crea-api').addEventListener('click', function () { creaChiaveApi(); });
+  $('btn-aziende-ricarica').addEventListener('click', function () {
+    richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) {
+      aziende = r.aziende || [];
+      renderAziende();
+      stato('');
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  });
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
   $('onboard-chiudi').addEventListener('click', function () {
@@ -1858,19 +1920,19 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
   $('menu-esci').addEventListener('click', function () { cancellaToken(); location.href = '/myv6sign'; });
   /* Pagine vere: ogni voce apre la sua pagina (una sola sezione visibile,
    * con indirizzo proprio #pagina): niente scroll a segnalibro. */
-  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-depositi', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-sistema', 'sec-sviluppatore'];
+  var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-depositi', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-aziende', 'sec-sistema', 'sec-sviluppatore'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
     PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-depositi', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
     var voceImp = $('voce-impostazioni');
     if (voceImp) voceImp.style.display = '';
-    ['sec-libreria', 'sec-revisioni'].forEach(function (id) {
+    ['sec-libreria', 'sec-revisioni', 'sec-aziende'].forEach(function (id) {
       var voce = document.querySelector('.voce-laterale[data-vai="' + id + '"]');
       if (voce) voce.style.display = 'none';
       var sec = document.getElementById(id);
       if (sec) sec.style.display = 'none';
     });
-    ['link-classica', 'link-classica-testa', 'voce-sistema', 'voce-sviluppatore'].forEach(function (id) {
+    ['link-classica', 'link-classica-testa', 'voce-sistema', 'voce-sviluppatore', 'voce-aziende'].forEach(function (id) {
       var el = $(id);
       if (el) el.style.display = 'none';
     });

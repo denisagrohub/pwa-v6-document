@@ -2091,13 +2091,13 @@ async function handleSaasRegistrazione(req, res) {
   if (chiaviGratuitaAttive(v.email) >= saas.CHIAVI_MAX_GRATUITA) {
     return sendJson(res, 403, { ok: false, error: 'Piano gratuita: massimo ' + saas.CHIAVI_MAX_GRATUITA + ' chiavi API. Passa a un piano superiore per crearne altre.' });
   }
-  const chiavi = saas.generaChiavi();
-  const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
+  /* La registrazione crea l'account azienda SENZA chiavi: le chiavi API le
+   * attiva il titolare dalla sua dashboard (sezione Le mie API) quando gli
+   * servono davvero, e le vede una sola volta lì. */
+  const reg = saasRegistrazioni.richiedi(v, clientIp(req), null);
   if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
-  const aggiunto = saasPartners.add({ id: reg.partner.partnerId, keyHash: reg.partner.keyHash, webhookSecret: reg.partner.webhookSecret });
-  if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
-  console.log('SaaS: nuovo partner registrato "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
+  console.log('SaaS: nuovo partner registrato "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ', chiavi da attivare)');
   audit.append(reg.partner.email, 'registrazione-azienda', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda, piano: reg.partner.piano || 'gratuita' });
   /* Conferma di registrazione (best-effort): nessuna chiave via email, solo
    * le istruzioni per entrare nella propria dashboard aziendale. */
@@ -2109,7 +2109,8 @@ async function handleSaasRegistrazione(req, res) {
         subject: 'V6 Sign \u2014 piano gratuito attivo per ' + reg.partner.azienda,
         text: 'Benvenuto in V6 Sign, ' + reg.partner.azienda + '.\n\n'
           + 'Il piano gratuito e attivo: 2 envelope a settimana, 1 firmatario per envelope, fino a 2 chiavi API.\n'
-          + 'Le chiavi API sono mostrate una sola volta nella tua dashboard aziendale, subito dopo la registrazione: conservale in un posto sicuro.\n\n'
+          + 'Quando vuoi usare le API: entra nella tua dashboard aziendale e, nella sezione Le mie API,\n'
+          + 'premi Attiva le API. Le chiavi ti vengono mostrate una sola volta: conservale in un posto sicuro.\n\n'
           + 'Per entrare nella tua dashboard aziendale (documenti, quota, chiavi): apri /myv6sign,\n'
           + 'scegli "Accedi con email", inserisci ' + reg.partner.email + ' e usa il codice che riceverai.\n\n'
           + 'Documentazione API: /docs/SIGN-AS-A-SERVICE.md\n'
@@ -2122,8 +2123,8 @@ async function handleSaasRegistrazione(req, res) {
     ok: true,
     partnerId: reg.partner.partnerId,
     azienda: reg.partner.azienda,
-    apiKey: chiavi.apiKey,
-    webhookSecret: chiavi.webhookSecret,
+    chiavi: 'da_attivare',
+    attivazione: 'Accedi alla dashboard aziendale e premi "Attiva le API" nella sezione Le mie API',
     piano: reg.partner.piano || 'gratuita',
     endpoint: '/api/saas/v1/envelopes',
     docs: '/docs/SIGN-AS-A-SERVICE.md'
@@ -2140,10 +2141,13 @@ function partnerIdAzienda(email) {
   return 'azienda:' + String(email || '').trim().toLowerCase();
 }
 
+/* Chiavi attive = registrazioni CON chiavi: la registrazione pubblica nasce
+ * senza chiavi e non occupa il tetto del piano gratuito finché il titolare
+ * non le attiva dalla sua dashboard. */
 function chiaviGratuitaAttive(email) {
   const mail = String(email || '').trim().toLowerCase();
   return saasRegistrazioni.list().filter((r) => String(r.email || '').trim().toLowerCase() === mail
-    && r.piano === 'gratuita' && r.stato === 'attiva').length;
+    && r.piano === 'gratuita' && r.stato === 'attiva' && r.keyHash).length;
 }
 
 /* Quota dell'azienda: firme delle sue chiavi API + firme inviate dal menu. */
@@ -2176,6 +2180,8 @@ async function handleGestioneLeMieApi(req, res) {
       .map((r) => {
         const copia = Object.assign({}, r);
         delete copia.keyHash;
+        copia.chiaviAttive = !!r.keyHash;
+        copia.chiave = r.keyHash ? 'v6sk_' + r.keyHash.slice(0, 8) + '\u2026' : '';
         copia.uso = quota;
         return copia;
       });
@@ -2203,20 +2209,34 @@ async function handleGestioneLeMieApi(req, res) {
     return sendJson(res, 403, { ok: false, error: 'Piano gratuita: massimo ' + saas.CHIAVI_MAX_GRATUITA + ' chiavi API. Passa a un piano superiore per crearne altre.' });
   }
   const chiavi = saas.generaChiavi();
-  const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
-  if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
-  const aggiunto = saasPartners.add({ id: reg.partner.partnerId, keyHash: reg.partner.keyHash, webhookSecret: reg.partner.webhookSecret });
+  /* Se l'email ha una registrazione ancora senza chiavi (la registrazione
+   * pubblica crea l'account disattivato), la attiviamo: stesso partnerId,
+   * nessun doppione nel registro e nella quota. */
+  const daAttivare = saasRegistrazioni.list().find((r) => String(r.email || '').trim().toLowerCase() === mailAzienda
+    && r.stato === 'attiva' && !r.keyHash);
+  let partner;
+  if (daAttivare) {
+    partner = saasRegistrazioni.attivaChiavi(daAttivare.partnerId, chiavi);
+    if (!partner) return sendJson(res, 500, { ok: false, error: 'Attivazione non riuscita' });
+    console.log('Gestione: chiave API attivata per ' + mailAzienda + ' "' + partner.azienda + '" (' + partner.partnerId + ')');
+    audit.append(mailAzienda, 'chiave-creata', { partnerId: partner.partnerId, azienda: partner.azienda, attivazione: true });
+  } else {
+    const reg = saasRegistrazioni.richiedi(v, clientIp(req), chiavi);
+    if (!reg.ok) return sendJson(res, 429, { ok: false, error: reg.error });
+    partner = reg.partner;
+    console.log('Gestione: nuova chiave API per ' + mailAzienda + ' "' + partner.azienda + '" (' + partner.partnerId + ')');
+    audit.append(mailAzienda, 'chiave-creata', { partnerId: partner.partnerId, azienda: partner.azienda });
+  }
+  const aggiunto = saasPartners.add({ id: partner.partnerId, keyHash: partner.keyHash, webhookSecret: partner.webhookSecret });
   if (!aggiunto.ok) return sendJson(res, 409, { ok: false, error: aggiunto.error });
   salvaPartnerRegistrati();
-  console.log('Gestione: nuova chiave API per ' + mailAzienda + ' "' + reg.partner.azienda + '" (' + reg.partner.partnerId + ')');
-  audit.append(mailAzienda, 'chiave-creata', { partnerId: reg.partner.partnerId, azienda: reg.partner.azienda });
   return sendJson(res, 200, {
     ok: true,
-    partnerId: reg.partner.partnerId,
-    azienda: reg.partner.azienda,
+    partnerId: partner.partnerId,
+    azienda: partner.azienda,
     apiKey: chiavi.apiKey,
     webhookSecret: chiavi.webhookSecret,
-    piano: reg.partner.piano || 'gratuita',
+    piano: partner.piano || 'gratuita',
     endpoint: '/api/saas/v1/envelopes',
     docs: '/docs/SIGN-AS-A-SERVICE.md'
   });
@@ -3327,7 +3347,9 @@ function caricaPartnerRegistrati() {
   if (!Array.isArray(rows)) return;
   saasRegistrazioni.hydrate(rows);
   for (const r of saasRegistrazioni.list()) {
-    if (r.stato === 'attiva') saasPartners.add({ id: r.partnerId, keyHash: r.keyHash, webhookSecret: r.webhookSecret });
+    /* Le registrazioni con chiavi da attivare (keyHash vuoto) non autenticano
+     * nulla: solo le chiavi attivate entrano nel registro di autenticazione. */
+    if (r.stato === 'attiva' && r.keyHash) saasPartners.add({ id: r.partnerId, keyHash: r.keyHash, webhookSecret: r.webhookSecret });
   }
 }
 function salvaPartnerRegistrati() {

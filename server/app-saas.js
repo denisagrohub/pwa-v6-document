@@ -220,19 +220,31 @@ function createRegistrazioniStore(clock) {
       if (partner.has(partnerId)) partnerId = partnerId.slice(0, 32) + '-' + crypto.randomBytes(2).toString('hex');
       perEmail.set(email, { count: recE.count + 1, resetAt: recE.resetAt });
       perIp.set(String(ip || '?'), { count: recI.count + 1, resetAt: recI.resetAt });
+      /* Chiavi opzionali: la registrazione pubblica crea l'account azienda
+       * SENZA chiavi (le attiva il titolare dalla sua dashboard, sezione Le
+       * mie API); la creazione dalla dashboard passa le chiavi subito. */
       const rec = {
         partnerId,
         azienda: input.azienda,
         email,
         callbackUrl: input.callbackUrl || '',
-        keyHash: sha256hex(chiavi.apiKey),
-        webhookSecret: chiavi.webhookSecret,
+        keyHash: chiavi ? sha256hex(chiavi.apiKey) : '',
+        webhookSecret: chiavi ? chiavi.webhookSecret : '',
         piano: 'gratuita',
         stato: 'attiva',
         createdAt: now()
       };
       partner.set(partnerId, rec);
       return { ok: true, partner: row(rec) };
+    },
+    /* Attivazione: il titolare chiede le chiavi dalla sua dashboard sulla
+     * registrazione ancora senza chiavi (stesso partnerId, nessun doppione). */
+    attivaChiavi(id, chiavi) {
+      const rec = partner.get(String(id || ''));
+      if (!rec || !chiavi || !chiavi.apiKey) return null;
+      rec.keyHash = sha256hex(chiavi.apiKey);
+      rec.webhookSecret = chiavi.webhookSecret;
+      return row(rec);
     },
     list() {
       return [...partner.values()].sort((a, b) => b.createdAt - a.createdAt).map(row);
