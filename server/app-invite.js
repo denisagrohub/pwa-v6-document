@@ -49,6 +49,7 @@ const PNG_MAX_BYTES = 3 * 1024 * 1024;
 const ID_MAX_LOCAL = 120;
 const FIRME_PAGE_MAX = 5000;
 const FIRME_COORD_MAX = 5000;
+const CODICE_MAX = 80;
 
 /* Normalizza l'array di aree firma posizionate dal mittente su PDF senza campi form:
  * ogni area e' { p, x, y, w, h } con p = indice pagina 0-based e coordinate in punti
@@ -277,10 +278,17 @@ function createSignedStore(clock) {
       const rec = byDoc.get(doc) || { byEmail: new Map(), exp: 0, addedAt: now() };
       rec.base = bytes;
       if (meta && typeof meta === 'object') {
+        const prec = rec.meta || {};
         rec.meta = {
-          name: String(meta.name || rec.meta && rec.meta.name || '').slice(0, PDFNAME_MAX),
-          totale: Number.isInteger(meta.totale) && meta.totale > 0 ? meta.totale : rec.meta && rec.meta.totale || 0
+          name: String(meta.name || prec.name || '').slice(0, PDFNAME_MAX),
+          totale: Number.isInteger(meta.totale) && meta.totale > 0 ? meta.totale : prec.totale || 0
         };
+        /* Codice documento/contratto scelto dal mittente (o letto dal PDF):
+         * resta nei meta del documento e finisce nella pagina di certificato;
+         * un codice vuoto non cancella quello gia' presente. */
+        const codiceNuovo = String(meta.codice == null ? '' : meta.codice).trim();
+        const codice = codiceNuovo || String(prec.codice || '').trim();
+        if (codice) rec.meta.codice = codice.slice(0, CODICE_MAX);
         /* Revisione professionale del modello di origine (avvocato/
          * commercialista partner): finisce nella pagina di certificato. */
         const rev = meta.revisione;
@@ -349,6 +357,7 @@ function createSignedStore(clock) {
           doc,
           name: (rec.meta && rec.meta.name) || '',
           totale: (rec.meta && rec.meta.totale) || 0,
+          codice: (rec.meta && rec.meta.codice) || '',
           aggiuntoIl: rec.addedAt || null,
           scadenza: rec.exp,
           firme: [...rec.byEmail.entries()].map(([email, e]) => ({ email, il: e.at || null })),

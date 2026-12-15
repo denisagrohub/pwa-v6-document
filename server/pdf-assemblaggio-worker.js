@@ -71,6 +71,7 @@ parentPort.on('message', async (job) => {
     line('Emesso il ' + issued + ' (UTC) dal server V6', font, 8, rgb(0.42, 0.48, 0.45));
     y -= 8;
     line('Documento: ' + job.docName, bold, 10);
+    if (job.codice) line('Codice documento/contratto: ' + job.codice, bold, 10);
     line('SHA-256 firmato: ' + signedSha, font, 7.5);
     line('Firmatari (' + eventi.length + '):', bold, 10);
     for (const ev of eventi) {

@@ -1064,6 +1064,17 @@ gStore.setFinal('f'.repeat(64), Buffer.from('%PDF-gestione-finale'), T0 + 864000
 ok(gStore.list()[0].finale === true, 'gestione: documento marcato finale dopo l\u2019ultima firma');
 ok(gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { nome: 'non-accettato' }) === undefined && gStore.list()[0].name === 'Contratto.pdf', 'gestione: meta senza name/totale non sovrascrive');
 
+/* Codice documento/contratto: nei meta del documento e poi sul certificato */
+gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { name: 'Contratto.pdf', totale: 3, codice: '  V6-AG-2026-379  ' });
+ok(gStore.list()[0].codice === 'V6-AG-2026-379', 'codice: salvato nei meta del documento e ripulito ai bordi');
+gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { name: 'Contratto.pdf', totale: 3, codice: 'X'.repeat(200) });
+ok(gStore.list()[0].codice.length === 80, 'codice: troncato a 80 caratteri');
+gStore.putBase('f'.repeat(64), gPdf, T0 + 86400000, { name: 'Contratto.pdf', totale: 3, codice: '   ' });
+ok(gStore.list()[0].codice === 'X'.repeat(80), 'codice: vuoto o solo spazi non cancella il codice precedente');
+const gStoreSenza = invite.createSignedStore(() => T0);
+gStoreSenza.putBase('e'.repeat(64), gPdf, T0 + 86400000, { name: 'Altro.pdf', totale: 1 });
+ok(gStoreSenza.list()[0].codice === '', 'codice: assente \u2192 stringa vuota (certificato senza la riga)');
+
 
 console.log('\n[22c] Sign-as-a-Service: chiavi partner, envelope e webhook');
 
