@@ -477,7 +477,8 @@ async function handleChatDocumentiInvia(req, res) {
       }
       parti.push({
         email: io ? String(miaEmail).trim().toLowerCase() : String((p && p.email) || '').trim().toLowerCase(),
-        campi: nomi(p && p.campi)
+        campi: nomi(p && p.campi),
+        firme: invite.normalizzaFirme(p && p.firme)
       });
     }
   } else {
@@ -485,8 +486,8 @@ async function handleChatDocumentiInvia(req, res) {
       return sendJson(res, 400, { ok: false, error: 'Non hai un indirizzo email nel registro: serve per ricevere il tuo invito alla firma finale (Organizzazione > la tua scheda).' });
     }
     parti = [
-      { email: String((payload && payload.emailControparte) || '').trim().toLowerCase(), campi: nomi(payload && payload.campiLoro) },
-      { email: String(miaEmail).trim().toLowerCase(), campi: nomi(payload && payload.campiMiei) }
+      { email: String((payload && payload.emailControparte) || '').trim().toLowerCase(), campi: nomi(payload && payload.campiLoro), firme: [] },
+      { email: String(miaEmail).trim().toLowerCase(), campi: nomi(payload && payload.campiMiei), firme: [] }
     ];
   }
   if (parti.length < 2) {
@@ -496,8 +497,8 @@ async function handleChatDocumentiInvia(req, res) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
       return sendJson(res, 400, { ok: false, error: 'Email non valida tra le parti: ' + (p.email || '(vuota)') });
     }
-    if (!p.campi.length) {
-      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione o firma)' });
+    if (!p.campi.length && !p.firme.length) {
+      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione, firma o aree firma)' });
     }
   }
   const viste = new Set(parti.map((p) => p.email));
@@ -536,6 +537,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
     const minted = invite.mintInviteToken(Object.assign({}, base, {
       to: p.email,
       fields: p.campi,
+      firme: p.firme,
       seq: seq > 1 ? seq : undefined,
       signers: totale
     }));
@@ -1874,7 +1876,8 @@ async function handleSaasPdfParti(req, res) {
   const validi = new Set(analisi.campi.map((c) => c.nome).concat(analisi.firme));
   for (const p of partiIn) {
     const campi = Array.isArray(p && p.campi) ? p.campi : [];
-    if (!campi.length) return sendJson(res, 400, { ok: false, error: 'Ogni parte deve avere almeno un campo (compilazione o firma)' });
+    const firme = Array.isArray(p && p.firme) ? p.firme : [];
+    if (!campi.length && !firme.length) return sendJson(res, 400, { ok: false, error: 'Ogni parte deve avere almeno un campo (compilazione, firma o aree firma)' });
     for (const c of campi) {
       if (String(c).toLowerCase() === 'firma' || validi.has(String(c).trim())) continue;
       return sendJson(res, 400, { ok: false, error: 'Campo non presente nel PDF: "' + String(c).slice(0, 60) + '". Elenca i campi esatti con POST /api/saas/v1/pdf/campi' });
@@ -1921,7 +1924,7 @@ async function handleSaasCreate(req, res) {
       if (v.signers.length !== mappa.parti.length) {
         return sendJson(res, 400, { ok: false, error: 'Il modello ha ' + mappa.parti.length + ' parti salvate: indica ' + mappa.parti.length + ' firmatari in ordine di firma' });
       }
-      v.parti = mappa.parti.map((p, i) => ({ email: v.signers[i], campi: p.campi }));
+      v.parti = mappa.parti.map((p, i) => ({ email: v.signers[i], campi: p.campi, firme: p.firme }));
     }
   }
   /* Parti con nomi esatti: ogni campo assegnato deve esistere nel PDF, altrimenti
@@ -1991,6 +1994,7 @@ async function handleSaasCreate(req, res) {
       name: v.name,
       to: email,
       fields: parti ? parti[i].campi : ['firma'],
+      firme: parti ? parti[i].firme : undefined,
       days: v.days,
       seq: parti && i > 0 ? i + 1 : undefined,
       signers: totale
@@ -2247,7 +2251,8 @@ async function handleGestioneDocumentiInvia(req, res) {
     const io = !!(p && (p.io === true || String((p && p.email) || '').trim().toLowerCase() === 'io'));
     return {
       email: io ? miaEmail : String((p && p.email) || '').trim().toLowerCase(),
-      campi: nomi(p && p.campi)
+      campi: nomi(p && p.campi),
+      firme: invite.normalizzaFirme(p && p.firme)
     };
   });
   if (!parti.length || parti.length > invite.SEQ_MAX) {
@@ -2257,8 +2262,8 @@ async function handleGestioneDocumentiInvia(req, res) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
       return sendJson(res, 400, { ok: false, error: 'Email non valida tra le parti: ' + (p.email || '(vuota)') });
     }
-    if (!p.campi.length) {
-      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione o firma)' });
+    if (!p.campi.length && !p.firme.length) {
+      return sendJson(res, 400, { ok: false, error: 'La parte ' + p.email + ' non ha campi assegnati (compilazione, firma o aree firma)' });
     }
   }
   const viste = new Set(parti.map((p) => p.email));
@@ -2413,6 +2418,7 @@ async function handleInviteVerify(req, res) {
     email: p.to,
     doc: { name: p.name, sha256: p.doc },
     fields: p.fields,
+    firme: Array.isArray(p.firme) ? p.firme : [],
     exp: p.exp,
     requireIdentity: !!p.idauth,
     identityActive: IDENTITY_CONFIGURED,
