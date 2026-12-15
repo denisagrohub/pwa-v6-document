@@ -62,7 +62,8 @@ function salvaJsonAtomico(nome, obj) {
     fs.renameSync(tmp, dest);
     mirror.specchia(nome, buf);
     return true;
-  } catch (_) {
+  } catch (err) {
+    console.error('Scrittura locale fallita (' + nome + '):', err && err.message ? err.message : err);
     return false;
   }
 }
@@ -88,7 +89,8 @@ function salvaBufferAtomico(nome, buf) {
     fs.renameSync(tmp, dest);
     mirror.specchia(nome, buf);
     return true;
-  } catch (_) {
+  } catch (err) {
+    console.error('Scrittura locale fallita (' + nome + '):', err && err.message ? err.message : err);
     return false;
   }
 }
