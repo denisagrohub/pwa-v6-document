@@ -1206,10 +1206,15 @@ qReg.setPiano(qPid, 'business');
 ok(qReg.piano(qPid) === 'business', 'saas: piano letto correttamente');
 ok(saas.pianoMigliore(qReg.list(), 'quota@esempio.it') === 'business', 'saas: piano migliore dell’azienda segue il cambio piano');
 ok(qReg.revoca(qPid).piano === 'business', 'saas: il piano resta nel record revocato (storico)');
+ok(qReg.setEmail(qPid, 'nuova@esempio.it').email === 'nuova@esempio.it', 'saas: cambio email di registrazione del partner');
+ok(qReg.setEmail(qPid, 'non-e-mail') === null, 'saas: email di registrazione non valida rifiutata');
+ok(qReg.setEmail('partner-inesistente', 'x@esempio.it') === null, 'saas: cambio email per partner sconosciuto rifiutato');
+qReg.setEmail(qPid, 'quota@esempio.it');
 const qRows = qReg.serialize();
 const qReg2 = saas.createRegistrazioniStore(() => qClock);
 qReg2.hydrate(qRows);
 ok(qReg2.piano(qPid) === 'business', 'saas: il piano sopravvive al roundtrip di persistenza');
+ok(qReg2.get(qPid).email === 'quota@esempio.it', 'saas: l\'email di registrazione sopravvive al roundtrip di persistenza');
 
 
 console.log('\n[22d] Persistenza durabile e retry dei webhook');

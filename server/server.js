@@ -2361,6 +2361,23 @@ async function handleGestionePartnerPiano(req, res, partnerId) {
   return sendJson(res, 200, { ok: true, partner: { partnerId: aggiornato.partnerId, piano: aggiornato.piano } });
 }
 
+async function handleGestionePartnerEmail(req, res, partnerId) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const aggiornato = saasRegistrazioni.setEmail(partnerId, payload && payload.email);
+  if (!aggiornato) return sendJson(res, 400, { ok: false, error: 'Partner non trovato o email non valida' });
+  salvaPartnerRegistrati();
+  console.log('SaaS: email di ' + partnerId + ' -> ' + aggiornato.email);
+  audit.append('operatore', 'email-partner-cambiata', { partnerId, email: aggiornato.email });
+  return sendJson(res, 200, { ok: true, partner: { partnerId: aggiornato.partnerId, email: aggiornato.email } });
+}
+
 function checkInviteToken(payload) {
   const check = invite.verifyInviteToken(payload && payload.token, APP_TOKEN_SECRET);
   if (!check.ok) return { status: 401, body: { ok: false, error: 'Invito non valido (' + check.reason + ')' } };
@@ -5304,6 +5321,10 @@ const server = http.createServer((req, res) => {
   const gestPiano = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})\/piano$/.exec(pathname);
   if (gestPiano && req.method === 'POST') {
     return handleGestionePartnerPiano(req, res, gestPiano[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestPartnerEmail = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})\/email$/.exec(pathname);
+  if (gestPartnerEmail && req.method === 'POST') {
+    return handleGestionePartnerEmail(req, res, gestPartnerEmail[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const gestCheckout = /^\/api\/app\/gestione\/partners\/([a-z0-9-]{2,64})\/checkout$/.exec(pathname);
   if (gestCheckout && req.method === 'POST') {
