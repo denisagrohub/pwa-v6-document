@@ -34,6 +34,7 @@ const pdfpool = require('./app-pdfpool.js');
 const VERSIONE_SERVIZIO = require('./package.json').version;
 const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
+const mirror = require('./store-mirror.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -5334,6 +5335,25 @@ const server = http.createServer((req, res) => {
   sendJson(res, 405, { error: 'Metodo non consentito' });
 });
 
-server.listen(PORT, () => {
-  console.log(`PDF Compilatore server attivo su http://localhost:${PORT}`);
-});
+/* Durabilita': prima di accettare richieste idratiamo i dati dal mirror
+ * Supabase (se configurato con V6_MIRROR_URL/V6_MIRROR_KEY). Un redeploy di
+ * Render riparte con /data vuoto: senza questo passo perderebbe
+ * registrazioni, inviti, envelope e documenti firmati. Un mirror lento o
+ * offline non blocca l'avvio oltre il tetto di 20 secondi. */
+(async () => {
+  if (mirror.attivo()) {
+    try {
+      const esito = await Promise.race([
+        mirror.idrata(persist.dataDir()),
+        new Promise((r) => setTimeout(() => r(null), 20000))
+      ]);
+      if (esito) console.log('Mirror Supabase: ' + esito.scaricati + ' file idratati, ' + esito.presenti + " gia' in locale, " + esito.errori + ' errori');
+      else console.error('Mirror Supabase: idratazione lenta, si prosegue senza attendere');
+    } catch (err) {
+      console.error('Mirror Supabase: idratazione fallita:', err && err.message ? err.message : err);
+    }
+  }
+  server.listen(PORT, () => {
+    console.log(`PDF Compilatore server attivo su http://localhost:${PORT}`);
+  });
+})();

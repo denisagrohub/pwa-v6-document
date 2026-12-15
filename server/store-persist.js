@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cryptoData = require('./app-crypto.js');
+const mirror = require('./store-mirror.js');
 
 let dirPronta = '';
 
@@ -56,8 +57,10 @@ function salvaJsonAtomico(nome, obj) {
   try {
     const dest = percorso(nome);
     const tmp = dest + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify(obj));
+    const buf = Buffer.from(JSON.stringify(obj), 'utf8');
+    fs.writeFileSync(tmp, buf);
     fs.renameSync(tmp, dest);
+    mirror.specchia(nome, buf);
     return true;
   } catch (_) {
     return false;
@@ -83,6 +86,7 @@ function salvaBufferAtomico(nome, buf) {
     const tmp = dest + '.tmp-' + process.pid;
     fs.writeFileSync(tmp, buf);
     fs.renameSync(tmp, dest);
+    mirror.specchia(nome, buf);
     return true;
   } catch (_) {
     return false;
@@ -123,6 +127,7 @@ function leggiJsonCifrato(nome, fallbackPath) {
 function rimuovi(nome) {
   try {
     fs.unlinkSync(percorso(nome));
+    mirror.rimuovi(nome);
     return true;
   } catch (_) {
     return false;
