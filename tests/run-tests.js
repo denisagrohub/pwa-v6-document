@@ -1192,6 +1192,8 @@ ok(!envPartnerAuth.add({ id: 'formanext', keyHash: 'f'.repeat(64) }).ok, 'saas: 
 ok(!envPartnerAuth.add({ id: 'nuovo', keyHash: 'corto' }).ok, 'saas: keyHash non valido rifiutato');
 ok(envPartnerAuth.add({ id: 'nuovo', keyHash: 'a'.repeat(64), webhookSecret: 'v6wh_s2' }).ok && envPartnerAuth.get('nuovo').webhookSecret === 'v6wh_s2', 'saas: partner aggiunto in runtime con webhook secret');
 ok(envPartnerAuth.remove('formanext') === false && envPartnerAuth.remove('nuovo') === true, 'saas: revoca permessa solo ai partner registrati, non all\u2019env');
+const listaPartner = envPartnerAuth.lista();
+ok(listaPartner.length === 2 && listaPartner.some((p) => p.id === 'formanext' && p.fromEnv && p.webhook) && listaPartner.some((p) => p.id === 'nuovo' && !p.fromEnv && p.webhook), 'saas: lista partner per la console (origine env e webhook, senza hash di chiavi)');
 for (let i = 0; i < saas.RICHIERE_MAX_PER_EMAIL; i++) regStore.richiedi({ azienda: 'Rep ' + i, email: 'spam@esempio.it' }, '10.9.9.9', chiavi1);
 ok(!regStore.richiedi({ azienda: 'Uno di troppo', email: 'spam@esempio.it' }, '10.9.9.9', chiavi1).ok, 'saas: oltre ' + saas.RICHIERE_MAX_PER_EMAIL + ' richieste per email rifiutate');
 for (let i = 0; i < saas.RICHIERE_MAX_PER_IP; i++) regStore.richiedi({ azienda: 'Ip ' + i, email: 'ip' + i + '@esempio.it' }, '10.5.5.5', chiavi1);

@@ -64,6 +64,12 @@ function createPartnerAuth(partners) {
     configured() {
       return partners.size > 0;
     },
+    /* Elenco per la console di amministrazione (senza hash di chiavi): serve
+     * a far vedere anche i partner configurati solo da variabile d'ambiente,
+     * che non hanno una registrazione nel registro self-service. */
+    lista() {
+      return [...partners.values()].map((p) => ({ id: p.id, fromEnv: !!p.fromEnv, webhook: !!p.webhookSecret }));
+    },
     get(partnerId) {
       return partners.get(String(partnerId || '')) || null;
     },
