@@ -20,11 +20,18 @@
 const fs = require('fs');
 const path = require('path');
 
-/* Letta a ogni chiamata: in test si possono impostare/togliere le env. */
+function senzaVirgolette(s) {
+  return String(s || '').trim().replace(/^["']+/, '').replace(/["']+$/, '');
+}
+
+/* Letta a ogni chiamata: in test si possono impostare/togliere le env.
+ * Le virgolette incollate per errore nell'env (vedi V6_DATA_ENC_KEY su
+ * Render) rendono la URL non parsiabile e la chiave non valida: qui le
+ * togliamo ai bordi, il valore reale non e' mai racchiuso da virgolette. */
 function config() {
-  const url = String(process.env.V6_MIRROR_URL || '').trim().replace(/\/+$/, '');
-  const key = String(process.env.V6_MIRROR_KEY || '').trim();
-  const bucket = String(process.env.V6_MIRROR_BUCKET || '').trim() || 'v6-sign-data';
+  const url = senzaVirgolette(process.env.V6_MIRROR_URL).replace(/\/+$/, '');
+  const key = senzaVirgolette(process.env.V6_MIRROR_KEY);
+  const bucket = senzaVirgolette(process.env.V6_MIRROR_BUCKET) || 'v6-sign-data';
   if (!url || !key) return null;
   return { url, key, bucket, base: url + '/storage/v1/object/' + bucket + '/' };
 }
@@ -42,20 +49,31 @@ function segnale(ms) {
  * subito dopo (l'upload raggiunge sempre lo stato piu' recente). */
 const attivi = new Map();
 const inCoda = new Map();
+const ultimoAvviso = new Map();
 
 async function carica(cfg, nome) {
   for (;;) {
     const buf = inCoda.get(nome);
-    if (!buf) { attivi.delete(nome); return; }
+    if (!buf) { attivi.delete(nome); ultimoAvviso.delete(nome); return; }
     inCoda.delete(nome);
     try {
-      await fetch(cfg.base + nome, {
+      const r = await fetch(cfg.base + nome, {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + cfg.key, 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' },
         body: buf,
         signal: segnale()
       });
-    } catch (_) { /* mirror best-effort: il disco resta la fonte di verita' */ }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+    } catch (err) {
+      /* Mirror best-effort: il disco resta la fonte di verita', ma un
+       * fallimento silenzioso non e' accettabile in produzione: si avvisa
+       * in log (throttled a una riga per file ogni 60s). */
+      const ora = Date.now();
+      if (ora - (ultimoAvviso.get(nome) || 0) > 60000) {
+        ultimoAvviso.set(nome, ora);
+        console.error('Mirror Supabase: upload fallito (' + nome + '):', err && err.message ? err.message : err);
+      }
+    }
   }
 }
 
