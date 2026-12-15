@@ -42,20 +42,31 @@ function segnale(ms) {
  * subito dopo (l'upload raggiunge sempre lo stato piu' recente). */
 const attivi = new Map();
 const inCoda = new Map();
+const ultimoAvviso = new Map();
 
 async function carica(cfg, nome) {
   for (;;) {
     const buf = inCoda.get(nome);
-    if (!buf) { attivi.delete(nome); return; }
+    if (!buf) { attivi.delete(nome); ultimoAvviso.delete(nome); return; }
     inCoda.delete(nome);
     try {
-      await fetch(cfg.base + nome, {
+      const r = await fetch(cfg.base + nome, {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + cfg.key, 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' },
         body: buf,
         signal: segnale()
       });
-    } catch (_) { /* mirror best-effort: il disco resta la fonte di verita' */ }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+    } catch (err) {
+      /* Mirror best-effort: il disco resta la fonte di verita', ma un
+       * fallimento silenzioso non e' accettabile in produzione: si avvisa
+       * in log (throttled a una riga per file ogni 60s). */
+      const ora = Date.now();
+      if (ora - (ultimoAvviso.get(nome) || 0) > 60000) {
+        ultimoAvviso.set(nome, ora);
+        console.error('Mirror Supabase: upload fallito (' + nome + '):', err && err.message ? err.message : err);
+      }
+    }
   }
 }
 
