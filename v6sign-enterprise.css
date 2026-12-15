@@ -93,12 +93,15 @@
   background: linear-gradient(90deg, #15803d, #43d17c);
 }
 
-/* Righe documenti/modelli: card leggere, separazione pulita */
+/* Righe documenti/modelli: card leggere, separazione pulita. Il testo dentro
+ * eredita dal body: con il tema scuro di sistema diventa chiaro e su queste
+ * righe sempre bianche non si legge piu', quindi qui il colore e' esplicito. */
 #screen-gestione .gest-kpi-row,
 #screen-gestione .gest-row {
   border: 1px solid var(--v6s-bordo);
   border-radius: 12px;
   background: #fff;
+  color: #191c30;
   padding: 12px 14px;
   margin-bottom: 8px;
   box-shadow: 0 2px 8px rgba(16, 26, 48, .05);
