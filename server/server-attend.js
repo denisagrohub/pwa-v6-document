@@ -1293,4 +1293,30 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, route, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit, setEmailSender, emailCodeStore };
+/* Ricarica dei dati dopo l'idratazione del mirror Supabase: i negozi Attend
+ * si caricano al load del modulo, ma su Render (senza disco) il mirror
+ * scarica i file DOPO e senza questa passata resterebbero nei file senza
+ * mai entrare nei negozi. Tutti gli hydrate sono idempotenti. */
+function ricaricaDati() {
+  partnerStore.hydrate(persist.leggiJsonCifrato(PARTNER_FILE) || []);
+  impostazioni.hydrate(persist.leggiJsonCifrato(IMPOSTAZIONI_FILE) || null);
+  store.hydrate(persist.leggiJsonCifrato(SESSIONI_FILE) || []);
+  consegne = persist.leggiJsonCifrato(CONSEGNE_FILE) || consegne;
+}
+
+/* Registro partner Attend per la console di amministrazione (senza segreti):
+ * le aziende iscritte ad Attend as a service vivono in un registro separato
+ * da quello di Sign; la console "Aziende registrate" unisce le due fonti. */
+function partnerLista() {
+  return partnerStore.list().map((p) => ({
+    partnerId: p.partnerId,
+    azienda: p.azienda,
+    email: p.email,
+    piano: p.piano,
+    stato: p.stato,
+    webhook: !!p.webhookUrl,
+    createdAt: p.createdAt || null
+  }));
+}
+
+module.exports = { server, route, engine, store, parsePiattaformeEnv, dispatchAttendWebhook, scrutaEInvia, stripeBilling, eliminaFotoSessione, sweepFotoRetention, audit, setEmailSender, emailCodeStore, partnerLista, ricaricaDati };

@@ -1191,7 +1191,10 @@ const envPartnerAuth = saas.createPartnerAuth(saas.parsePartnersEnv('formanext:v
 ok(!envPartnerAuth.add({ id: 'formanext', keyHash: 'f'.repeat(64) }).ok, 'saas: l\u2019id di un partner dell\u2019env non è sovrascrivibile');
 ok(!envPartnerAuth.add({ id: 'nuovo', keyHash: 'corto' }).ok, 'saas: keyHash non valido rifiutato');
 ok(envPartnerAuth.add({ id: 'nuovo', keyHash: 'a'.repeat(64), webhookSecret: 'v6wh_s2' }).ok && envPartnerAuth.get('nuovo').webhookSecret === 'v6wh_s2', 'saas: partner aggiunto in runtime con webhook secret');
+const listaPartner = envPartnerAuth.lista();
+ok(listaPartner.length === 2 && listaPartner.some((p) => p.id === 'formanext' && p.fromEnv && p.webhook) && listaPartner.some((p) => p.id === 'nuovo' && !p.fromEnv && p.webhook), 'saas: lista partner per la console (origine env e webhook, senza hash di chiavi)');
 ok(envPartnerAuth.remove('formanext') === false && envPartnerAuth.remove('nuovo') === true, 'saas: revoca permessa solo ai partner registrati, non all\u2019env');
+ok(envPartnerAuth.lista().length === 1 && envPartnerAuth.lista()[0].id === 'formanext', 'saas: dopo la revoca la lista resta col solo partner dell\u2019env');
 for (let i = 0; i < saas.RICHIERE_MAX_PER_EMAIL; i++) regStore.richiedi({ azienda: 'Rep ' + i, email: 'spam@esempio.it' }, '10.9.9.9', chiavi1);
 ok(!regStore.richiedi({ azienda: 'Uno di troppo', email: 'spam@esempio.it' }, '10.9.9.9', chiavi1).ok, 'saas: oltre ' + saas.RICHIERE_MAX_PER_EMAIL + ' richieste per email rifiutate');
 for (let i = 0; i < saas.RICHIERE_MAX_PER_IP; i++) regStore.richiedi({ azienda: 'Ip ' + i, email: 'ip' + i + '@esempio.it' }, '10.5.5.5', chiavi1);
@@ -1204,6 +1207,8 @@ regStore2.hydrate(regRows);
 ok(regStore2.list().length === regRows.length && regStore2.list()[0].keyHash === regRows[0].keyHash, 'saas: serialize/hydrate roundtrip completo');
 regStore2.hydrate([{ partnerId: 'rotto', keyHash: 'no' }]);
 ok(regStore2.sizes().partner === regRows.length, 'saas: hydrate scarta le righe malformate');
+regStore2.hydrate(regRows);
+ok(regStore2.list().length === regRows.length, 'saas: hydrate idempotente (ricarica dopo mirror senza doppioni)');
 
 /* Registrazione senza chiavi + attivazione dalla dashboard: la registrazione
  * pubblica crea l'account SENZA chiavi (le attiva il titolare dalla sezione
@@ -1503,6 +1508,18 @@ ok(sendMod.destinatariAmmessi(['firma@esempio.it '], invAuth.ammessi), 'send: sp
 /* T0 e' nel passato: l'invito mintato li' e' gia' scaduto per verifyInviteToken (ora reale) */
 const invScaduto = invite.mintInviteToken({ secret: SEND_SEGRETO, doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 1, now: T0 });
 ok(!sendMod.verifySendAuth({ token: invScaduto.token }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token invito scaduto rifiutato');
+
+/* Allegati per il trasporto Brevo: la prova .ots del firmatario non e' tra i
+ * formati accettati dall'API e senza filtro Brevo rifiuta TUTTA la email. */
+const split = sendMod.allegatiPerBrevo([
+  { filename: 'documento-firmato.pdf', content: 'AAA' },
+  { filename: 'documento-firmato.ots', content: 'BBB' },
+  { filename: 'nota.TXT', content: 'CCC' },
+  { filename: 'archivio.bin', content: 'DDD' }
+]);
+ok(split.ok.length === 2 && split.ok[0].filename === 'documento-firmato.pdf' && split.ok[1].filename === 'nota.TXT', 'send: Brevo tiene pdf e txt (case-insensitive)');
+ok(split.scartati.length === 2 && split.scartati[0].filename === 'documento-firmato.ots' && split.scartati[1].filename === 'archivio.bin', 'send: Brevo scarta .ots ed estensioni fuori lista');
+ok(sendMod.allegatiPerBrevo([]).scartati.length === 0 && sendMod.allegatiPerBrevo(undefined).ok.length === 0, 'send: nessun allegato -> nessuno scartato');
 
 /* Rate limit per IP */
 let sendClock = T0;

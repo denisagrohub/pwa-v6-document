@@ -257,6 +257,10 @@ function icsSemplice() {
   ok(admin.json.partnerEnv.length === 1 && admin.json.partnerEnv[0].id === 'legacy', 'partner env (legacy) separati');
   const pRossi = admin.json.partner.find((p) => p.azienda === 'Formazione Rossi');
   ok(pRossi && pRossi.quota.usate === 2, 'quota dell\u2019azienda visibile al gestore (' + pRossi.quota.usate + ')');
+  const perConsole = srv.partnerLista().find((p) => p.partnerId === pRossi.partnerId);
+  ok(perConsole && perConsole.azienda === 'Formazione Rossi' && perConsole.email === 'info@rossi.it' && perConsole.stato === 'attiva'
+    && perConsole.keyHash === undefined && perConsole.webhookSecret === undefined,
+    'partnerLista: le aziende Attend arrivano alla console Sign senza segreti');
 
   console.log('\n[8] listino modificabile a runtime (niente env)');
   const pianiBad = await richiesta('POST', B + '/admin/impostazioni', { piani: { pilota: { sessioniMese: -5 } } }, 'admin-chiave-test');
