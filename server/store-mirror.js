@@ -20,11 +20,18 @@
 const fs = require('fs');
 const path = require('path');
 
-/* Letta a ogni chiamata: in test si possono impostare/togliere le env. */
+function senzaVirgolette(s) {
+  return String(s || '').trim().replace(/^["']+/, '').replace(/["']+$/, '');
+}
+
+/* Letta a ogni chiamata: in test si possono impostare/togliere le env.
+ * Le virgolette incollate per errore nell'env (vedi V6_DATA_ENC_KEY su
+ * Render) rendono la URL non parsiabile e la chiave non valida: qui le
+ * togliamo ai bordi, il valore reale non e' mai racchiuso da virgolette. */
 function config() {
-  const url = String(process.env.V6_MIRROR_URL || '').trim().replace(/\/+$/, '');
-  const key = String(process.env.V6_MIRROR_KEY || '').trim();
-  const bucket = String(process.env.V6_MIRROR_BUCKET || '').trim() || 'v6-sign-data';
+  const url = senzaVirgolette(process.env.V6_MIRROR_URL).replace(/\/+$/, '');
+  const key = senzaVirgolette(process.env.V6_MIRROR_KEY);
+  const bucket = senzaVirgolette(process.env.V6_MIRROR_BUCKET) || 'v6-sign-data';
   if (!url || !key) return null;
   return { url, key, bucket, base: url + '/storage/v1/object/' + bucket + '/' };
 }
