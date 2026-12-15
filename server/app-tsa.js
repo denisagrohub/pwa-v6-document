@@ -30,14 +30,21 @@ const derSeq = (b) => der(0x30, b);
 const derInt = (n) => der(0x02, Buffer.from([n]));
 const derOctet = (b) => der(0x04, b);
 
-/* TimeStampReq: SEQUENCE { version, messageImprint SEQUENCE { alg OID, hash },
- * certReq BOOLEAN TRUE, nonce INTEGER (64 bit casuali). */
+/* TimeStampReq: SEQUENCE { version, messageImprint SEQUENCE {
+ * AlgorithmIdentifier SEQUENCE { OID sha256, NULL }, OCTET STRING hash },
+ * nonce INTEGER (64 bit casuali), certReq BOOLEAN TRUE }. L'hashAlgorithm
+ * deve essere un AlgorithmIdentifier COMPLETO (SEQUENCE con parametro NULL,
+ * come costruisce openssl): un OID nudo fa rifiutare la richiesta dalla TSA
+ * con "Bad request format" (stato PKI 2). Il nonce e' INTEGER DER positivo:
+ * con il bit alto del primo byte serve lo zero davanti. */
 function costruisciRichiesta(dataBytes) {
   const impronta = crypto.createHash('sha256').update(dataBytes).digest();
-  const imprint = derSeq(Buffer.concat([SHA256_OID, derOctet(impronta)]));
+  const algId = derSeq(Buffer.concat([SHA256_OID, der(0x05, Buffer.alloc(0))]));
+  const imprint = derSeq(Buffer.concat([algId, derOctet(impronta)]));
   const certReq = Buffer.from([0x01, 0x01, 0xff]);
-  const nonce = der(0x02, crypto.randomBytes(8));
-  return derSeq(Buffer.concat([derInt(1), imprint, certReq, nonce]));
+  const n = crypto.randomBytes(8);
+  const nonce = der(0x02, (n[0] & 0x80) ? Buffer.concat([Buffer.from([0x00]), n]) : n);
+  return derSeq(Buffer.concat([derInt(1), imprint, nonce, certReq]));
 }
 
 /* Legge dal TimeStampResp il campo status (PKIStatus: 0 = granted). Struttura

@@ -2037,6 +2037,12 @@ const p2Async = (async () => {
   const tsaMod = require('../server/app-tsa.js');
   const tsq = tsaMod.costruisciRichiesta(Buffer.from('documento da timbrare'));
   ok(tsq[0] === 0x30 && tsq.includes(tsaMod.SHA256_OID), 'tsa: TimeStampReq DER con OID sha256');
+  const algIdTsa = Buffer.concat([Buffer.from([0x30, 0x0d]), tsaMod.SHA256_OID, Buffer.from([0x05, 0x00])]);
+  ok(tsq.includes(algIdTsa), 'tsa: hashAlgorithm e un AlgorithmIdentifier completo (SEQUENCE con NULL) - un OID nudo fa rifiutare la TSA con Bad request format (stato PKI 2)');
+  const qTsa = tsq.length;
+  ok(tsq[qTsa - 3] === 0x01 && tsq[qTsa - 2] === 0x01 && tsq[qTsa - 1] === 0xff, 'tsa: certReq TRUE in coda');
+  const nonceOkTsa = tsq[qTsa - 13] === 0x02 || (tsq[qTsa - 14] === 0x02 && tsq[qTsa - 12] === 0x00);
+  ok(nonceOkTsa, 'tsa: nonce INTEGER positivo (zero davanti quando il bit alto e impostato)');
   ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])).stato === 0, 'tsa: status granted letto dal TimeStampResp');
   ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])).stato === 2, 'tsa: status rejection letto');
   ok(tsaMod.leggiStatus(Buffer.from('non-der')) === null, 'tsa: risposta non DER -> null senza lanciare');
