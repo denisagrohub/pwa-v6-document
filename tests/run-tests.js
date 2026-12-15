@@ -1207,6 +1207,8 @@ regStore2.hydrate(regRows);
 ok(regStore2.list().length === regRows.length && regStore2.list()[0].keyHash === regRows[0].keyHash, 'saas: serialize/hydrate roundtrip completo');
 regStore2.hydrate([{ partnerId: 'rotto', keyHash: 'no' }]);
 ok(regStore2.sizes().partner === regRows.length, 'saas: hydrate scarta le righe malformate');
+regStore2.hydrate(regRows);
+ok(regStore2.list().length === regRows.length, 'saas: hydrate idempotente (ricarica dopo mirror senza doppioni)');
 
 /* Registrazione senza chiavi + attivazione dalla dashboard: la registrazione
  * pubblica crea l'account SENZA chiavi (le attiva il titolare dalla sezione

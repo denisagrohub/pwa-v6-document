@@ -365,7 +365,7 @@
         <h2>🏢 Aziende registrate</h2>
         <button class="btn mini" id="btn-aziende-ricarica" type="button">🔄 Ricarica</button>
       </div>
-      <p class="vuoto">Registro di tutte le aziende iscritte al servizio, anche quelle registrate dalla pagina pubblica: piano, stato, uso e ultima attività. Visibile solo all’amministrazione V6.</p>
+      <p class="vuoto">Registro di tutte le aziende del servizio — iscritte dalla landing Sign, dalla landing Attend (badge attend), con chiavi nelle variabili d'ambiente (badge env) e l'azienda titolare dell'istanza: nome, email, piano, stato, uso e ultima attività. Visibile solo all'amministrazione V6.</p>
       <div id="lista-aziende"></div>
     </section>
 
@@ -429,7 +429,7 @@
   var RUOLO_KEY = 'v6-sign-ruolo';
   var PIANO_LABEL = { gratuita: 'Gratuita', starter: 'Starter', business: 'Business', enterprise: 'Enterprise' };
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
-  var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [];
+  var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [], erroreAziende = null;
   var depositiMiei = [], depositiRegistro = [];
   var mieQuota = null;
   var servizioOn = false;
@@ -733,7 +733,9 @@
     var wrap = $('lista-aziende');
     if (!wrap) return;
     if (!aziende.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessuna azienda registrata al momento: quando un’azienda si iscrive dalla pagina pubblica, compare qui subito. Le aziende configurate con chiavi nelle variabili d’ambiente del servizio (V6_SAS_PARTNERS) compaiono qui con il loro partnerId.</p>';
+      wrap.innerHTML = erroreAziende
+        ? '<p class="vuoto">Elenco non disponibile (' + esc(erroreAziende) + '): premi 🔄 Ricarica per riprovare.</p>'
+        : '<p class="vuoto">Nessuna azienda registrata al momento: la lista conta le aziende iscritte (registrazione dalla landing o chiavi create da “Le mie API”), non le controparti che hanno solo ricevuto o firmato un invito. Le aziende con chiavi nelle variabili d’ambiente (V6_SAS_PARTNERS) compaiono qui con il loro partnerId.</p>';
       return;
     }
     wrap.innerHTML = '';
@@ -742,6 +744,7 @@
       riga.className = 'riga';
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(a.azienda) + '</strong>' +
+        (a.origine === 'attend' ? '<span class="badge">attend</span>' : '') +
         (a.piano === 'variabile d\u2019ambiente' ? '<span class="badge">env</span>' : '') +
         '<span class="dettaglio">' + esc(a.email || 'senza email registrata') + ' · piano ' + esc(a.piano || 'gratuita') + ' · iscritta il ' + (a.creatoIl ? fmtDate(a.creatoIl) : '—') +
         (a.webhook ? ' · webhook configurato' : ' · senza webhook') + '</span>' +
@@ -1295,7 +1298,7 @@
         ? richiedi('/api/app/gestione/impostazioni').then(leggiJson).catch(function () { return null; })
         : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; }),
       richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; }),
-      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { return r.aziende || []; }).catch(function () { return []; })
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4]; aziende = esiti[7] || [];
       if (TENANT) impostazioni = esiti[5]; else sistema = esiti[5];
@@ -1889,6 +1892,7 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
   $('btn-aziende-ricarica').addEventListener('click', function () {
     richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) {
       aziende = r.aziende || [];
+      erroreAziende = null;
       renderAziende();
       stato('');
     }).catch(function (err) {
