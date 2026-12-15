@@ -726,6 +726,7 @@
   var wizardModello = null;
   var wizardPdfBase64 = '';
   var wizardCampi = [];
+  var wizardCodiceSuggerito = '';
 
   function caricaScript(url, integrita) {
     return new Promise(function (risolvi, rifiuta) {
@@ -751,6 +752,7 @@
     wizardModello = modello || null;
     wizardPdfBase64 = '';
     wizardCampi = [];
+    wizardCodiceSuggerito = '';
     $('wizard').classList.remove('nascosto');
     var corpo = $('wizard-corpo');
     corpo.innerHTML = '<p class="vuoto">⏳ ' + (modello ? 'Carico "' + esc(modello.name) + '" e leggo i campi del PDF…' : 'Scegli o trascina un PDF…') + '</p>';
@@ -772,9 +774,25 @@
                 if (ref) pos.pagina = pagine.indexOf(ref);
               } catch (_) { }
             }
-            return { nome: f.getName(), tipo: f.constructor.name, pagina: pos.pagina, x: pos.x, y: pos.y, w: pos.w, h: pos.h };
+            var valore = '';
+            try { if (typeof f.getText === 'function') valore = String(f.getText() || '').trim(); } catch (_) { }
+            return { nome: f.getName(), tipo: f.constructor.name, pagina: pos.pagina, x: pos.x, y: pos.y, w: pos.w, h: pos.h, valore: valore };
           });
         } catch (_) { wizardCampi = []; }
+        /* Codice documento/contratto: se un campo del PDF porta un valore
+         * plausibile (nome con parole chiave tipo NUMERO/RIF/CONTRATTO, o un
+         * valore che assomiglia a un codice) lo precompila, altrimenti lo
+         * scrive il mittente; finisce sulla pagina di certificato. */
+        var kw = /numero|rif|contratto|codice|protocollo/i;
+        var plausibile = /^[A-Za-z0-9][A-Za-z0-9\/.\-_ ]{2,59}$/;
+        wizardCampi.forEach(function (c) {
+          if (wizardCodiceSuggerito || !c.valore) return;
+          if (kw.test(c.nome) && plausibile.test(c.valore)) wizardCodiceSuggerito = c.valore.slice(0, 80);
+        });
+        if (!wizardCodiceSuggerito) wizardCampi.forEach(function (c) {
+          if (wizardCodiceSuggerito || !c.valore) return;
+          if (plausibile.test(c.valore)) wizardCodiceSuggerito = c.valore.slice(0, 80);
+        });
         disegnaWizard(nome);
       });
     };
@@ -807,6 +825,7 @@
       '<label style="flex:2 1 240px">Nome documento <input id="wz-nome" type="text" maxlength="120" value="' + esc(nome || '') + '"></label>' +
       '<label style="flex:0 1 110px">Scadenza (giorni) <input id="wz-giorni" type="number" min="1" max="30" value="15"></label>' +
       '<label style="flex:2 1 240px">Nota negli inviti (opz.) <input id="wz-nota" type="text" maxlength="300" placeholder="Es. contratto definitivo del lotto 3"></label>' +
+      '<label style="flex:2 1 240px">Codice documento / contratto (opz. \u2014 finisce sul certificato' + (wizardCodiceSuggerito ? ', letto dal PDF' : '') + ') <input id="wz-codice" type="text" maxlength="80" value="' + esc(wizardCodiceSuggerito) + '" placeholder="Es. V6-AG-2026-379"></label>' +
       '</div>' +
       '<p class="avviso-e2e">Le parti firmano in ordine: la Parte 1 apre, l\'ultima chiude. La tua azienda è preimpostata come ultima parte (firma finale).</p>' +
       '<div id="wz-parti"></div>' +
@@ -1119,6 +1138,7 @@
     var nome = $('wz-nome') ? $('wz-nome').value.trim() : '';
     var giorni = $('wz-giorni') ? Number($('wz-giorni').value) : 15;
     var nota = $('wz-nota') ? $('wz-nota').value.trim() : '';
+    var codice = $('wz-codice') ? $('wz-codice').value.trim().slice(0, 80) : '';
     var parti = partiWizard.map(function (p, i) {
       var campi = [];
       if (p.firma) campi.push('firma');
@@ -1143,7 +1163,7 @@
     richiedi('/api/app/gestione/documenti/invia', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, pdfBase64: wizardPdfBase64, parti: parti, modelloId: wizardModello ? wizardModello.id : undefined })
+      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, codice: codice, pdfBase64: wizardPdfBase64, parti: parti, modelloId: wizardModello ? wizardModello.id : undefined })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       btn.disabled = false;
       if (!res.ok) { $('wz-esito').textContent = '❌ ' + (data.error || 'Invio non riuscito'); return; }

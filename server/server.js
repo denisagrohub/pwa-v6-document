@@ -399,7 +399,7 @@ async function handleAppInvite(req, res) {
   inviteStore.save(minted.jti, v.bytes, minted.exp);
   /* Base per l'assemblaggio del documento finale (Fase B): il PDF inviato e'
    * lo stesso per tutti gli inviti dello stesso documento (stesso sha256). */
-  signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp, { name: pdfName, totale: v.signers });
+  signedStore.putBase(payload.pdfSha256.toLowerCase(), v.bytes, minted.exp, { name: pdfName, totale: v.signers, codice: String((payload && payload.codice) || '').trim().slice(0, 80) });
   salvaDocFirmato(payload.pdfSha256.toLowerCase());
   persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), v.bytes);
   const mailOptions = {
@@ -514,7 +514,7 @@ async function handleChatDocumentiInvia(req, res) {
   if (!bytes || !bytes.length) {
     return sendJson(res, 400, { ok: false, error: 'PDF mancante o non valido' });
   }
-  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti });
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, codice: payload && payload.codice, parti });
   if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
   /* S3: l'invio alla firma resta tracciato. */
   chatMod.scriviAudit(process.env, 'documenti', chk.utente, 'Documento inviato alla firma: ' + esito.nome + ' per ' + esito.totale + ' parti (' + parti.map((p) => p.email).join(', ') + ') (' + modalita + ')').catch(() => null);
@@ -525,7 +525,7 @@ async function handleChatDocumentiInvia(req, res) {
  * aziendale): un invito per parte in ordine di firma, email con avviso di
  * sequenza, archivio firmati collegato per il gate d'ordine. Parti[0] apre,
  * l'ultima chiude; con una sola parte e' il classico invito singolo. */
-async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, parti, revisione }) {
+async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, codice, parti, revisione }) {
   const nome = invite.safePdfFilename(String(nomeRichiesto || 'documento.pdf'));
   const giorni = Math.min(Math.max(Number(giorniRichiesti) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
   const notaSicura = String(nota || '').slice(0, invite.NOTE_MAX);
@@ -563,7 +563,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
       fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
     } catch (_) { /* best-effort: resta la RAM */ }
   }
-  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale, revisione });
+  signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale, revisione, codice: String(codice || '').trim().slice(0, 80) });
   for (const inv of inviti) {
     try {
       const info = await sendEmail({
@@ -1980,7 +1980,7 @@ async function handleSaasCreate(req, res) {
    * restano separati). Il menu usa invece l'impronta pura. */
   const envIdPre = crypto.randomBytes(8).toString('hex');
   const docChiave = v.docSha256 + '|v6env' + envIdPre;
-  signedStore.putBase(docChiave, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale });
+  signedStore.putBase(docChiave, v.bytes, Date.now() + v.days * 86400000, { name: v.name, totale, codice: v.codice });
   salvaDocFirmato(docChiave);
   /* I bytes dell'invito devono stare in RAM e su disco sotto il jti vero di
    * OGNI firmatario: il vecchio fallback scriveva solo il primo token, sotto
@@ -2306,7 +2306,7 @@ async function handleGestioneDocumentiInvia(req, res) {
       revisione = mod.revisione;
     }
   }
-  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, parti, revisione });
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, codice: payload && payload.codice, parti, revisione });
   if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
   /* Le firme dal menu entrano nel registro SaaS con partnerId sintetico
    * dell'azienda: cosi' consumano la stessa quota delle chiavi API. */
@@ -2684,7 +2684,8 @@ async function assembleFinalInPool(docSha, docName) {
       docName: docName || 'documento',
       firmatari: signedStore.signers(docSha),
       eventi: eventStore.list(docSha),
-      revisione: (signedStore.meta(docSha) || {}).revisione || null
+      revisione: (signedStore.meta(docSha) || {}).revisione || null,
+      codice: (signedStore.meta(docSha) || {}).codice || ''
     });
   } catch (err) {
     if (/Cannot find module/i.test(err.message) && /pdf-lib/.test(err.message)) {
@@ -2841,6 +2842,8 @@ async function assembleFinal(docSha, docName) {
     line('Emesso il ' + issued + ' (UTC) dal server V6', font, 8, rgb(0.42, 0.48, 0.45));
     y -= 8;
     line('Documento: ' + docName, bold, 10);
+    const metaCert = signedStore.meta(docSha) || {};
+    if (metaCert.codice) line('Codice documento/contratto: ' + metaCert.codice, bold, 10);
     line('SHA-256 firmato: ' + signedSha, font, 7.5);
     line('Firmatari (' + events.length + '):', bold, 10);
     for (const ev of events) {

@@ -424,6 +424,7 @@ function validateEnvelopeInput(raw) {
     callbackUrl,
     idempotencyKey,
     sendInvites: raw.sendInvites === true,
+    codice: String(raw.codice || '').trim().slice(0, 80),
     parti: conLavoro.length ? parti : null
   };
 }
