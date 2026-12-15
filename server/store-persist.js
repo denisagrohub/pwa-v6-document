@@ -20,9 +20,29 @@ const mirror = require('./store-mirror.js');
 
 let dirPronta = '';
 
+/* Verifica che la directory sia davvero scrivibile: su Render free una
+ * V6_DATA_DIR tipo /data (senza disco montato) esiste solo come idea: mkdir
+ * sulla root fallisce con EACCES e ogni scrittura fallirebbe in silenzio. */
+function scrivibile(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const prova = path.join(dir, '.v6-test-scrittura');
+    fs.writeFileSync(prova, 'ok');
+    fs.unlinkSync(prova);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function dataDir() {
-  const dir = String(process.env.V6_DATA_DIR || '').trim() || os.tmpdir();
+  let dir = String(process.env.V6_DATA_DIR || '').trim() || os.tmpdir();
   if (dirPronta !== dir) {
+    if (!scrivibile(dir)) {
+      const alternativa = path.join(os.tmpdir(), 'v6-dati');
+      console.error('V6_DATA_DIR "' + dir + '" non scrivibile: uso "' + alternativa + '" (la durabilita\u2019 resta garantita dal mirror Supabase)');
+      dir = alternativa;
+    }
     try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { /* la scrittura fallira' e viene ignorata */ }
     dirPronta = dir;
   }

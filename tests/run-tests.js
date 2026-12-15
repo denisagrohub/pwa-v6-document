@@ -1271,6 +1271,19 @@ const legacyPath = require('path').join(require('os').tmpdir(), 'v6-legacy-test.
 require('fs').writeFileSync(legacyPath, JSON.stringify({ legacy: true }));
 ok(persist.leggiJsonConFallback('nuovo-non-presente.json', legacyPath).legacy === true, 'persist: migrazione legge i dati scritti prima del passaggio al disco persistente');
 
+/* V6_DATA_DIR non scrivibile (il caso /data su Render senza disco): ripiega
+ * da solo su una directory temporanea scrivibile invece di perdere tutto
+ * in silenzio. Un file esistente al posto della directory fallisce anche
+ * da root: replica il problema su qualunque macchina. */
+const dirBuona = persist.dataDir();
+process.env.V6_DATA_DIR = legacyPdfPath;
+const dirRipiego = persist.dataDir();
+ok(dirRipiego === require('path').join(require('os').tmpdir(), 'v6-dati'), 'persist: V6_DATA_DIR non scrivibile -> ripiego su /tmp/v6-dati');
+ok(persist.salvaJsonAtomico('test-ripiego.json', { ripiego: true }) && persist.leggiJson('test-ripiego.json').ripiego === true, 'persist: la scrittura funziona nella directory di ripiego');
+process.env.V6_DATA_DIR = persistDir;
+ok(persist.dataDir() === persistDir, 'persist: tornata la V6_DATA_DIR valida si continua a usarla');
+void dirBuona;
+
 /* Envelope: serialize/hydrate con token e link (i link restano validi) */
 const envClock = T0;
 const envStoreA = saas.createEnvelopeStore(() => envClock);
