@@ -1504,6 +1504,18 @@ ok(sendMod.destinatariAmmessi(['firma@esempio.it '], invAuth.ammessi), 'send: sp
 const invScaduto = invite.mintInviteToken({ secret: SEND_SEGRETO, doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 1, now: T0 });
 ok(!sendMod.verifySendAuth({ token: invScaduto.token }, SEND_SEGRETO, 'admin@v6.it').ok, 'send: token invito scaduto rifiutato');
 
+/* Allegati per il trasporto Brevo: la prova .ots del firmatario non e' tra i
+ * formati accettati dall'API e senza filtro Brevo rifiuta TUTTA la email. */
+const split = sendMod.allegatiPerBrevo([
+  { filename: 'documento-firmato.pdf', content: 'AAA' },
+  { filename: 'documento-firmato.ots', content: 'BBB' },
+  { filename: 'nota.TXT', content: 'CCC' },
+  { filename: 'archivio.bin', content: 'DDD' }
+]);
+ok(split.ok.length === 2 && split.ok[0].filename === 'documento-firmato.pdf' && split.ok[1].filename === 'nota.TXT', 'send: Brevo tiene pdf e txt (case-insensitive)');
+ok(split.scartati.length === 2 && split.scartati[0].filename === 'documento-firmato.ots' && split.scartati[1].filename === 'archivio.bin', 'send: Brevo scarta .ots ed estensioni fuori lista');
+ok(sendMod.allegatiPerBrevo([]).scartati.length === 0 && sendMod.allegatiPerBrevo(undefined).ok.length === 0, 'send: nessun allegato -> nessuno scartato');
+
 /* Rate limit per IP */
 let sendClock = T0;
 const limiter = sendMod.createSendLimiter(() => sendClock);

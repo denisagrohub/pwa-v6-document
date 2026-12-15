@@ -4754,8 +4754,17 @@ const transporter = nodemailer.createTransport({
 /* Contatori email per la console di amministrazione: il trasporto puo' fallire
  * (Brevo giu', SMTP irraggiungibile) e senza contatori l'errore resta solo nei log. */
 const emailStats = { inviate: 0, errori: 0, ultimoErrore: null, ultimoErroreIl: null };
+/* Formati che l'API Brevo accetta come allegato: il filtro vive in app-send.js
+ * (allegatiPerBrevo) ed e' testato nella suite. Via SMTP classico i file
+ * restano tutti. */
 async function sendEmailInvio(mail) {
   if (!BREVO_API_KEY) return transporter.sendMail(mail);
+  const brevoMail = Object.assign({}, mail);
+  const { ok: allegatiOk, scartati } = sendMod.allegatiPerBrevo(brevoMail.attachments);
+  if (scartati.length) {
+    console.warn('Email via Brevo: allegati in formato non supportato scartati (' + scartati.map((a) => a.filename).join(', ') + ') — il resto del messaggio parte uguale');
+    brevoMail.attachments = allegatiOk;
+  }
   const bareEmail = (s) => {
     const m = /<([^>]+)>/.exec(String(s || ''));
     return (m ? m[1] : String(s || '')).trim();
@@ -4767,7 +4776,7 @@ async function sendEmailInvio(mail) {
     textContent: String(mail.text || '')
   };
   if (mail.html) body.htmlContent = String(mail.html);
-  const attachment = (mail.attachments || []).map((a) => ({
+  const attachment = (brevoMail.attachments || []).map((a) => ({
     name: String(a.filename || 'allegato'),
     content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : String(a.content)
   }));

@@ -70,10 +70,32 @@ function destinatariAmmessi(to, ammessi) {
   return Array.isArray(to) && to.every((e) => ammessi.has(String(e || '').trim().toLowerCase()));
 }
 
+/* Formati che l'API Brevo accetta come allegato (documento ufficiale): tutto
+ * il resto — tipicamente la prova OpenTimestamps .ots del firmatario — viene
+ * scartato prima dell'invio, altrimenti Brevo rifiuta TUTTA la email con
+ * 400 "Unsupported file format" e il firmatario vede un 502 anche se il PDF
+ * era perfetto. Via SMTP classico i file restano tutti. */
+const BREVO_ALLEGATI_OK = new Set(['aif', 'aiff', 'avi', 'csv', 'doc', 'docx', 'epub', 'ics', 'gif', 'jpg', 'jpeg', 'key', 'mp3', 'mp4', 'mov', 'odp', 'ods', 'odt', 'pages', 'pdf', 'png', 'ppt', 'pptx', 'tif', 'tiff', 'txt', 'wav', 'xls', 'xlsx', 'zip']);
+
+/* Divide gli allegati di una email in quelli che Brevo accetta e quelli che
+ * va scartare: { ok, scartati }. Senza allegati o senza estensione nota la
+ * decisione resta conservativa (scarto solo se estensione fuori lista). */
+function allegatiPerBrevo(attachments) {
+  const lista = Array.isArray(attachments) ? attachments : [];
+  const ok = [];
+  const scartati = [];
+  for (const a of lista) {
+    const est = (/\.([a-z0-9]+)$/i.exec(String((a && a.filename) || '')) || [])[1] || '';
+    (BREVO_ALLEGATI_OK.has(est.toLowerCase()) ? ok : scartati).push(a);
+  }
+  return { ok, scartati };
+}
+
 module.exports = {
   SEND_WINDOW_MS,
   SEND_MAX,
   createSendLimiter,
   verifySendAuth,
-  destinatariAmmessi
+  destinatariAmmessi,
+  allegatiPerBrevo
 };
