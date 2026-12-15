@@ -2489,6 +2489,18 @@ const mirrorAsync = (async () => {
   await mirror.attesa();
   ok(!oggetti.has('v6-test-mirror.json'), 'mirror: la rimozione locale propaga la cancellazione sul bucket');
 
+  /* Diagnostica: con un bucket irraggiungibile l'idratazione conta l'errore e
+   * riporta il motivo (serve su Render per capire un mirror muto). */
+  const urlBuona = process.env.V6_MIRROR_URL;
+  const srvMorto = http.createServer(() => {});
+  await new Promise((r) => srvMorto.listen(0, '127.0.0.1', r));
+  const portaMorta = srvMorto.address().port;
+  srvMorto.close();
+  process.env.V6_MIRROR_URL = 'http://127.0.0.1:' + portaMorta;
+  const esitoMorto = await mirror.idrata(fs.mkdtempSync(path.join(os.tmpdir(), 'v6-mirror-morto-')));
+  ok(esitoMorto.errori === 1 && esitoMorto.motivi.length >= 1, 'mirror: idratazione su bucket irraggiungibile conta 1 errore con motivo');
+  process.env.V6_MIRROR_URL = urlBuona;
+
   /* Env rimosse: il mirror torna inattivo (nessuna chiamata al finto bucket). */
   if (encPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encPre;
   if (dirPre === undefined) delete process.env.V6_DATA_DIR; else process.env.V6_DATA_DIR = dirPre;

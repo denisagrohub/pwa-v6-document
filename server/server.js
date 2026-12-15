@@ -5365,7 +5365,7 @@ const server = http.createServer((req, res) => {
         mirror.idrata(persist.dataDir()),
         new Promise((r) => setTimeout(() => r(null), 20000))
       ]);
-      if (esito) console.log('Mirror Supabase: ' + esito.scaricati + ' file idratati, ' + esito.presenti + " gia' in locale, " + esito.errori + ' errori');
+      if (esito) console.log('Mirror Supabase: ' + esito.scaricati + ' file idratati, ' + esito.presenti + " gia' in locale, " + esito.errori + ' errori' + ' (bucket "' + (esito.bucket || '?') + '" su ' + (esito.host || '?') + ')' + (Array.isArray(esito.motivi) && esito.motivi.length ? ' — motivi: ' + esito.motivi.join('; ') : ''));
       else console.error('Mirror Supabase: idratazione lenta, si prosegue senza attendere');
     } catch (err) {
       console.error('Mirror Supabase: idratazione fallita:', err && err.message ? err.message : err);

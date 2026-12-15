@@ -40,6 +40,10 @@ function sanifica(nome) {
   return String(nome || '').replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
+function hostDaUrl(u) {
+  try { return new URL(u).host; } catch (_) { return '(URL non valida)'; }
+}
+
 function segnale(ms) {
   try { return AbortSignal.timeout(ms || 20000); } catch (_) { return undefined; }
 }
@@ -50,6 +54,8 @@ function segnale(ms) {
 const attivi = new Map();
 const inCoda = new Map();
 const ultimoAvviso = new Map();
+
+let primoUploadLoggato = false;
 
 async function carica(cfg, nome) {
   for (;;) {
@@ -64,6 +70,10 @@ async function carica(cfg, nome) {
         signal: segnale()
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!primoUploadLoggato) {
+        primoUploadLoggato = true;
+        console.log('Mirror Supabase: primo upload riuscito (' + nome + ') sul bucket "' + cfg.bucket + '" di ' + hostDaUrl(cfg.url));
+      }
     } catch (err) {
       /* Mirror best-effort: il disco resta la fonte di verita', ma un
        * fallimento silenzioso non e' accettabile in produzione: si avvisa
@@ -107,8 +117,10 @@ function rimuovi(nome) {
  * gia' presenti non vengono toccati (il disco ha sempre l'ultima scrittura). */
 async function idrata(dir) {
   const cfg = config();
-  const esito = { attivo: !!cfg, elencati: 0, scaricati: 0, presenti: 0, errori: 0 };
+  const esito = { attivo: !!cfg, elencati: 0, scaricati: 0, presenti: 0, errori: 0, motivi: [] };
   if (!cfg) return esito;
+  esito.bucket = cfg.bucket;
+  esito.host = hostDaUrl(cfg.url);
   try {
     fs.mkdirSync(dir, { recursive: true });
     const risp = await fetch(cfg.url + '/storage/v1/object/list/' + cfg.bucket, {
@@ -117,7 +129,7 @@ async function idrata(dir) {
       body: JSON.stringify({ prefix: '', limit: 1000, offset: 0 }),
       signal: segnale()
     });
-    if (!risp.ok) { esito.errori++; return esito; }
+    if (!risp.ok) { esito.errori++; esito.motivi.push('lista HTTP ' + risp.status); return esito; }
     const oggetti = await risp.json();
     for (const o of (Array.isArray(oggetti) ? oggetti : [])) {
       const nome = o && typeof o.name === 'string' ? o.name : '';
@@ -127,15 +139,15 @@ async function idrata(dir) {
       if (fs.existsSync(dest)) { esito.presenti++; continue; }
       try {
         const f = await fetch(cfg.base + nome, { headers: { 'Authorization': 'Bearer ' + cfg.key }, signal: segnale(30000) });
-        if (!f.ok) { esito.errori++; continue; }
+        if (!f.ok) { esito.errori++; esito.motivi.push(nome + ': HTTP ' + f.status); continue; }
         const buf = Buffer.from(await f.arrayBuffer());
         const tmp = dest + '.tmp-mirror';
         fs.writeFileSync(tmp, buf);
         fs.renameSync(tmp, dest);
         esito.scaricati++;
-      } catch (_) { esito.errori++; }
+      } catch (err) { esito.errori++; esito.motivi.push(nome + ': ' + (err && err.message ? err.message : err)); }
     }
-  } catch (_) { esito.errori++; }
+  } catch (err) { esito.errori++; esito.motivi.push(err && err.message ? err.message : err); }
   return esito;
 }
 
