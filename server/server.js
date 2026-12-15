@@ -872,11 +872,36 @@ async function handleGestioneOsservabilita(req, res) {
       ultimaAttivita: envs.length ? Math.max.apply(null, envs.map((e) => e.createdAt)) : null
     };
   });
+  const giaViste = new Set(aziende.map((a) => a.partnerId));
+  /* L'azienda titolare dell'istanza (APP_LOGIN_EMAIL) non e' un partner SaaS
+   * e non ha una registrazione self-service, ma le envelope inviate dal menu
+   * della dashboard contano nel suo partnerId sintetico 'azienda:<email>':
+   * senza questa riga la pagina non mostrava mai la propria azienda. */
+  const emailTitolare = APP_LOGIN_EMAIL ? String(APP_LOGIN_EMAIL).trim().toLowerCase() : '';
+  if (emailTitolare) {
+    const pidTitolare = partnerIdAzienda(emailTitolare);
+    const impTitolare = impostazioniDi(emailTitolare);
+    const regTitolare = emailRegistrata(emailTitolare);
+    const envsTitolare = saasEnvelopes.list(pidTitolare);
+    aziende.push({
+      partnerId: pidTitolare,
+      azienda: (impTitolare && impTitolare.nome) || (regTitolare && regTitolare.azienda) || emailTitolare,
+      email: emailTitolare,
+      piano: 'titolare',
+      stato: 'attiva',
+      creatoIl: null,
+      webhook: false,
+      envelopeTotali: envsTitolare.length,
+      envelope7gg: envsTitolare.filter((e) => e.createdAt >= ora - 7 * 86400000).length,
+      envelopeComplete: envsTitolare.filter((e) => e.status === 'completa').length,
+      ultimaAttivita: envsTitolare.length ? Math.max.apply(null, envsTitolare.map((e) => e.createdAt)) : null
+    });
+    giaViste.add(pidTitolare);
+  }
   /* I partner configurati solo da variabile d'ambiente (V6_SAS_PARTNERS)
    * autenticano e firmano senza avere una registrazione self-service: senza
    * questa riga la pagina "Aziende registrate" risultava vuota pur con
    * aziende attive. Compaiono col loro partnerId come nome. */
-  const giaViste = new Set(aziende.map((a) => a.partnerId));
   for (const p of saasPartners.lista()) {
     if (!p.fromEnv || giaViste.has(p.id)) continue;
     const envs = saasEnvelopes.list(p.id);
@@ -892,6 +917,30 @@ async function handleGestioneOsservabilita(req, res) {
       envelope7gg: envs.filter((e) => e.createdAt >= ora - 7 * 86400000).length,
       envelopeComplete: envs.filter((e) => e.status === 'completa').length,
       ultimaAttivita: envs.length ? Math.max.apply(null, envs.map((e) => e.createdAt)) : null
+    });
+    giaViste.add(p.id);
+  }
+  /* Le aziende iscritte ad Attend as a service vivono in un registro separato
+   * (server-attend.js): senza questa fonte la pagina mostrava solo le
+   * registrazioni Sign e le aziende iscritte dalla landing Attend (con la
+   * loro email) restavano invisibili. Le sessioni Attend non sono envelope:
+   * i contatori restano a zero qui. */
+  for (const p of attendSrv.partnerLista()) {
+    if (giaViste.has(p.partnerId)) continue;
+    giaViste.add(p.partnerId);
+    aziende.push({
+      partnerId: p.partnerId,
+      azienda: p.azienda,
+      email: p.email,
+      piano: p.piano,
+      stato: p.stato,
+      creatoIl: p.createdAt,
+      webhook: p.webhook,
+      origine: 'attend',
+      envelopeTotali: 0,
+      envelope7gg: 0,
+      envelopeComplete: 0,
+      ultimaAttivita: null
     });
   }
   return sendJson(res, 200, {
@@ -5391,6 +5440,33 @@ const server = http.createServer((req, res) => {
   sendJson(res, 405, { error: 'Metodo non consentito' });
 });
 
+/* Ricarica dei dati dopo l'idratazione del mirror Supabase: i negozi si
+ * popolano al load del modulo, ma su Render (senza disco) il mirror scarica
+ * i file DOPO, e senza questo passo i dati resterebbero nei file senza mai
+ * entrare nei negozi (registrazioni Sign, envelope, archivio firmati,
+ * modelli, depositi, sessioni Attend, impostazioni). Tutti gli hydrate sono
+ * idempotenti o ricaricano dal file, che a questo punto dell'avvio e' la
+ * fonte di verita'. */
+function ricaricaDatiDopoMirror() {
+  caricaPartnerRegistrati();
+  caricaEnvelopes();
+  caricaMappaParti();
+  try { caricaArchivioFirmati(); } catch (err) { console.error('Ricarica archivio firmati fallita:', err && err.message ? err.message : err); }
+  depositiStore.hydrate(persist.leggiJson('v6-sign-depositi.json') || []);
+  professionistiStore.hydrate(persist.leggiJson('v6-sign-professionisti.json') || []);
+  richiesteRevisione.hydrate(persist.leggiJson('v6-sign-richieste-revisione.json') || []);
+  caricaModelli();
+  servizioRevisione = persist.leggiJson(SERVIZIO_REVISIONE_FILE) || servizioRevisione;
+  impostazioniAziende = persist.leggiJson(IMPOSTAZIONI_FILE) || impostazioniAziende;
+  impostazioniSistema = persist.leggiJson(SISTEMA_FILE) || impostazioniSistema;
+  const ep = Number(persist.leggiJson(SESSION_EPOCH_FILE) && persist.leggiJson(SESSION_EPOCH_FILE).ep) || 0;
+  if (ep > sessionEpoch) sessionEpoch = ep;
+  let totp = persist.leggiJsonCifrato(TOTP_UTENTI_FILE, null);
+  if (totp && typeof totp === 'object') totpUtenti = totp;
+  try { attendSrv.ricaricaDati(); } catch (err) { console.error('Ricarica dati Attend fallita:', err && err.message ? err.message : err); }
+  console.log('Dati ricaricati dopo mirror: ' + saasRegistrazioni.list().length + ' registrazioni Sign, ' + attendSrv.partnerLista().length + ' partner Attend, ' + signedStore.sizes().docs + ' documenti firmati, ' + modelStore.list().length + ' modelli');
+}
+
 /* Durabilita': prima di accettare richieste idratiamo i dati dal mirror
  * Supabase (se configurato con V6_MIRROR_URL/V6_MIRROR_KEY). Un redeploy di
  * Render riparte con /data vuoto: senza questo passo perderebbe
@@ -5409,6 +5485,10 @@ const server = http.createServer((req, res) => {
       console.error('Mirror Supabase: idratazione fallita:', err && err.message ? err.message : err);
     }
   }
+  /* I negozi si caricano al load del modulo, prima che il mirror scarichi i
+   * file: dopo l'idratazione vanno ricaricati, altrimenti su Render i dati
+   * del bucket resterebbero nei file senza mai entrare nei negozi. */
+  ricaricaDatiDopoMirror();
   server.listen(PORT, () => {
     console.log(`PDF Compilatore server attivo su http://localhost:${PORT}`);
   });
