@@ -4950,7 +4950,11 @@ async function handleSend(req, res) {
     console.log(`Email inviata a ${to}: ${info.messageId} (${attachments.length} allegati, scope ${authz.scope})`);
     sendJson(res, 200, { ok: true, messageId: info.messageId });
   } catch (err) {
-    console.error('Invio fallito:', err.message);
+    /* Il motivo reale (es. rifiuto Brevo con limite dimensioni) resta nei log
+     * insieme al peso degli allegati: e' la stessa causa che il client ora
+     * mostra nell'errore d'invio. */
+    const pesi = attachments.map((a) => (a.filename || 'allegato') + ': ' + Math.round(String(a.content || '').length * 3 / 4 / 1024) + ' KB').join(', ');
+    console.error('Invio fallito:', err.message, '(allegati: ' + pesi + ')');
     sendJson(res, 502, { error: 'Invio SMTP fallito: ' + err.message });
   }
 }
