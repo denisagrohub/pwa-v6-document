@@ -47,6 +47,31 @@ const SEQ_MAX = 20;
 const SIGNS_MAX = 10;
 const PNG_MAX_BYTES = 3 * 1024 * 1024;
 const ID_MAX_LOCAL = 120;
+const FIRME_PAGE_MAX = 5000;
+const FIRME_COORD_MAX = 5000;
+
+/* Normalizza l'array di aree firma posizionate dal mittente su PDF senza campi form:
+ * ogni area e' { p, x, y, w, h } con p = indice pagina 0-based e coordinate in punti
+ * PDF (origine in basso-sinistra, come pdf-lib). Scarta le aree non valide e il resto
+ * oltre SIGNS_MAX; arrotonda a 0.1 per payload compatti. Ritorna sempre un array. */
+function normalizzaFirme(input) {
+  const out = [];
+  if (!Array.isArray(input)) return out;
+  for (const f of input) {
+    if (out.length >= SIGNS_MAX) break;
+    if (!f || typeof f !== 'object' || Array.isArray(f)) continue;
+    const p = f.p;
+    if (!Number.isInteger(p) || p < 0 || p > FIRME_PAGE_MAX) continue;
+    const vals = [f.x, f.y, f.w, f.h].map(Number);
+    if (vals.some((v) => !Number.isFinite(v))) continue;
+    const [x, y, w, h] = vals;
+    if (Math.abs(x) > FIRME_COORD_MAX || Math.abs(y) > FIRME_COORD_MAX) continue;
+    if (w <= 0 || w > FIRME_COORD_MAX || h <= 0 || h > FIRME_COORD_MAX) continue;
+    const arrotonda = (v) => Math.round(v * 10) / 10;
+    out.push({ p, x: arrotonda(x), y: arrotonda(y), w: arrotonda(w), h: arrotonda(h) });
+  }
+  return out;
+}
 
 /* Conia il token invito: payload { typ, jti, doc, name, to, fields, iat, exp } firmato
  * con APP_TOKEN_SECRET (lo stesso segreto dei token di accesso). Nessun database.
@@ -68,6 +93,8 @@ function mintInviteToken(opts) {
     iat: t,
     exp
   };
+  const firme = normalizzaFirme(opts.firme);
+  if (firme.length) payload.firme = firme;
   if (opts.requireIdentity) payload.idauth = true;
   if (opts.neg) payload.neg = true;
   if (Number.isInteger(opts.seq) && opts.seq > 1) payload.seq = Math.min(opts.seq, SEQ_MAX);
@@ -1085,6 +1112,7 @@ module.exports = {
   PDF_MAX_BYTES,
   TOKEN_TYPE,
   SEQ_MAX,
+  SIGNS_MAX,
   createAuthFlowStore,
   createEventStore,
   createIdentityStore,
@@ -1107,6 +1135,7 @@ module.exports = {
   inviteEmailText,
   inviteLink,
   mintInviteToken,
+  normalizzaFirme,
   safePdfFilename,
   sanitizeEventInput,
   sanitizeIdentityAttestation,

@@ -843,6 +843,31 @@ const fPay2 = JSON.parse(Buffer.from(fMint2.token.split('.')[0], 'base64url').to
 ok(fPay2.seq === undefined && fPay2.signers === undefined && fPay2.neg === undefined, 'mint: primo firmatario senza flag extra');
 ok(invite.verifyInviteToken(fMint.token, 'segreto-di-test', T0).ok, 'mint: token con seq resta valido alla verifica');
 
+/* Aree firma posizionate dal mittente (PDF senza campi form): payload.firme */
+const firmeBuone = [
+  { p: 5, x: 100.44, y: 300.55, w: 180, h: 54 },
+  { p: 0, x: 0, y: 0, w: 1, h: 1 }
+];
+const fmMint = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, now: T0, firme: firmeBuone });
+const fmPay = JSON.parse(Buffer.from(fmMint.token.split('.')[0], 'base64url').toString('utf8'));
+ok(Array.isArray(fmPay.firme) && fmPay.firme.length === 2, 'firme: aree valide nel payload del token');
+ok(fmPay.firme[0].x === 100.4 && fmPay.firme[0].y === 300.6, 'firme: coordinate arrotondate a 0.1');
+ok(invite.verifyInviteToken(fmMint.token, 'segreto-di-test', T0 + 1000).payload.firme.length === 2, 'firme: verify restituisce le aree nel payload');
+const fmMintSenza = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, now: T0 });
+ok(JSON.parse(Buffer.from(fmMintSenza.token.split('.')[0], 'base64url').toString('utf8')).firme === undefined, 'firme: payload senza firme quando non richieste');
+ok(invite.normalizzaFirme(undefined).length === 0, 'firme: input assente \u2192 array vuoto');
+ok(invite.normalizzaFirme('no').length === 0, 'firme: input non array \u2192 array vuoto');
+ok(invite.normalizzaFirme([{ p: -1, x: 10, y: 10, w: 50, h: 20 }]).length === 0, 'firme: pagina negativa scartata');
+ok(invite.normalizzaFirme([{ p: 1.5, x: 10, y: 10, w: 50, h: 20 }]).length === 0, 'firme: pagina non intera scartata');
+ok(invite.normalizzaFirme([{ p: 6000, x: 10, y: 10, w: 50, h: 20 }]).length === 0, 'firme: pagina oltre il limite scartata');
+ok(invite.normalizzaFirme([{ p: 1, x: Infinity, y: 10, w: 50, h: 20 }]).length === 0, 'firme: coordinata non finita scartata');
+ok(invite.normalizzaFirme([{ p: 1, x: 10, y: 10, w: 0, h: 20 }]).length === 0, 'firme: larghezza nulla scartata');
+ok(invite.normalizzaFirme([{ p: 1, x: 10, y: 10, w: 50, h: -5 }]).length === 0, 'firme: altezza negativa scartata');
+ok(invite.normalizzaFirme([{ p: 1, x: 10, y: 10, w: 6000, h: 20 }]).length === 0, 'firme: dimensione oltre il limite scartata');
+ok(invite.normalizzaFirme([{ p: 1, x: 10, y: 10, w: 50, h: 20 }, 'x', null, { p: 2 }]).length === 1, 'firme: elementi non conformi scartati, i validi restano');
+ok(invite.normalizzaFirme(new Array(15).fill(0).map((_, i) => ({ p: i, x: 10, y: 10, w: 50, h: 20 }))).length === 10, 'firme: massimo 10 aree per token');
+ok(invite.SIGNS_MAX === 10, 'firme: SIGNS_MAX resta 10');
+
 /* Validazione input invito con seq/signers */
 const baseInput = { email: 'firma@esempio.it', fields: ['firma'], pdfSha256: DOC_SHA, pdfName: 'Contratto.pdf', pdfBase64: Buffer.from('%PDF-test').toString('base64') };
 ok(invite.validateInviteInput(baseInput).seq === 1, 'invito: seq default 1');

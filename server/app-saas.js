@@ -6,6 +6,7 @@
  * store envelope e firma/verifica webhook sono testabili senza rete. */
 
 const crypto = require('crypto');
+const { normalizzaFirme } = require('./app-invite.js');
 
 const PARTNER_ID_MAX = 64;
 const API_KEY_PREFIX = 'v6sk_';
@@ -307,8 +308,9 @@ function createMappaPartiStore(clock) {
         .filter((x) => typeof x === 'string' && x.trim())
         .map((x) => x.trim().slice(0, 120))
         .slice(0, 60);
-      if (!campi.length) return null;
-      out.push({ campi });
+      const firme = normalizzaFirme(p && p.firme);
+      if (!campi.length && !firme.length) return null;
+      out.push({ campi, firme });
     }
     return out;
   }
@@ -378,11 +380,11 @@ function validateEnvelopeInput(raw) {
       return { ok: false, error: 'Firmatario duplicato: ' + email };
     }
     emails.push(email);
-    parti.push({ email, campi: nomiCampi(s && s.campi) });
+    parti.push({ email, campi: nomiCampi(s && s.campi), firme: normalizzaFirme(s && s.firme) });
   }
-  const conCampi = parti.filter((p) => p.campi.length);
-  if (conCampi.length && conCampi.length !== parti.length) {
-    return { ok: false, error: 'Con le parti di firma (campi) ogni firmatario deve avere i suoi campi' };
+  const conLavoro = parti.filter((p) => p.campi.length || p.firme.length);
+  if (conLavoro.length && conLavoro.length !== parti.length) {
+    return { ok: false, error: 'Con le parti di firma (campi o aree firma) ogni firmatario deve avere il suo lavoro' };
   }
   let bytes = null;
   try {
@@ -422,7 +424,7 @@ function validateEnvelopeInput(raw) {
     callbackUrl,
     idempotencyKey,
     sendInvites: raw.sendInvites === true,
-    parti: conCampi.length ? parti : null
+    parti: conLavoro.length ? parti : null
   };
 }
 
