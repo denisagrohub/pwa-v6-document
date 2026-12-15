@@ -572,6 +572,8 @@ function assert(cond, msg) {
   assert(oss.status === 200 && oss.json().ok && Array.isArray(oss.json().aziende)
     && oss.json().aziende.some((a) => a.partnerId === partnerId && a.envelopeTotali >= 2 && a.webhook === true),
     'osservabilita: aziende SaaS con envelope e webhook configurato');
+  assert(oss.json().aziende.some((a) => a.partnerId === 'formanext' && a.piano === 'variabile d\u2019ambiente'),
+    'osservabilita: il partner solo-env (V6_SAS_PARTNERS) compare tra le aziende registrate');
   assert(oss.json().webhook && typeof oss.json().webhook.inCoda === 'number' && typeof oss.json().webhook.consegnati === 'number'
     && oss.json().inviti && typeof oss.json().inviti.docs === 'number'
     && oss.json().storage && typeof oss.json().storage.modelli === 'number' && typeof oss.json().storage.envelope === 'number'

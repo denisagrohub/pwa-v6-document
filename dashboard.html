@@ -733,7 +733,7 @@
     var wrap = $('lista-aziende');
     if (!wrap) return;
     if (!aziende.length) {
-      wrap.innerHTML = '<p class="vuoto">Nessuna azienda registrata al momento: quando un’azienda si iscrive dalla pagina pubblica, compare qui subito.</p>';
+      wrap.innerHTML = '<p class="vuoto">Nessuna azienda registrata al momento: quando un’azienda si iscrive dalla pagina pubblica, compare qui subito. Le aziende configurate con chiavi nelle variabili d’ambiente del servizio (V6_SAS_PARTNERS) compaiono qui con il loro partnerId.</p>';
       return;
     }
     wrap.innerHTML = '';
@@ -742,7 +742,8 @@
       riga.className = 'riga';
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(a.azienda) + '</strong>' +
-        '<span class="dettaglio">' + esc(a.email) + ' · piano ' + esc(a.piano || 'gratuita') + ' · iscritta il ' + (a.creatoIl ? fmtDate(a.creatoIl) : '—') +
+        (a.piano === 'variabile d\u2019ambiente' ? '<span class="badge">env</span>' : '') +
+        '<span class="dettaglio">' + esc(a.email || 'senza email registrata') + ' · piano ' + esc(a.piano || 'gratuita') + ' · iscritta il ' + (a.creatoIl ? fmtDate(a.creatoIl) : '—') +
         (a.webhook ? ' · webhook configurato' : ' · senza webhook') + '</span>' +
         '<span class="dettaglio">Envelope: ' + (a.envelopeTotali || 0) + ' totali, ' + (a.envelope7gg || 0) + ' negli ultimi 7 giorni, ' + (a.envelopeComplete || 0) + ' complete' +
         (a.ultimaAttivita ? ' · ultima attività ' + fmtDate(a.ultimaAttivita) : '') + '</span>' +

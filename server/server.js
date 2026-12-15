@@ -872,6 +872,28 @@ async function handleGestioneOsservabilita(req, res) {
       ultimaAttivita: envs.length ? Math.max.apply(null, envs.map((e) => e.createdAt)) : null
     };
   });
+  /* I partner configurati solo da variabile d'ambiente (V6_SAS_PARTNERS)
+   * autenticano e firmano senza avere una registrazione self-service: senza
+   * questa riga la pagina "Aziende registrate" risultava vuota pur con
+   * aziende attive. Compaiono col loro partnerId come nome. */
+  const giaViste = new Set(aziende.map((a) => a.partnerId));
+  for (const p of saasPartners.lista()) {
+    if (!p.fromEnv || giaViste.has(p.id)) continue;
+    const envs = saasEnvelopes.list(p.id);
+    aziende.push({
+      partnerId: p.id,
+      azienda: p.id,
+      email: '',
+      piano: 'variabile d\u2019ambiente',
+      stato: 'attiva',
+      creatoIl: null,
+      webhook: p.webhook,
+      envelopeTotali: envs.length,
+      envelope7gg: envs.filter((e) => e.createdAt >= ora - 7 * 86400000).length,
+      envelopeComplete: envs.filter((e) => e.status === 'completa').length,
+      ultimaAttivita: envs.length ? Math.max.apply(null, envs.map((e) => e.createdAt)) : null
+    });
+  }
   return sendJson(res, 200, {
     ok: true,
     aziende,
