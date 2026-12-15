@@ -361,7 +361,8 @@ function createSignedStore(clock) {
           aggiuntoIl: rec.addedAt || null,
           scadenza: rec.exp,
           firme: [...rec.byEmail.entries()].map(([email, e]) => ({ email, il: e.at || null })),
-          finale: !!rec.final
+          finale: !!rec.final,
+          tsaOk: !!(rec.final && rec.final.tsa)
         });
       }
       return out.sort((a, b) => (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0));

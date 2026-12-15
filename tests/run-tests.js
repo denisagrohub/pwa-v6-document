@@ -2631,6 +2631,81 @@ const certificatoAsync = (async () => {
     signedSha: sha, eventi: [], tsaInfo: { tsaUrl: 'https://tsa.example' }, tsaNota: { tipo: 'ottenuto', tsaUrl: 'https://tsa.example' }
   });
   ok(doc2.getPageCount() === 2 && /^V6S-/.test(esito2.cid), 'certificato finale: con revisione e timestamp TSA');
+
+  /* QR vero: la matrice disegnata nel PDF deve essere ESATTAMENTE la codifica
+   * del payload (cid + radice del certificato), rigenerata qui con l'encoder
+   * e confrontata rettangolo per rettangolo col contenuto decompresso del
+   * PDF (pdf-lib disegna i rettangoli come percorsi m/l/h/f con cm). */
+  const zlibQ = require('zlib');
+  function estraiRettangoli(bytesPdf) {
+    const raw = bytesPdf.toString('latin1');
+    const out = [];
+    for (const m of raw.matchAll(/stream\r?\n/g)) {
+      const start = m.index + m[0].length;
+      const end = raw.indexOf('endstream', start);
+      if (end < 0) continue;
+      let txt;
+      try { txt = zlibQ.inflateSync(Buffer.from(raw.slice(start, end), 'latin1')).toString('latin1'); } catch (_) { continue; }
+      if (!txt.includes('BT') && !txt.includes(' m ') && !txt.includes('\nm')) continue;
+      const tok = txt.match(/-?[\d.]+|[A-Za-z*']+/g) || [];
+      const stack = [];
+      let tx = 0, ty = 0, cammino = [];
+      let i = 0;
+      while (i < tok.length) {
+        const t = tok[i];
+        if (/^-?[\d.]+$/.test(t)) { i++; continue; }
+        if (t === 'q') { stack.push([tx, ty]); i++; }
+        else if (t === 'Q') { const p = stack.pop(); if (p) { tx = p[0]; ty = p[1]; } i++; }
+        else if (t === 'cm') { for (let k = i - 6; k < i; k++) { /* skip */ } tx += parseFloat(tok[i - 2]); ty += parseFloat(tok[i - 1]); i++; }
+        else if (t === 'm' || t === 'l') { cammino.push([parseFloat(tok[i - 2]) + tx, parseFloat(tok[i - 1]) + ty]); i++; }
+        else if (t === 'h') i++;
+        else if (t === 'f' || t === 'f*' || t === 'B' || t === 'B*') {
+          if (cammino.length) {
+            const xs = cammino.map((p) => p[0]), ys = cammino.map((p) => p[1]);
+            out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+          }
+          cammino = []; i++;
+        }
+        else if (t === 'S' || t === 'n') { cammino = []; i++; }
+        else i++;
+      }
+    }
+    return out;
+  }
+  const qrcodeT = (() => { try { return require(path.join(ROOT, 'qrcode-generator')); } catch (_) { return null; } })();
+  if (qrcodeT) {
+    const bytesQ = Buffer.from(await doc.save());
+    const payloadQ = certificato.qrPayloadFirma(esito.cid, esito.root);
+    ok(payloadQ === 'V6SIGN|' + esito.cid + '|' + esito.root, 'certificato QR: payload testo = V6SIGN|<cid>|<radice>');
+    ok(certificato.qrPayloadDeposito('V6D-20260101-AA', 'a'.repeat(64)).startsWith('V6SIGN-DEP|'), 'certificato QR: payload deposito con prefisso V6SIGN-DEP');
+    ok(certificato.qrPayloadConBase(payloadQ, esito.cid, 'https://sign.esempio.it/') === 'https://sign.esempio.it/verifica/' + esito.cid,
+      'certificato QR: con URL pubblico il QR porta alla pagina /verifica/<cid>');
+    ok(certificato.qrPayloadConBase(payloadQ, esito.cid, '') === payloadQ, 'certificato QR: senza URL pubblico resta il payload testuale');
+    const rett = estraiRettangoli(bytesQ);
+    const quadrati = rett.filter((r) => Math.abs(r.w - r.h) < 0.02 && r.w > 1 && r.w < 5);
+    ok(quadrati.length > 100, 'certificato QR: ' + quadrati.length + ' celle disegnate nel PDF');
+    const cella = quadrati[0].w;
+    const contatore = Math.round(74 / cella);
+    const qrAtteso = qrcodeT(0, 'L');
+    qrAtteso.addData(payloadQ);
+    qrAtteso.make();
+    ok(qrAtteso.getModuleCount() === contatore, 'certificato QR: modulo count disegnato (' + contatore + ') = encoder del payload');
+    const minX = Math.min(...quadrati.map((r) => r.x));
+    const maxY = Math.max(...quadrati.map((r) => r.y + r.h));
+    let mancanti = 0;
+    for (let r = 0; r < contatore; r++) {
+      for (let c = 0; c < contatore; c++) {
+        if (!qrAtteso.isDark(r, c)) continue;
+        const x = minX + c * cella, y = maxY - (r + 1) * cella;
+        if (!quadrati.some((q) => Math.abs(q.x - x) < 0.1 && Math.abs(q.y - y) < 0.1)) mancanti++;
+      }
+    }
+    ok(mancanti === 0, 'certificato QR: la matrice disegnata coincide cella per cella con la codifica del payload (0 mancanti su ' + quadrati.length + ') - non decorativo, decodificabile');
+    const rootRicalcolata = require('crypto').createHash('sha256').update(sha + esito.evHash + esito.issued + esito.cid).digest('hex');
+    ok(rootRicalcolata === esito.root, 'certificato QR: la radice nel payload e la formula dichiarata (sha + hash eventi + emissione + cid)');
+  } else {
+    ok(true, 'qrcode-generator non presente: verifica matrice QR saltata');
+  }
 })();
 
 Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync]).then(() => {

@@ -2786,7 +2786,8 @@ async function assembleFinalInPool(docSha, docName) {
       firmatari: signedStore.signers(docSha),
       eventi: eventStore.list(docSha),
       revisione: (signedStore.meta(docSha) || {}).revisione || null,
-      codice: (signedStore.meta(docSha) || {}).codice || ''
+      codice: (signedStore.meta(docSha) || {}).codice || '',
+      baseUrl: basePubblico()
     });
   } catch (err) {
     if (/Cannot find module/i.test(err.message) && /pdf-lib/.test(err.message)) {
@@ -2806,6 +2807,10 @@ async function assembleFinalInPool(docSha, docName) {
     else if (nota.tipo === 'fallito') console.warn('TSA: richiesta fallita (' + nota.motivo + '), certificato emesso senza timestamp esterno');
     signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
+    salvaCertificatoRilasciato({
+      tipo: 'firma', cid: esito.cid, root: esito.root, issued: esito.issued,
+      docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
+    });
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
       const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
@@ -2962,11 +2967,16 @@ async function assembleFinal(docSha, docName) {
       signedSha,
       eventi: eventStore.list(docSha),
       tsaInfo,
-      tsaNota
+      tsaNota,
+      baseUrl: basePubblico()
     });
     const outBytes = Buffer.from(await doc.save());
     signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
+    salvaCertificatoRilasciato({
+      tipo: 'firma', cid: certificato.cid, root: certificato.root, issued: certificato.issued,
+      docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
+    });
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
       const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
@@ -3351,6 +3361,26 @@ const modelStore = invite.createModelStore();
 function docFileName(doc) {
   return 'v6-sign-doc-' + String(doc).toLowerCase() + '.json';
 }
+/* URL pubblico del servizio (per i QR dei certificati): Render lo espone in
+ * RENDER_EXTERNAL_URL, in alternativa V6_PUBLIC_URL; senza uno dei due il QR
+ * resta col payload testuale. */
+function basePubblico() {
+  return String(process.env.V6_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+}
+
+/* Registro dei certificati rilasciati: un file per cid con i dati che la
+ * pagina pubblica di verifica mostra a chi scansa il QR (numero certificato
+ * e' la capability: chi lo conosce vede i dati, nessuna autenticazione). */
+function certificatoFileName(cid) {
+  return 'v6-sign-cert-' + String(cid).toLowerCase() + '.json';
+}
+function salvaCertificatoRilasciato(rec) {
+  if (!rec || !/^[A-Z0-9-]{8,40}$/.test(String(rec.cid || ''))) return;
+  try { persist.salvaJsonCifrato(certificatoFileName(rec.cid), rec); } catch (err) {
+    console.error('Salvataggio registro certificato fallito:', err && err.message ? err.message : err);
+  }
+}
+
 function salvaDocFirmato(doc) {
   const rec = signedStore.serialize().find((r) => r.doc === String(doc).toLowerCase());
   if (rec) persist.salvaJsonCifrato(docFileName(doc), rec);
@@ -3586,6 +3616,34 @@ async function handleSaasDepositoCertificato(req, res, id) {
   const pdf = await depositiStore.certificato(id);
   if (!pdf) return sendJson(res, 404, { ok: false, error: 'Certificato non disponibile' });
   return sendPdf(res, pdf, 'certificato-' + rec.cid + '.pdf');
+}
+
+/* Verifica pubblica del certificato (il numero di certificato e' la
+ * capability): per i depositi cerca nel registro depositi, per le firme nel
+ * registro dei certificati rilasciati. Risponde senza segreti (niente token
+ * TSA, niente hash di chiavi): la pagina /verifica/<cid> confronta poi l'
+ * impronta del file sul dispositivo di chi verifica. */
+function handleVerificaCertificato(req, res, cid) {
+  const id = String(cid || '').trim();
+  if (!/^[A-Za-z0-9-]{6,40}$/.test(id)) return sendJson(res, 400, { ok: false, error: 'Numero certificato non valido' });
+  const dep = depositiStore.lista().find((d) => d.cid === id);
+  if (dep) {
+    return sendJson(res, 200, {
+      ok: true, tipo: 'deposito', cid: id,
+      nome: dep.nome, azienda: dep.azienda || dep.tenant || '',
+      data: dep.depositatoAt, hash: dep.sha256,
+      tsa: dep.tsa || null, catena: dep.catena || null
+    });
+  }
+  const rec = persist.leggiJsonCifrato(certificatoFileName(id), null);
+  if (!rec || rec.tipo !== 'firma') return sendJson(res, 404, { ok: false, error: 'Certificato non trovato: controlla il numero nel QR' });
+  return sendJson(res, 200, {
+    ok: true, tipo: 'firma', cid: id,
+    nome: rec.nome || 'documento',
+    data: rec.issued || null, hash: rec.docSha || '',
+    root: rec.root || '',
+    tsa: rec.tsa && rec.tsa.tsr ? { ok: true, tsaUrl: rec.tsa.tsaUrl, at: rec.tsa.at } : null
+  });
 }
 
 function partnerDiEmailDepositi(mail) {
@@ -4920,6 +4978,7 @@ function serveStatic(req, res) {
   if (urlPath === '/') urlPath = '/index.html';
   if (urlPath === '/myv6sign') urlPath = '/myv6sign.html';
   if (urlPath === '/dashboard') urlPath = '/dashboard.html';
+  if (urlPath === '/verifica' || urlPath.startsWith('/verifica/')) urlPath = '/verifica.html';
   const filePath = path.normalize(path.join(STATIC_DIR, urlPath));
   if (!filePath.startsWith(STATIC_DIR)) {
     return sendJson(res, 403, { error: 'Percorso non consentito' });
@@ -5372,6 +5431,8 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/saas/v1/pdf/parti' && (req.method === 'POST' || req.method === 'GET')) {
     return handleSaasPdfParti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  const verificaCert = /^\/api\/verifica\/([A-Za-z0-9-]{6,40})$/.exec(pathname);
+  if (verificaCert && req.method === 'GET') return handleVerificaCertificato(req, res, verificaCert[1]);
   if (req.method === 'POST' && pathname === '/api/saas/v1/depositi') {
     return handleSaasDepositoCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }

@@ -512,7 +512,8 @@
     return '<div class="kpi ' + (classe || '') + '"><strong>' + esc(valore) + '</strong><span>' + esc(etichetta) + '</span></div>';
   }
   function badgeStatoDocumento(d) {
-    if (d.finale) return '<span class="badge ok">✅ Firma completa</span>';
+    if (d.finale) return '<span class="badge ok">✅ Firma completa</span>' +
+      (d.tsaOk === false ? ' <span class="badge warn">⚠️ Marca temporale assente</span>' : '');
     var ora = Date.now();
     if (d.scadenza && d.scadenza < ora) return '<span class="badge err">⏰ Scaduto</span>';
     if (d.scadenza && d.scadenza - ora < 48 * 3600000) return '<span class="badge warn">Scade tra poco</span>';
@@ -1368,7 +1369,7 @@
         (!TENANT && d.azienda ? '<span class="dettaglio">Azienda: ' + esc(d.azienda) + '</span>' : '') +
         '</div>' +
         '<div class="azioni">' +
-        (d.tsa && d.tsa.ok ? '<span class="dettaglio">\u23f1\ufe0f Data certa (TSA)</span>' : '<span class="dettaglio">Data del registro</span>') +
+        (d.tsa && d.tsa.ok ? '<span class="dettaglio">\u23f1\ufe0f Marca temporale ottenuta · data certa</span>' : '<span class="dettaglio">\u26a0\ufe0f Marca temporale assente · data del registro</span>') +
         '<button class="btn mini ghost" type="button" data-dep="documento">\U0001f4c4 Documento</button>' +
         '<button class="btn mini" type="button" data-dep="certificato">\U0001f4dc Certificato</button>' +
         '</div>';

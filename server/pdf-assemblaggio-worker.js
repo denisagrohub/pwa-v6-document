@@ -82,10 +82,11 @@ const certificatoPagina = require('./certificato-pagina.js');
       signedSha,
       eventi: job.eventi || [],
       tsaInfo,
-      tsaNota
+      tsaNota,
+      baseUrl: job.baseUrl || ''
     });
     const outBytes = Buffer.from(await doc.save());
-    parentPort.postMessage({ id: job.id, ok: true, esito: { outBytes, cid: certificato.cid, tsaInfo, tsaNota } });
+    parentPort.postMessage({ id: job.id, ok: true, esito: { outBytes, cid: certificato.cid, root: certificato.root, issued: certificato.issued, tsaInfo, tsaNota } });
   } catch (err) {
     parentPort.postMessage({ id: job.id, ok: false, error: (err && err.message) || 'errore assemblaggio' });
   }

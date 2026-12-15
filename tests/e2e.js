@@ -157,7 +157,8 @@ function assert(cond, msg) {
     'il parere resta sul modello revisionato: il nuovo byte deve ripartire da bozza');
 
   const docs = await req('GET', '/api/app/gestione/documenti', null, tok);
-  assert(docs.status === 200 && Array.isArray(docs.json().documenti), 'lista documenti -> array');
+  assert(docs.status === 200 && Array.isArray(docs.json().documenti) && docs.json().documenti.every((d) => typeof d.tsaOk === 'boolean'),
+    'lista documenti -> array con lo stato della marca temporale (tsaOk)');
   const fin404 = await req('GET', '/api/app/gestione/documenti/' + 'f'.repeat(64) + '/final', null, tok);
   assert(fin404.status === 404, 'finale di sha sconosciuto -> 404');
 
@@ -522,6 +523,20 @@ function assert(cond, msg) {
     'deposito: certificato PDF scaricabile dalla dashboard');
   const depNope = await req('GET', '/api/app/gestione/depositi/inventato/certificato', null, tok);
   assert(depNope.status === 404, 'deposito: certificato di deposito inesistente -> 404');
+
+  /* Verifica pubblica del certificato (pagina di arrivo del QR). */
+  const verDep = await req('GET', '/api/verifica/' + dep1.json().deposito.cid);
+  assert(verDep.status === 200 && verDep.json().ok && verDep.json().tipo === 'deposito'
+    && verDep.json().hash === dep1.json().deposito.sha256 && typeof verDep.json().tsa === 'object'
+    && !JSON.stringify(verDep.json()).includes('tsr'),
+    'verifica pubblica: il certificato di deposito mostra tipo, impronta e stato marca (senza il token TSA)');
+  const verPag = await req('GET', '/verifica/' + dep1.json().deposito.cid);
+  assert(verPag.status === 200 && verPag.hdr['content-type'].includes('text/html') && verPag.buf.toString('utf8').includes('Verifica del certificato'),
+    'verifica pubblica: la pagina /verifica/<cid> e servita con la grafica V6 Sign');
+  const verNope = await req('GET', '/api/verifica/V6D-20990101-FFFF');
+  assert(verNope.status === 404, 'verifica pubblica: certificato sconosciuto -> 404');
+  const verBad = await req('GET', '/api/verifica/' + '%20');
+  assert(verBad.status === 400 || verBad.status === 404, 'verifica pubblica: numero certificato malformato rifiutato');
 
   const bad = await req('POST', '/api/saas/v1/registrazione', { azienda: 'X', email: 'nope' });
   assert(bad.status === 400, 'registrazione non valida -> 400');

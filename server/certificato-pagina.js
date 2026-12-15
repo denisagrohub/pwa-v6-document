@@ -43,6 +43,25 @@ function drawQrOnPage(page, qr, x, yTop, size, color) {
   }
 }
 
+/* Payload del QR di verifica: numero certificato + hash radice, un payload
+ * diverso per ogni certificato (cid casuale e radice legata al documento).
+ * Esportati per il test: il disegno usa queste stesse funzioni, cosi' il
+ * test puo' rigenerare la matrice attesa e confrontarla con quella disegnata
+ * nel PDF (il QR non e' decorativo: contiene davvero cid e radice). */
+function qrPayloadFirma(cid, root) {
+  return 'V6SIGN|' + cid + '|' + root;
+}
+function qrPayloadDeposito(cid, root) {
+  return 'V6SIGN-DEP|' + cid + '|' + root;
+}
+/* Con l'URL pubblico del servizio (V6_PUBLIC_URL / RENDER_EXTERNAL_URL) il QR
+ * porta direttamente alla pagina di verifica brandizzata /verifica/<cid>;
+ * senza URL noto resta il payload testuale (cid + radice, verificabile a mano). */
+function qrPayloadConBase(payloadTesto, cid, baseUrl) {
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  return base ? base + '/verifica/' + encodeURIComponent(cid) : payloadTesto;
+}
+
 function wrapHex(hex, cols) {
   const rows = [];
   for (let i = 0; i < hex.length; i += cols) rows.push(hex.slice(i, i + cols));
@@ -58,6 +77,19 @@ function wrapTesto(testo, misura, larghezza) {
   }
   righe.push(cur);
   return righe;
+}
+
+/* Pill di stato della marca temporale sotto il titolo: pallino verde +
+ * 'MARCA TEMPORALE OTTENUTA' quando c'e' l'ancoraggio RFC 3161, pallino
+ * ambra + 'MARCA TEMPORALE ASSENTE' quando il certificato porta solo la
+ * data del registro (indicativa, non certa). La scritta si vede subito anche
+ * sfogliando il PDF, senza leggere la sezione ancoraggio. */
+function pillMarcaTemporale(page, opts) {
+  const { rgb, bold, x, y, ok } = opts;
+  const colore = ok ? rgb(0.05, 0.45, 0.25) : rgb(0.72, 0.45, 0.05);
+  const testo = ok ? 'MARCA TEMPORALE OTTENUTA \u00b7 DATA CERTA' : 'MARCA TEMPORALE ASSENTE \u00b7 DATA INDICATIVA DEL REGISTRO';
+  page.drawEllipse({ x: x + 3.5, y: y + 3, xSize: 3.5, ySize: 3.5, color: colore });
+  page.drawText(testo, { x: x + 12, y, size: 8, font: bold, color: colore });
 }
 
 /* Aggiunge al documento la pagina (o le pagine) di certificato con i dati del
@@ -125,6 +157,8 @@ async function aggiungiPaginaCertificato(opts) {
   y -= 15;
   page.drawText('Registrazione di integrit\u00e0 del documento e delle firme apposte tramite V6 Sign', { x: M, y, size: 8.5, color: MUTED });
   y -= 17;
+  pillMarcaTemporale(page, { rgb, bold, x: M, y, ok: !!tsaInfo });
+  y -= 18;
 
   const section = (title) => {
     if (y < M + 90) newPage();
@@ -278,7 +312,7 @@ async function aggiungiPaginaCertificato(opts) {
 
   /* 5. verifica */
   section('5. VERIFICA');
-  const qrPayload = 'V6SIGN|' + cid + '|' + root;
+  const qrPayload = qrPayloadConBase(qrPayloadFirma(cid, root), cid, opts.baseUrl);
   let qrDrawn = false;
   try {
     const qrcode = qrcodeLib();
@@ -382,6 +416,8 @@ async function aggiungiPaginaCertificatoDeposito(opts) {
   y -= 15;
   page.drawText('Attestazione di esistenza, integrit\u00e0 e data certa del documento depositato tramite V6 Sign', { x: M, y, size: 8.5, color: MUTED });
   y -= 17;
+  pillMarcaTemporale(page, { rgb, bold, x: M, y, ok: !!(d.tsa && d.tsa.ok) });
+  y -= 18;
 
   const section = (title) => {
     y -= 4;
@@ -452,7 +488,7 @@ async function aggiungiPaginaCertificatoDeposito(opts) {
 
   /* 5. verifica */
   section('5. VERIFICA');
-  const qrPayload = 'V6SIGN-DEP|' + cid + '|' + root;
+  const qrPayload = qrPayloadConBase(qrPayloadDeposito(cid, root), cid, opts.baseUrl);
   let qrDrawn = false;
   try {
     const qrcode = qrcodeLib();
@@ -496,4 +532,4 @@ async function aggiungiPaginaCertificatoDeposito(opts) {
   return { cid, root };
 }
 
-module.exports = { aggiungiPaginaCertificato, aggiungiPaginaCertificatoDeposito };
+module.exports = { aggiungiPaginaCertificato, aggiungiPaginaCertificatoDeposito, qrPayloadFirma, qrPayloadDeposito, qrPayloadConBase };

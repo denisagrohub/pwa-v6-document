@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6 Sign — Verifica certificato</title>
+<meta name="description" content="Verifica pubblica dei certificati V6 Sign: confronto tra l'impronta del documento in tuo possesso e quella registrata al momento del rilascio.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<style>
+  :root {
+    --navy-900: #070d1a;
+    --navy-800: #0b1426;
+    --navy-700: #12203a;
+    --linea: rgba(226, 194, 92, .18);
+    --oro: #e2c25c;
+    --oro-scuro: #9a7b1f;
+    --testo: #e8edf7;
+    --testo-soft: #93a3c0;
+    --ok: #43d17c;
+    --err: #ff6b6b;
+    --warn: #f0b35e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+      radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+      var(--navy-900);
+    color: var(--testo);
+    min-height: 100vh;
+  }
+  .testa {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding: 22px 26px; border-bottom: 1px solid var(--linea);
+    background: rgba(11, 20, 38, .75);
+    position: sticky; top: 0; backdrop-filter: blur(8px); z-index: 5;
+  }
+  .marchio { display: flex; align-items: center; gap: 12px; }
+  .marchio img { width: 34px; height: 34px; border-radius: 8px; }
+  .marchio strong { font-size: 19px; letter-spacing: .4px; }
+  .marchio span { color: var(--oro); font-size: 12px; letter-spacing: 2.4px; text-transform: uppercase; }
+  .contenuto { max-width: 720px; margin: 0 auto; padding: 34px 22px 60px; }
+  h1 { font-size: 24px; margin-bottom: 6px; }
+  .sottotitolo { color: var(--testo-soft); font-size: 14px; margin-bottom: 26px; }
+  .card {
+    background: var(--navy-800); border: 1px solid var(--linea); border-radius: 14px;
+    padding: 20px 22px; margin-bottom: 18px;
+  }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1.6px; color: var(--oro); margin-bottom: 14px; }
+  .riga { display: flex; gap: 14px; padding: 7px 0; border-bottom: 1px solid rgba(226,194,92,.08); flex-wrap: wrap; }
+  .riga:last-child { border-bottom: none; }
+  .riga .etichetta { width: 190px; flex: none; color: var(--testo-soft); font-size: 13px; }
+  .riga .valore { font-weight: 600; font-size: 14px; word-break: break-all; }
+  .stato { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid; }
+  .stato.ok { color: var(--ok); border-color: rgba(67, 209, 124, .4); background: rgba(67, 209, 124, .08); }
+  .stato.warn { color: var(--warn); border-color: rgba(240, 179, 94, .4); background: rgba(240, 179, 94, .08); }
+  .stato.err { color: var(--err); border-color: rgba(255, 107, 107, .4); background: rgba(255, 107, 107, .08); }
+  .stato .punto { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+  #verdetto { display: none; padding: 14px 16px; border-radius: 12px; font-weight: 700; font-size: 15px; margin-top: 14px; }
+  #verdetto.ok { display: block; color: var(--ok); background: rgba(67, 209, 124, .1); border: 1px solid rgba(67, 209, 124, .4); }
+  #verdetto.err { display: block; color: var(--err); background: rgba(255, 107, 107, .1); border: 1px solid rgba(255, 107, 107, .4); }
+  .nota { color: var(--testo-soft); font-size: 12.5px; line-height: 1.6; }
+  input[type=file] { color: var(--testo); font-size: 14px; }
+  .carica { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; background: var(--oro); color: #10203f; font-weight: 700; font-size: 14px;
+    border: none; border-radius: 10px; padding: 10px 18px; cursor: pointer;
+  }
+  .vuoto { color: var(--testo-soft); text-align: center; padding: 40px 0; }
+  .piede { text-align: center; color: var(--testo-soft); font-size: 12px; margin-top: 30px; }
+  .piede a { color: var(--oro); text-decoration: none; }
+</style>
+</head>
+<body>
+<header class="testa">
+  <div class="marchio">
+    <img src="/icons/icon-192.png" alt="V6 Sign">
+    <div><strong>V6 Sign</strong> <span>Verifica certificati</span></div>
+  </div>
+</header>
+<main class="contenuto">
+  <h1>Verifica del certificato</h1>
+  <p class="sottotitolo">Chi ha ricevuto il documento può controllare qui che la copia in suo possesso sia esattamente quella registrata da V6 Sign al momento del rilascio del certificato.</p>
+
+  <div class="card" id="scheda">
+    <h2>Certificato</h2>
+    <div id="dati-certificato"><p class="vuoto">⏳ Caricamento…</p></div>
+  </div>
+
+  <div class="card" id="scheda-verifica">
+    <h2>Confronta il tuo documento</h2>
+    <p class="nota" style="margin-bottom:12px">Il calcolo avviene sul tuo dispositivo: il file non viene caricato su nessun server. Se l'impronta SHA-256 coincide con quella registrata, il documento è identico a quello certificato.</p>
+    <div class="carica">
+      <input type="file" id="file-verifica">
+      <button class="btn" type="button" id="btn-verifica" style="display:none">Verifica ora</button>
+    </div>
+    <div id="verdetto"></div>
+  </div>
+
+  <div class="card">
+    <h2>Come leggere questo certificato</h2>
+    <p class="nota">
+      <strong style="color:var(--ok)">Marca temporale ottenuta</strong>: una terza parte indipendente (TSA, RFC 3161) ha timbrato il documento alla data indicata — è una <em>data certa</em>.<br>
+      <strong style="color:var(--warn)">Marca temporale assente</strong>: la data indicata è quella del registro V6 Sign, indicativa e non certa. Ogni modifica al documento, anche di un byte, cambia l'impronta SHA-256 e rende il confronto fallito.
+    </p>
+  </div>
+
+  <p class="piede">V6 Sign · registro a catena di hash · <a href="/myv6sign">myv6sign</a></p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var cid = decodeURIComponent((location.pathname.split('/verifica/')[1] || location.pathname.split('/verifica')[1] || '')).replace(/\/+$/, '');
+  var dati = null;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function riga(etichetta, valore) {
+    return '<div class="riga"><span class="etichetta">' + esc(etichetta) + '</span><span class="valore">' + esc(valore) + '</span></div>';
+  }
+  function statoMarca(tsa) {
+    if (tsa && tsa.ok) return '<span class="stato ok"><span class="punto"></span>Marca temporale ottenuta · data certa</span>';
+    return '<span class="stato warn"><span class="punto"></span>Marca temporale assente · data del registro</span>';
+  }
+  fetch('/api/verifica/' + encodeURIComponent(cid)).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }).then(function (res) {
+    var box = document.getElementById('dati-certificato');
+    if (!res.ok || !res.d || !res.d.ok) {
+      box.innerHTML = '<p class="vuoto">❌ Certificato non trovato: controlla il numero del certificato nel QR (' + esc(cid || '—') + ').</p>';
+      document.getElementById('scheda-verifica').style.display = 'none';
+      return;
+    }
+    dati = res.d;
+    var html = riga('Numero certificato', dati.cid) +
+      riga(dati.tipo === 'deposito' ? 'Documento depositato' : 'Documento firmato', dati.nome || '—') +
+      riga('Data di rilascio', dati.data ? String(dati.data).replace('T', ' ').slice(0, 19) + ' UTC' : '—') +
+      riga('Impronta SHA-256', dati.hash || '—') +
+      '<div class="riga"><span class="etichetta">Marca temporale</span><span class="valore">' + statoMarca(dati.tsa) + '</span></div>';
+    if (dati.catena && dati.catena.entry) html += riga('Catena dei depositi', String(dati.catena.entry).slice(0, 24) + '…');
+    if (dati.root) html += riga('Radice del certificato', String(dati.root).slice(0, 24) + '…');
+    box.innerHTML = html;
+    document.getElementById('btn-verifica').style.display = 'inline-block';
+  }).catch(function () {
+    document.getElementById('dati-certificato').innerHTML = '<p class="vuoto">❌ Verifica non disponibile: riprova tra poco.</p>';
+  });
+
+  var fileScelto = null;
+  document.getElementById('file-verifica').addEventListener('change', function () {
+    fileScelto = this.files && this.files[0] ? this.files[0] : null;
+    var v = document.getElementById('verdetto');
+    v.className = '';
+    v.style.display = 'none';
+    v.textContent = '';
+  });
+  document.getElementById('btn-verifica').addEventListener('click', function () {
+    var v = document.getElementById('verdetto');
+    if (!fileScelto || !dati || !dati.hash) return;
+    v.style.display = 'block';
+    v.textContent = '⏳ Calcolo dell\u2019impronta…';
+    fileScelto.arrayBuffer().then(function (buf) {
+      return crypto.subtle.digest('SHA-256', buf);
+    }).then(function (hash) {
+      var hex = Array.prototype.map.call(new Uint8Array(hash), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      if (hex === String(dati.hash).toLowerCase()) {
+        v.className = 'ok';
+        v.textContent = '✅ Impronta coincidente: questo documento è esattamente quello certificato da V6 Sign.';
+      } else {
+        v.className = 'err';
+        v.textContent = '❌ Impronta diversa: questo file non corrisponde al documento registrato nel certificato.';
+      }
+    }).catch(function () {
+      v.className = 'err';
+      v.textContent = '❌ Verifica non riuscita: il browser non supporta il calcolo SHA-256 o il file non è leggibile.';
+    });
+  });
+})();
+</script>
+</body>
+</html>
