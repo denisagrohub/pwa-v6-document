@@ -263,14 +263,11 @@
     <section class="carta nascosto" id="pannello-chiavi" style="margin-top:16px">
       <h2>Benvenuta, <span id="reg-azienda" style="color:var(--oro)"></span></h2>
       <p class="sotto">Piano gratuito attivo: 2 envelope a settimana, 1 firmatario per envelope, webhook incluso.</p>
-      <p style="font-size:13.5px;color:var(--testo-soft)">Le tue chiavi API — <strong style="color:var(--oro)">mostrate solo ora</strong>: conservale in un luogo sicuro (il secret non è più recuperabile).</p>
-      <label>Chiave pubblica <code id="reg-apikey" style="display:block;margin-top:4px;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,.3);font-size:12.5px;word-break:break-all"></code></label>
-      <label style="margin-top:12px">Webhook secret <code id="reg-secret" style="display:block;margin-top:4px;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,.3);font-size:12.5px;word-break:break-all"></code></label>
+      <p style="font-size:13.5px;color:var(--testo-soft)">Le chiavi API le attivi quando vuoi dalla tua dashboard aziendale, sezione <strong style="color:var(--oro)">Le mie API</strong>: premi “🔓 Attiva le API” e le vedrai una sola volta, lì.</p>
       <div style="display:flex;gap:8px;margin-top:14px">
-        <button class="btn" id="copia-chiavi" type="button">📋 Copia le chiavi</button>
+        <button class="btn" id="entra-dashboard" type="button">🏢 Entra nella dashboard aziendale</button>
       </div>
       <p style="font-size:12.5px;color:var(--testo-soft);margin-top:14px;line-height:1.6">Prossimo passo: <strong style="color:var(--testo)">scegli come lavorare</strong> — puoi usare entrambi i canali e cambiare quando vuoi. <strong>Via dashboard</strong>: entra con “Codice via email” usando questa stessa email e usa “Invia documento” dal menu, senza integrare nulla. <strong>Via API</strong>: apri una envelope con una POST, raccogli le firme e il webhook ti avvisa a ogni cambio di stato (guida in <a href="/docs/SIGN-AS-A-SERVICE.md" style="color:var(--oro)">Sign-as-a-Service</a>).</p>
-      <p style="font-size:13px;color:var(--testo);margin-top:10px;line-height:1.6">🏠 Vuoi anche la <strong>dashboard aziendale</strong> (documenti, quota, chiavi)? Torna su “Accedi alla tua azienda”, scegli “Codice via email” e usa questa stessa email: ti manda il codice d'accesso.</p>
       <p class="stato" id="stato-chiavi" role="status" aria-live="polite"></p>
     </section>
 
@@ -282,7 +279,7 @@
       <label for="reg-email">Email di riferimento</label>
       <input id="reg-email" type="email" placeholder="tecnica@azienda.it">
       <button class="btn btn-ghost" id="registra" type="button">Attiva il piano gratuito</button>
-      <p style="font-size:12.5px;color:var(--testo-soft);margin-top:12px;line-height:1.6">La registrazione attiva il piano gratuito con chiavi API e crea l'account della tua azienda: potrai entrare nella tua dashboard anche con il codice via email, usando questa email. Le sezioni di amministrazione V6 restano riservate all'erogatore.</p>
+      <p style="font-size:12.5px;color:var(--testo-soft);margin-top:12px;line-height:1.6">La registrazione attiva il piano gratuito e crea l'account della tua azienda: le chiavi API le attivi quando vuoi dalla dashboard (sezione Le mie API), e per entrare ti basta il codice via email su questa stessa email. Le sezioni di amministrazione V6 restano riservate all'erogatore.</p>
     </section>
 
   <footer class="piede">
@@ -473,8 +470,6 @@
       var data = await res.json().catch(function () { return {}; });
       if (!res.ok || !data.ok) throw new Error(data.error || 'Registrazione non riuscita');
       $('reg-azienda').textContent = data.azienda || azienda;
-      $('reg-apikey').textContent = data.apiKey || '';
-      $('reg-secret').textContent = data.webhookSecret || '';
       $('pannello-registrazione').classList.add('nascosto');
       $('pannello-chiavi').classList.remove('nascosto');
       msgReg('');
@@ -485,14 +480,13 @@
       btn.disabled = false;
     }
   });
-  $('copia-chiavi').addEventListener('click', async function () {
-    var testo = 'API key: ' + $('reg-apikey').textContent + '\nWebhook secret: ' + $('reg-secret').textContent;
-    try {
-      await navigator.clipboard.writeText(testo);
-      msgReg('✅ Chiavi copiate negli appunti.', 'ok');
-    } catch (_) {
-      msgReg('Seleziona e copia manualmente le chiavi.', 'err');
-    }
+  $('entra-dashboard').addEventListener('click', function () {
+    var email = ($('reg-email').value || '').trim();
+    var inp = $('email');
+    if (inp && email && !inp.value) inp.value = email;
+    var tab = $('m-email');
+    if (tab) tab.click();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 })();
 </script>
@@ -512,10 +506,10 @@
   })();
   </script>
   <script>
-  /* Handoff dalla landing Sign-as-a-Service (/sign-landing): la registrazione
-   * passa qui le chiavi generate nel fragment (stesso schema degli inviti
-   * #invito=, il fragment non tocca il server), il pannello chiavi le mostra
-   * una sola volta e l'URL viene subito pulito dalla cronologia. */
+  /* Handoff dalla landing Sign-as-a-Service (/sign-landing): ormai la
+   * registrazione non passa più chiavi (si attivano dalla dashboard aziendale),
+   * quindi l'handoff si limita a precompilare l'email e aprire la scheda di
+   * accesso; l'URL viene subito pulito dalla cronologia. */
   (function () {
     'use strict';
     var m = /attivazione=([^&]+)/.exec(location.hash || '');
@@ -523,17 +517,15 @@
     history.replaceState(null, '', location.pathname + location.search);
     var dati = null;
     try { dati = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); } catch (_) {}
-    if (!dati || !dati.apiKey) return;
     var $ = function (id) { return document.getElementById(id); };
-    $('reg-azienda').textContent = dati.azienda || 'la tua azienda';
-    $('reg-apikey').textContent = dati.apiKey || '';
-    $('reg-secret').textContent = dati.webhookSecret || '';
-    $('pannello-registrazione').classList.add('nascosto');
-    $('pannello-chiavi').classList.remove('nascosto');
-    if (dati.email) { var inp = $('email'); if (inp && !inp.value) inp.value = dati.email; }
+    if (dati && dati.azienda) {
+      if ($('reg-azienda')) $('reg-azienda').textContent = dati.azienda;
+      var pr = $('pannello-registrazione'), pc = $('pannello-chiavi');
+      if (pr && pc) { pr.classList.add('nascosto'); pc.classList.remove('nascosto'); }
+    }
+    if (dati && dati.email) { var inp = $('email'); if (inp && !inp.value) inp.value = dati.email; }
     var tab = $('m-email');
     if (tab) tab.click();
-    $('pannello-chiavi').scrollIntoView({ behavior: 'smooth', block: 'start' });
   })();
   </script>
 </body>

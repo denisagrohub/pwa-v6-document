@@ -518,11 +518,26 @@ function assert(cond, msg) {
   assert(bad.status === 400, 'registrazione non valida -> 400');
   const reg = await req('POST', '/api/saas/v1/registrazione',
     { azienda: 'Formanext E2E S.r.l.', email: 'api@formanext-e2e.it', callbackUrl: 'https://lms.formanext-e2e.it/hook' });
-  assert(reg.status === 200 && reg.json().apiKey.startsWith('v6sk_') && reg.json().webhookSecret.startsWith('v6wh_'),
-    'registrazione -> chiave v6sk_ + secret v6wh_');
+  assert(reg.status === 200 && reg.json().ok && reg.json().chiavi === 'da_attivare' && !reg.json().apiKey && !reg.json().webhookSecret,
+    'registrazione -> account creato SENZA chiavi (si attivano dalla dashboard aziendale)');
   assert(reg.json().piano === 'gratuita', 'registrazione -> piano gratuito di default');
-  const apiKey = reg.json().apiKey;
   const partnerId = reg.json().partnerId;
+
+  /* Attivazione: il titolare entra dalla sua dashboard (login via email) e
+   * chiede le chiavi nella sezione Le mie API: stesso partnerId, nessun
+   * doppione, chiavi mostrate una sola volta. */
+  const codForma = await req('POST', '/api/app/login/email', { email: 'api@formanext-e2e.it' }, null, { 'x-forwarded-for': '10.9.9.3' });
+  assert(codForma.status === 200 && /^\d{6}$/.test(codForma.json().code || ''), 'richiesta codice per azienda appena registrata (senza chiavi) -> codice emesso');
+  const loginForma = await req('POST', '/api/app/login', { method: 'email', email: 'api@formanext-e2e.it', code: codForma.json().code });
+  assert(loginForma.status === 200 && loginForma.json().token, 'login azienda appena registrata -> token');
+  const attiva = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Formanext E2E S.r.l.' }, loginForma.json().token);
+  assert(attiva.status === 200 && attiva.json().apiKey.startsWith('v6sk_') && attiva.json().webhookSecret.startsWith('v6wh_')
+    && attiva.json().partnerId === partnerId,
+    'attivazione dalla dashboard -> chiavi v6sk_/v6wh_ una sola volta e STESSO partnerId (nessun doppione)');
+  const apiKey = attiva.json().apiKey;
+  const mieForma = await req('GET', '/api/app/gestione/le-mie-api', null, loginForma.json().token);
+  assert(mieForma.status === 200 && (mieForma.json().mie || []).some((p) => p.partnerId === partnerId && p.chiaviAttive === true && (p.chiave || '').startsWith('v6sk_')),
+    'le-mie-api dopo attivazione: record con chiaviAttive e chiave mascherata');
 
   /* Depositi certificati via API SaaS: deposito del partner + isolamento tenant. */
   const depSaaS = await req('POST', '/api/saas/v1/depositi', { nome: 'da-piattaforma.pdf', pdfBase64: envPdf }, apiKey);
@@ -641,8 +656,11 @@ function assert(cond, msg) {
   const servAzOff = await req('POST', '/api/app/gestione/servizio-revisione', { attivo: false }, tokAz);
   assert(servAzOff.status === 200 && servAzOff.json().attivo === false, 'il tenant disattiva il suo servizio (stato separato per azienda)');
 
-  const chiaveAz = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l. 2' }, tokAz);
-  assert(chiaveAz.status === 200 && chiaveAz.json().apiKey.startsWith('v6sk_'), 'il tenant crea la sua seconda chiave API (tetto 2 del gratuito)');
+  const chiaveAz = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l.' }, tokAz);
+  assert(chiaveAz.status === 200 && chiaveAz.json().apiKey.startsWith('v6sk_') && chiaveAz.json().partnerId === partnerAz,
+    'il tenant attiva la prima chiave API dalla registrazione senza chiavi (stesso partnerId)');
+  const chiaveAz2 = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l. 2' }, tokAz);
+  assert(chiaveAz2.status === 200 && chiaveAz2.json().apiKey.startsWith('v6sk_'), 'il tenant crea la sua seconda chiave API (tetto 2 del gratuito)');
   const chiaveAz3 = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Antonio E2E S.r.l. 3' }, tokAz);
   assert(chiaveAz3.status === 403, 'terza chiave del tenant -> 403 (tetto gratuito vale anche per lui)');
 
@@ -728,9 +746,12 @@ function assert(cond, msg) {
     assert(login.status === 200 && login.json().ruolo === 'azienda', 'login azienda ' + i + ' (ruolo azienda)');
     const up = await req('POST', '/api/app/gestione/modelli', { name: 'Modello-' + i + '.pdf', pdfBase64: pdf }, login.json().token);
     assert(up.status === 200 && up.json().modello.owner === email, 'modello di azienda ' + i + ' con owner corretto');
-    const env = await req('POST', '/api/saas/v1/envelopes', { name: 'Env-' + i + '.pdf', pdfBase64: Buffer.from('%PDF-1.4 multi-' + i).toString('base64'), signers: [{ email: 'cliente' + i + '@esempio.it' }], idempotencyKey: 'multi-' + i }, reg.json().apiKey);
+    const attiva = await req('POST', '/api/app/gestione/le-mie-api', { azienda: nome }, login.json().token, hdr);
+    assert(attiva.status === 200 && attiva.json().apiKey.startsWith('v6sk_') && attiva.json().partnerId === reg.json().partnerId,
+      'attivazione chiave di azienda ' + i + ' dalla dashboard (stesso partnerId della registrazione)');
+    const env = await req('POST', '/api/saas/v1/envelopes', { name: 'Env-' + i + '.pdf', pdfBase64: Buffer.from('%PDF-1.4 multi-' + i).toString('base64'), signers: [{ email: 'cliente' + i + '@esempio.it' }], idempotencyKey: 'multi-' + i }, attiva.json().apiKey);
     assert(env.status === 200, 'envelope di azienda ' + i + ' dalla sua chiave');
-    aziende.push({ i, email, token: login.json().token, modelloId: up.json().modello.id, docSha: env.json().envelope.docSha256, apiKey: reg.json().apiKey });
+    aziende.push({ i, email, token: login.json().token, modelloId: up.json().modello.id, docSha: env.json().envelope.docSha256, apiKey: attiva.json().apiKey });
   }
 
   /* Isolamento incrociato: ogni azienda vede solo la sua libreria e i suoi documenti. */

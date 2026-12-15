@@ -148,7 +148,7 @@
   <p><strong>Base URL:</strong> l&rsquo;indirizzo del tuo servizio V6 Sign (es. <code>https://v6-document-api.onrender.com</code>). Tutti gli endpoint SaaS stanno sotto <code>/api/saas/v1</code>.</p>
   <p><strong>Autenticazione:</strong> ogni richiesta porta l&rsquo;header</p>
   <pre>Authorization: Bearer v6sk_&lt;la-tua-chiave-api&gt;</pre>
-  <p>La chiave API si ottiene con la <a href="#registrazione" style="color:var(--oro)">registrazione self-service</a> ed &egrave; visibile <strong>solo una volta</strong>: conservala in un posto sicuro. Sul server resta solo il suo hash SHA-256.</p>
+  <p>La chiave API si ottiene dalla dashboard aziendale (<code>/myv6sign</code>, sezione <em>Le mie API</em>, pulsante &ldquo;Attiva le API&rdquo;) ed &egrave; visibile <strong>solo una volta</strong>: conservala in un posto sicuro. Sul server resta solo il suo hash SHA-256.</p>
   <p><strong>Formato:</strong> richieste e risposte sono JSON. Le risposte di errore hanno sempre la forma <code>{"ok":false,"error":"descrizione in italiano"}</code>.</p>
 
   <div class="endpoint">
@@ -170,7 +170,7 @@ const { envelope } = await res.json();</pre>
   <h2 id="registrazione">Registrazione self-service</h2>
   <div class="endpoint">
     <p class="titolo"><span class="metodo">POST</span><code>/api/saas/v1/registrazione</code></p>
-    <p class="soft">Registra l&rsquo;azienda sul piano gratuito e crea la prima chiave API. Non richiede autenticazione.</p>
+    <p class="soft">Registra l&rsquo;azienda sul piano gratuito. <strong>Non crea le chiavi API</strong>: l&rsquo;account nasce senza chiavi e il titolare le attiva quando vuole dalla dashboard aziendale (sezione <em>Le mie API</em>, pulsante &ldquo;Attiva le API&rdquo;), dove le vede una sola volta. Non richiede autenticazione.</p>
     <pre>{
   "azienda": "Antonio srl",
   "email": "antonio@antoniosrl.it",
@@ -182,18 +182,18 @@ const { envelope } = await res.json();</pre>
       <tr><td><code>email</code></td><td>s&igrave;</td><td>email di riferimento; da qui entra nella dashboard aziendale (<code>/myv6sign</code>)</td></tr>
       <tr><td><code>callbackUrl</code></td><td>no</td><td>URL https che riceve i webhook; pu&ograve; essere impostato anche nelle singole envelope</td></tr>
     </table>
-    <p><strong>Risposta 200</strong> &mdash; le chiavi in chiaro arrivano <strong>solo qui</strong>:</p>
+    <p><strong>Risposta 200</strong> &mdash; nessuna chiave in risposta: le attivi dalla dashboard:</p>
     <pre>{
   "ok": true,
   "partnerId": "5f3a&hellip;",
   "azienda": "Antonio srl",
-  "apiKey": "v6sk_&hellip;",
-  "webhookSecret": "v6wh_&hellip;",
+  "chiavi": "da_attivare",
+  "attivazione": "Accedi alla dashboard aziendale e premi \"Attiva le API\" nella sezione Le mie API",
   "piano": "gratuita",
   "endpoint": "/api/saas/v1/envelopes",
   "docs": "/docs/SIGN-AS-A-SERVICE.md"
 }</pre>
-    <p class="soft">Piano gratuito: 2 envelope/settimana, 1 firmatario per envelope, massimo 2 chiavi API attive. Rate limit di registrazione: 3 richieste per email, 5 per IP.</p>
+    <p class="soft">Piano gratuito: 2 envelope/settimana, 1 firmatario per envelope, massimo 2 chiavi API attive. Rate limit di registrazione: 3 richieste per email, 5 per IP. Le chiavi API (con il webhook secret) si ottengono dalla dashboard aziendale su <code>/myv6sign</code> &rarr; <em>Le mie API</em> &rarr; &ldquo;Attiva le API&rdquo;: l&igrave; sono visibili una sola volta.</p>
   </div>
 
   <h2 id="envelope">Envelope</h2>
@@ -453,7 +453,7 @@ app.post('/webhook/v6sign', (req, res) => {
 
   <h2 id="checklist">Checklist integrazione</h2>
   <p>Il ciclo completo per una piattaforma come Formanext:</p>
-  <p>1. <code>POST /registrazione</code> &rarr; salva <code>apiKey</code> e <code>webhookSecret</code> (una sola volta, visibili solo ora).<br>
+  <p>1. <code>POST /registrazione</code> &rarr; crea l&rsquo;account azienda (senza chiavi); poi il titolare le attiva dalla dashboard aziendale (<em>Le mie API</em>) e le salva (una sola volta, visibili solo l&igrave;).<br>
      1b. <code>POST /pdf/campi</code> &rarr; nomi esatti dei campi per assegnare le parti ai firmatari.<br>
      1c. <code>POST /pdf/parti</code> &rarr; (una sola volta per modello) mappatura salvata e legata al PDF: poi bastano i firmatari in ordine.<br>
      2. <code>POST /envelopes</code> con <code>sendInvites</code> a scelta &rarr; ricevi <code>envelope.id</code> e i link firmatari.<br>
