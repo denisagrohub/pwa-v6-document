@@ -2654,11 +2654,20 @@ async function handleInviteSigned(req, res) {
   }
   const total = Math.max(Number(p.signers) || 1, 1);
   let finalReady = false;
+  let finaleInCorso = false;
   if (uploaded >= total) {
-    finalReady = await assembleFinal(p.doc, p.name);
+    /* Assemblaggio (pdf-lib + TSA esterna + email a tutti i firmatari) fuori
+     * dal percorso critico: la TSA pubblica puo' mettere anche decine di
+     * secondi e il firmatario non deve subire un 502 per un lavoro che non e'
+     * suo. Fail-open gia' previsto: se l'assemblaggio salta restano le copie
+     * individuali inviate via email. */
+    finaleInCorso = true;
+    assembleFinal(p.doc, p.name).then((pronto) => {
+      console.log('Assemblaggio in background (' + p.name + '): ' + (pronto ? 'documento finale pronto' : 'saltato/fallito'));
+    }).catch((err) => console.error('Assemblaggio in background fallito:', err.message));
   }
-  console.log('Firmato salvato per ' + p.name + ' (' + p.to + '): ' + uploaded + '/' + total + (finalReady ? ' — documento finale assemblato' : ''));
-  return sendJson(res, 200, { ok: true, uploaded, total, finalReady });
+  console.log('Firmato salvato per ' + p.name + ' (' + p.to + '): ' + uploaded + '/' + total + (finalReady ? ' — documento finale assemblato' : (finaleInCorso ? ' — assemblaggio in corso' : '')));
+  return sendJson(res, 200, { ok: true, uploaded, total, finalReady, finaleInCorso });
 }
 
 const pdfPool = pdfpool.createPdfPool({});

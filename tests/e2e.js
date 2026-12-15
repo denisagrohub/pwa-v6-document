@@ -348,7 +348,14 @@ function assert(cond, msg) {
   const urlSolo = (/#invito=([^&]+)/.exec(envSolo.json().signers[0].url) || [])[1];
   const shaFirmato = require('crypto').createHash('sha256').update(Buffer.from('%PDF-1.4 e2e-firmato-a')).digest('hex');
   const signed = await req('POST', '/api/app/invite/signed', { token: urlSolo, pdfBase64: pdfFirma, signedSha256: shaFirmato, answers: {}, signs: [] });
-  assert(signed.status === 200 && signed.json().finalReady === true, 'firma del firmatario unico -> documento finale assemblato');
+  assert(signed.status === 200 && signed.json().finaleInCorso === true && signed.json().finalReady === false, 'firma del firmatario unico -> 200 immediato con assemblaggio in corso (niente attesa bloccante)');
+  let completaBg = false;
+  for (let i = 0; i < 40 && !completaBg; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    const stBg = await req('GET', '/api/saas/v1/envelopes/' + envSolo.json().envelope.id, null, 'v6sk_test123');
+    completaBg = stBg.status === 200 && stBg.json().envelope.status === 'completa';
+  }
+  assert(completaBg, 'assemblaggio in background -> envelope completa poco dopo la risposta');
   const stE2 = await req('GET', '/api/saas/v1/envelopes/' + envSolo.json().envelope.id, null, 'v6sk_test123');
   assert(stE2.status === 200 && stE2.json().envelope.status === 'completa', 'status dopo la firma -> completa');
   /* Identificazione delle parti: ispezione dei campi del PDF e validazione
