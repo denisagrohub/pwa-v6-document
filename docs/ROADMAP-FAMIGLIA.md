@@ -77,56 +77,124 @@ di Sign/Attend in produzione.
 
 ---
 
-## Idea 2 — V6 Bandi: gestione bandi per aziende agricole
+## Idea 2 — V6 Bandi: finanza agevolata cucita sull'azienda e sul progetto
 
-### Origine e problema
-Le aziende agricole vivono di bandi (PSR regionale, DM nazionali, AGEA, GAL)
-ma li perdono: non li vedono in tempo, non capiscono se sono ammissibili, non
-hanno i documenti pronti. Il consulente (canale naturale di vendita: studi e
-associazioni) impasta ore a monitorare e preparare pratiche.
+### Il benchmark da superare
+Il report standard di finanza agevolata che le aziende ricevono oggi dai servizi
+commerciali (es. il "26SF" di 348 pagine ricevuto per la Fattoria I Tosi Matti
+S.S., usato come riferimento) ha una struttura fissa:
 
-### Proposta di valore
-**Mai più un bando perso**: catalogo bandi curato e matching con l'azienda,
-scadenzario con alert, pratica guidata con documenti **firmati in V6 Sign** e
-**corsi formativi richiesti dal bando erogati in V6 Attend**. Per la famiglia è
-il prodotto che porta l'azienda dentro ogni giorno (scadenzario), non solo
-quando serve firmare.
+- ~30 pagine di teoria generica (cos'è la finanza agevolata, PNRR, transizione
+  5.0, de minimis, bandi camerali) identiche per tutti
+- una sezione aziendale minimale: dati anagrafici, dimensione d'impresa
+  calcolata, collegati, de minimis consumato (dal Registro nazionale aiuti)
+- ~300 **schede statiche di bandi non filtrate**: testi normativi riportati
+  per intero, da sfogliare a mano, senza alcun collegamento con il progetto
+  che l'azienda vuole fare; ammissibilità, scadenze e importi restano da
+  verificare in proprio
 
-### Funzioni MVP (fase 1)
-- **Catalogo bandi** curato a mano (regione Toscana, AGEA, GAL, DM nazionali):
-  titolo, ente, importo, scadenza, destinatari, link ufficiale
-- **Matching azienda**: colture/Ateco/comune/dimensione → badge "rilevante per te"
-- **Scadenzario + alert**: email e push (motore push già previsto per Attend)
-- **Checklist documenti per bando** con stato (presente/mancante/da verificare)
-- **Pratica**: raccolta documenti + firma con V6 Sign, storia e scadenze
+È un **catalogo**, non un'analisi. V6 Bandi supera questo modello su tre punti
+misurabili: **cucitura** (tutto calcolato sulla singola azienda e sul suo
+progetto), **copertura** (tutta la finanza agevolata, non solo i bandi),
+**azionabilità** (ogni risultato è un'azione con scadenza e pratica, non una
+scheda da leggere).
 
-### Fasi successive
-- **F2 — raccolta automatica**: scraping/newsletter dei siti istituzionali con
-  revisione umana prima della pubblicazione (mai pubblicare non verificato)
-- **F3 — precompilazione**: dati dal Data Core aziendale (anagrafica, ATECO,
-  colture) e, dove esiste, collegamento alla piattaforma Odoo (`erpv6_*`)
-- **F4 — moduli dinamici**: le domande di banco compilabili nel sistema ed
-  esportate nel formato richiesto dall'ente
+### Profilo azienda cucito (automatico, non da compilare a mano)
+- dati da visura e bilancio: P.IVA, ATECO (6 cifre, requisito d'accesso di quasi
+  tutte le misure), sede, fatturato, totale attivo, ULA → **dimensione
+  d'impresa calcolata** (micro/piccola/media, come il report ma aggiornata da
+  sola a ogni bilancio)
+- **imprese collegate e associate** (controllo soci, partecipazioni): servono
+  per i requisiti di dimensione e per la capienza degli aiuti
+- **de minimis consumato nel triennio** letto automaticamente dal Registro
+  nazionale degli aiuti (RNA) → **capienza residua calcolata** (300.000 €
+  triennali, Reg. 2023/2831): il sistema dice sempre "quanto puoi ancora
+  incassare senza autorizzazione"
+- territorio (regione, provincia, aree montane/svantaggiate) e vocazione
+  agricola (OFA, colture, forme societarie)
+- dati censiti nel Data Core aziendale dell'hub: profilo unico condiviso con
+  gli altri prodotti V6
 
-### Integrazioni nella famiglia
-- **V6 Sign**: firme delle domande e delle dichiarazioni (già FEA con TSA)
-- **V6 Attend**: i bandi spesso chiedono formazione: corso → attestato
-- **Hub/Data Core**: anagrafica azienda unica già esistente
-- **Contabilità hub**: spese ammissibili e giustificativi per il rendiconto
+### Il progetto dell'azienda al centro (wizard guidato)
+L'analisi parte da ciò che l'azienda vuole, in tre modalità (combinabili):
+
+1. **Ho un progetto** (o lo definisco col wizard): investimento, macchinari,
+   impianti, digitalizzazione, transizione ecologica, restrutturazione/
+   riqualificazione di edifici e terreni, insediamento giovani, diversificazione
+   (agriturismo, vendita diretta), energia → il sistema individua TUTTE le
+   misure che finanziano QUEL progetto, in ordine di convenienza
+2. **Cerco capitale agevolato**: fondo perduto, credito agevolato, conto
+   interessi, conto canoni/leasing, garanzie pubbliche (Fondo di garanzia SME,
+   ISMEA), capitale di rischio → il sistema indica le fonti accessibili con la
+   capienza de minimis/GBER residua verificata
+3. **Miglioro solo la parte fiscale**: crediti d'imposta e sgravi
+   autoapplicabili senza bando (crediti formazione, 4.0/5.0, ZES, crediti di
+   bilancio, agevolazioni sul lavoro agricolo...) → lista di ciò che l'azienda
+   può incassare subito senza aspettare una graduatoria
+
+### Motore di regole e ranking (il vero valore)
+Ogni misura — bando regionale (PSR Toscana), nazionale (MIMIT, Invitalia,
+Ismea, CDP), europeo (FEASR/FEAMP, Horizon, LIFE), camerale, credito
+d'imposta, sgravio, garanzia — è codificata come **regola calcolabile**:
+
+- requisiti soggettivi: ATECO, dimensione, forma giuridica, territorio
+- requisiti di progetto: spese ammissibili, % contributo, ESL massimi (GBER)
+- vincoli d'aiuto: de minimis (300k/3 anni), cumulabilità tra misure, aiuti di
+  stato, certificazioni richieste (volontarie, di filiera, tracciabilità)
+- stato: valuta residua, sportello aperto/chiuso, graduatoria, scadenza
+
+Il motore produce un **ranking per valore atteso** su QUESTA azienda e QUESTO
+progetto: potenziale economico × probabilità di ammissibilità × capienza
+residua × urgenza. Esce una **lista breve azionabile** (le 5-10 misure che
+valgono davvero), non 300 schede. Ogni voce ha una motivazione esplicita:
+"✓ ammissibile perché...", "⚠ da verificare perché...", "✗ non accessibile
+perché (de minimis esaurito / ATECO escluso / termine passato)".
+
+### Azione, non lettura
+- **scheda azionabile** per misura: cosa fare, documenti richiesti, scadenza,
+  link ufficiale alla fonte (sempre citata), valutazione di ammissibilità con
+  motivazione
+- **calendario e alert** (email + push, motore push già previsto per Attend)
+- **pratica guidata**: checklist documenti con stato, generazione allegati,
+  **firme con V6 Sign**, deposito e storia della pratica
+- **portafoglio agevolazioni vivo** nella dashboard aziendale (non un PDF
+  statico): si aggiorna a ogni nuova misura, nuovo bilancio, nuovo consumo
+  de minimis
+- **report PDF** del portafoglio/progetto (enterprise, certificabile con V6
+  Sign con marca temporale) per commercialista e consulente — la versione
+  "da stampare" di un dato che resta vivo nel sistema
+
+### Fasi
+- **F1 — analisi cucita MVP**: profilo azienda (visura/bilancio inseriti a
+  mano o dal Data Core) + de minimis da RNA + catalogo curato (bandi agro
+  Toscana, nazionali agro, crediti d'imposta principali) + ranking sulle tre
+  modalità
+- **F2 — assistenza continua**: import assistito dei bandi (newsletter/
+  scraping con revisione umana), alert di aderenza, collegamenti automatici
+- **F3 — pratica end-to-end**: domande precompilate dal profilo, documenti
+  generati, firme V6 Sign, invio e monitoraggio
+- **F4 — consulenza scalabile**: piano per studi/consulenti che seguono
+  decine di aziende (il moltiplicatore commerciale del prodotto)
 
 ### Sfide aperte
-- **Affidabilità**: un bando sbagliato o con scadenza errata distrugge la
-  fiducia → doppio controllo umano, sempre link fonte ufficiale, disclaimer
-- **Manutenzione**: chi aggiorna il catalogo (procedura interna curata)
-- **Monetizzazione**: piano "bando seguito" per azienda o per studio/consulente
-  (moltiplicatore: un consulente copre decine di aziende)
+- **correttezza del motore regole**: è il cuore — ogni regola va validata su
+  casi reali (il primo banco di prova: la Fattoria stessa) e mantenuta
+  aggiornata alle scadenze normative (de minimis e GBER cambiano nel 2027)
+- **aggiornamento bandi**: curato in F1, assistito in F2 — mai pubblicare una
+  misura non verificata, sempre link alla fonte ufficiale
+- **responsabilità**: V6 Bandi calcola e propone, non garantisce l'ammissibilità
+  (disclaimer chiaro in ogni analisi e report)
+- **differenziazione**: il vantaggio non è l'elenco (chiunque lo ha) ma il
+  calcolo cucito (capienza, ranking, progetto) — è lì che va concentrato lo
+  sforzo di sviluppo
 
-### Primo passo (MVP, ~1 iterazione)
-Catalogo manuale (20–30 bandi Toscana attivi) + scadenzario con alert email +
-matching semplice su AteCO/comune, come pagina della famiglia su impresa con
-dashboard sull'API Render.
-
----
+### Primo passo (MVP, ~1-2 iterazioni)
+Profilo azienda automatico (dimensione + collegati + de minimis headroom da
+RNA) + catalogo curato (20-30 misure agro rilevanti + crediti autoapplicabili)
++ wizard progetto + ranking motivato. Criterio di successo: su un'azienda reale
+(Fattoria I Tosi Matti), V6 Bandi individua misure concretamente azionabili che
+il report standard sepolto tra le 300 schede non evidenzia — e lo dimostra in
+una pagina, non in 348.
 
 ## Priorità proposta (da decidere insieme)
 
@@ -134,7 +202,9 @@ dashboard sull'API Render.
    registrazione durevole, env rimaste: `V6_ATTEND_PARTNERS`, VAPID)
 2. **V6 Corsi MVP** — sblocca la formazione asincrona e valorizza le API
    piattaforme esistenti (più veloce del bandi: zero dati esterni da curare)
-3. **V6 Bandi F1** — più valore per il bacino agricolo ma richiede procedura
-   editoriale costante: partire quando il catalogo si può curare con ritmo
+3. **V6 Bandi F1** — analisi cucita (profilo + de minimis da RNA + wizard
+   progetto + ranking): più valore del catalogo standard perché è calcolata
+   sull'azienda, ma il motore regole richiede cura costante; benchmark da
+   superare: il report "26SF" (cucitura, copertura, azionabilità)
 
 Ogni idea riprende il documento quando si apre la relativa iterazione.
