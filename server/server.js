@@ -2789,6 +2789,189 @@ async function handleGestioneDocumentiInvia(req, res) {
   return sendJson(res, 200, esito);
 }
 
+/* Agenti con potere di firma (firma da V6 Chat): la pagina "Agenti" della
+ * dashboard aziendale. L'elenco NON e' configurabile a mano: sono le voci del
+ * registro chat con l'azienda dell'azienda che chiede (chi non ha installato
+ * V6 Chat non compare). Il grant richiede l'email del firmatario verificata
+ * con codice monouso: e' l'identificatore legale che motore inviti e
+ * certificato usano. */
+async function agentiAzienda(mailAzienda) {
+  const registrazioni = saasRegistrazioni.list()
+    .filter((r) => r.stato === 'attiva' && String(r.email || '').trim().toLowerCase() === mailAzienda);
+  const aziende = registrazioni.map((r) => chatMod.normalizzaAzienda(r.azienda)).filter(Boolean);
+  const registro = await chatMod.leggiRegistro(process.env);
+  const agenti = [];
+  for (const [mxid, voce] of registro || []) {
+    if (voce.ruolo === 'esterno') continue;
+    const az = chatMod.normalizzaAzienda(voce.azienda);
+    if (!az || !aziende.includes(az)) continue;
+    const reg = registrazioni.find((r) => chatMod.normalizzaAzienda(r.azienda) === az);
+    const grant = agentiFirmaStore.get(reg.partnerId, mxid);
+    agenti.push({
+      mxid,
+      nome: chatMod.nomePersonaDaMxid(mxid),
+      ruolo: voce.ruolo,
+      reparto: voce.reparto || '',
+      azienda: voce.azienda || '',
+      email: (grant && grant.email) || voce.email || '',
+      emailVerificata: !!(grant && grant.emailVerificata),
+      abilitato: !!(grant && grant.abilitato),
+      partnerId: reg.partnerId
+    });
+  }
+  agenti.sort((a, b) => a.nome.localeCompare(b.nome));
+  return { registrazioni, agenti };
+}
+
+async function handleGestioneAgenti(req, res) {
+  if (!accessOk(req, res)) return;
+  const mailAzienda = emailAzienda(req);
+  if (!mailAzienda) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
+  }
+  const { registrazioni, agenti } = await agentiAzienda(mailAzienda);
+  if (req.method === 'GET') {
+    return sendJson(res, 200, {
+      ok: true,
+      email: mailAzienda,
+      agenti,
+      senzaRegistrazione: registrazioni.length === 0,
+      verificaTtlMin: Math.round(agentiEmailCodeStore.ttlMs / 60000)
+    });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const mxid = chatMod.normalizzaUtente(payload && payload.mxid);
+  const abilitato = payload && payload.abilitato === true;
+  const agente = agenti.find((a) => a.mxid === mxid);
+  if (!agente) {
+    return sendJson(res, 403, { ok: false, error: 'Agente non trovato nella tua azienda: solo i tuoi agenti su V6 Chat possono ricevere il potere di firma' });
+  }
+  if (!abilitato && !(payload && payload.abilitato === false)) {
+    return sendJson(res, 400, { ok: false, error: 'Valore di abilitazione non valido' });
+  }
+  if (abilitato) {
+    if (!agente.email) {
+      return sendJson(res, 400, { ok: false, error: 'Prima verifica l\u2019email dell\u2019agente: e\u2019 l\u2019identit\u00e0 legale del firmatario' });
+    }
+    if (!agente.emailVerificata) {
+      return sendJson(res, 400, { ok: false, error: 'Email dell\u2019agente ancora non verificata: invia il codice e fai confermare il codice' });
+    }
+  }
+  const grant = agentiFirmaStore.imposta({
+    partnerId: agente.partnerId,
+    mxid,
+    email: agente.email,
+    abilitato,
+    da: mailAzienda
+  });
+  if (!grant) return sendJson(res, 400, { ok: false, error: 'Dati del grant non validi' });
+  salvaAgentiFirma();
+  audit.append(mailAzienda, abilitato ? 'agente-firma-abilitato' : 'agente-firma-revocato', { mxid, partnerId: agente.partnerId });
+  console.log(`Gestione agenti: ${mxid} ${abilitato ? 'abilitato' : 'disabilitato'} alla firma per "${agente.azienda}" (${agente.partnerId}) da ${mailAzienda}`);
+  return sendJson(res, 200, { ok: true, agente: Object.assign({}, agente, { abilitato: grant.abilitato, emailVerificata: grant.emailVerificata }) });
+}
+
+/* Verifica email del firmatario: codice monouso dedicato (stesso schema del
+ * login email, store separato). L'email resta nel grant NON verificata finche
+ * il codice non e' confermato. */
+async function handleGestioneAgenteVerifica(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!EMAIL_READY) {
+    return sendJson(res, 503, { ok: false, error: 'Invio email non configurato sul server' });
+  }
+  const mailAzienda = emailAzienda(req);
+  if (!mailAzienda) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
+  }
+  const ip = clientIp(req);
+  if (codeSendBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppe richieste, riprova pi\u00f9 tardi' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const mxid = chatMod.normalizzaUtente(payload && payload.mxid);
+  const email = login.normalizeEmail(payload && payload.email);
+  if (!login.validEmail(email)) {
+    return sendJson(res, 400, { ok: false, error: 'Email non valida' });
+  }
+  const { registrazioni, agenti } = await agentiAzienda(mailAzienda);
+  const agente = agenti.find((a) => a.mxid === mxid);
+  if (!agente) {
+    return sendJson(res, 403, { ok: false, error: 'Agente non trovato nella tua azienda' });
+  }
+  const grant = agentiFirmaStore.imposta({
+    partnerId: agente.partnerId,
+    mxid,
+    email,
+    abilitato: false,
+    da: mailAzienda
+  });
+  if (!grant) return sendJson(res, 400, { ok: false, error: 'Dati del grant non validi' });
+  salvaAgentiFirma();
+  const code = agentiEmailCodeStore.issue(email);
+  if (!code) {
+    return sendJson(res, 500, { ok: false, error: 'Generazione del codice fallita' });
+  }
+  const ttlMin = Math.round(agentiEmailCodeStore.ttlMs / 60000);
+  const ecoTest = process.env.APP_EMAIL_CODE_ECHO === '1';
+  if (!ecoTest) {
+    try {
+      await sendEmail({
+        from: SMTP_FROM,
+        to: email,
+        subject: 'Verifica email per la firma (V6 Sign)',
+        text: 'Il tuo codice di verifica \u00e8: ' + code + '\n\n' +
+          'Vale ' + ttlMin + ' minuti e pu\u00f2 essere usato una sola volta.\n' +
+          'Se non hai richiesto questo codice, ignora questa email.\n'
+      });
+    } catch (err) {
+      console.error('Invio codice verifica agente fallito:', err.message);
+      return sendJson(res, 502, { ok: false, error: 'Invio SMTP fallito: ' + err.message });
+    }
+  }
+  recordCodeSend(ip);
+  console.log(`Verifica email agente ${mxid} (${agente.azienda}): codice inviato a ${email}`);
+  return sendJson(res, 200, Object.assign({ ok: true, expiresInMinutes: ttlMin }, ecoTest ? { code } : {}));
+}
+
+async function handleGestioneAgenteVerificaConferma(req, res) {
+  if (!accessOk(req, res)) return;
+  const mailAzienda = emailAzienda(req);
+  if (!mailAzienda) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const mxid = chatMod.normalizzaUtente(payload && payload.mxid);
+  const { agenti } = await agentiAzienda(mailAzienda);
+  const agente = agenti.find((a) => a.mxid === mxid);
+  if (!agente || !agente.email) {
+    return sendJson(res, 404, { ok: false, error: 'Nessuna verifica in corso per questo agente' });
+  }
+  if (!agentiEmailCodeStore.verify(agente.email, payload && payload.codice)) {
+    return sendJson(res, 403, { ok: false, error: 'Codice non valido o scaduto' });
+  }
+  const grant = agentiFirmaStore.verificaEmail(agente.partnerId, mxid);
+  if (!grant) return sendJson(res, 404, { ok: false, error: 'Grant non trovato' });
+  salvaAgentiFirma();
+  audit.append(mailAzienda, 'agente-firma-email-verificata', { mxid, partnerId: agente.partnerId });
+  console.log(`Verifica email agente ${mxid} (${agente.azienda}): confermata`);
+  return sendJson(res, 200, { ok: true, agente: Object.assign({}, agente, { email: grant.email, emailVerificata: grant.emailVerificata, abilitato: grant.abilitato }) });
+}
+
 async function handleGestionePartners(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -4062,6 +4245,19 @@ function salvaPartnerRegistrati() {
   persist.salvaJsonCifrato(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
 }
 caricaPartnerRegistrati();
+
+/* Agenti con potere di firma (firma da V6 Chat): grant (partnerId, mxid).
+ * L'azienda li abilita dalla sua dashboard; l'email del firmatario si
+ * verifica con codice monouso dedicato (stesso schema del login email). */
+const SAAS_AGENTI_FILE = 'v6-saas-agenti.json';
+const agentiFirmaStore = saas.createAgentiStore({});
+function salvaAgentiFirma() {
+  persist.salvaJsonCifrato(SAAS_AGENTI_FILE, agentiFirmaStore.serialize());
+}
+agentiFirmaStore.hydrate(persist.leggiJsonCifrato(SAAS_AGENTI_FILE, null) || []);
+const agentiEmailCodeStore = login.createEmailCodeStore({
+  ttlMs: (APP_LOGIN_CODE_TTL_MIN > 0 && APP_LOGIN_CODE_TTL_MIN <= 60 ? APP_LOGIN_CODE_TTL_MIN : 10) * 60000
+});
 caricaEnvelopes();
 caricaMappaParti();
 try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
@@ -6089,6 +6285,15 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/agenti' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneAgenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/agenti/verifica') {
+    return handleGestioneAgenteVerifica(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/agenti/verifica/conferma') {
+    return handleGestioneAgenteVerificaConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/documenti/invia') {
     return handleGestioneDocumentiInvia(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

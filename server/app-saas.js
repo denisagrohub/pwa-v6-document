@@ -951,6 +951,108 @@ function createWebhookQueue(opts) {
   };
 }
 
+/* ---------- Agenti con potere di firma (firma da V6 Chat) ----------
+ * Grant (partnerId, mxid): l'azienda abilita i SUOI agenti (voci del registro
+ * chat con la sua azienda, mai gli esterni) a firmare da V6 Chat. L'email del
+ * firmatario e' quella verificata con codice monouso: cambiare email resetta
+ * la verifica. Persistenza come le registrazioni (serialize/hydrate). */
+function createAgentiStore(clock) {
+  const now = typeof clock === 'function' ? clock : Date.now;
+  const perPartner = new Map();
+
+  function mappa(partnerId) {
+    const id = String(partnerId || '');
+    if (!perPartner.has(id)) perPartner.set(id, new Map());
+    return perPartner.get(id);
+  }
+
+  function row(rec) {
+    return {
+      partnerId: rec.partnerId,
+      mxid: rec.mxid,
+      email: rec.email,
+      emailVerificata: rec.emailVerificata,
+      abilitato: rec.abilitato,
+      da: rec.da,
+      ts: rec.ts
+    };
+  }
+
+  function validaMxid(mxid) {
+    return typeof mxid === 'string' && mxid.startsWith('@') && mxid.includes(':') && mxid.length <= 255;
+  }
+
+  function validaEmail(email) {
+    return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  }
+
+  return {
+    get(partnerId, mxid) {
+      const rec = mappa(partnerId).get(String(mxid || '').trim().toLowerCase());
+      return rec ? row(rec) : null;
+    },
+    lista(partnerId) {
+      return [...mappa(partnerId).values()].sort((a, b) => a.ts - b.ts).map(row);
+    },
+    /* Abilita/disabilita (o registra l'email in attesa di verifica): l'email
+     * nuova torna NON verificata, quella invariata conserva lo stato. */
+    imposta(input) {
+      const partnerId = String((input && input.partnerId) || '');
+      const mxid = String((input && input.mxid) || '').trim().toLowerCase();
+      const email = String((input && input.email) || '').trim().toLowerCase();
+      if (!partnerId || !validaMxid(mxid) || !validaEmail(email)) return null;
+      const map = mappa(partnerId);
+      const attuale = map.get(mxid);
+      const rec = {
+        partnerId,
+        mxid,
+        email,
+        emailVerificata: attuale ? (attuale.email === email ? attuale.emailVerificata : false) : false,
+        abilitato: input && typeof input.abilitato === 'boolean'
+          ? (input.abilitato && (!attuale || attuale.email === email) && (!attuale || attuale.emailVerificata))
+          : (attuale ? attuale.abilitato : false),
+        /* Chi ha concesso resta finche' non ridichiarato: una chiamata senza
+         * 'da' (es. solo verifica email) non deve cancellare la traccia. */
+        da: input && input.da !== undefined ? String(input.da || '').trim().slice(0, 255) : (attuale ? attuale.da : ''),
+        ts: now()
+      };
+      map.set(mxid, rec);
+      return row(rec);
+    },
+    /* Codice monouso confermato: l'email del grant diventa verificata. */
+    verificaEmail(partnerId, mxid) {
+      const rec = mappa(partnerId).get(String(mxid || '').trim().toLowerCase());
+      if (!rec) return null;
+      rec.emailVerificata = true;
+      rec.ts = now();
+      return row(rec);
+    },
+    serialize() {
+      const tutte = [];
+      for (const mappa_ of perPartner.values()) for (const rec of mappa_.values()) tutte.push(row(rec));
+      return tutte;
+    },
+    hydrate(rows) {
+      for (const r of Array.isArray(rows) ? rows : []) {
+        if (!r || !r.partnerId || !validaMxid(r.mxid) || !validaEmail(r.email)) continue;
+        if (mappa(r.partnerId).has(String(r.mxid).toLowerCase())) continue;
+        mappa(r.partnerId).set(String(r.mxid).toLowerCase(), {
+          partnerId: String(r.partnerId),
+          mxid: String(r.mxid).toLowerCase(),
+          email: String(r.email).trim().toLowerCase(),
+          emailVerificata: r.emailVerificata === true,
+          abilitato: r.abilitato === true,
+          da: String(r.da || ''),
+          ts: Number(r.ts) || now()
+        });
+      }
+    },
+    sizes() {
+      return { agenti: [...perPartner.values()].reduce((n, m) => n + m.size, 0) };
+    }
+  };
+}
+
 module.exports = {
   API_KEY_PREFIX,
   WEBHOOK_RETRY_RITARDI,
@@ -973,6 +1075,7 @@ module.exports = {
   RICHIERE_MAX_PER_IP,
   RICHIERE_WINDOW_MS,
   createRegistrazioniStore,
+  createAgentiStore,
   generaChiavi,
   slugifyPartnerId,
   ipPrivato,
