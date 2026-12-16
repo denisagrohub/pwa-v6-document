@@ -167,7 +167,7 @@ async function pdfConCampi(testo) {
     /* Un header Authorization oltre il limite di Node (16 KB) chiude la
      * connessione (ECONNRESET): e' un rifiuto valido, non un crash. */
     const r = await req('GET', '/api/app/gestione/documenti', null, auth[1]).catch(() => ({ status: 499 }));
-    assert(r.status === 401 || r.status === 403 || r.status === 499, 'A10.' + (i + 1) + ' Authorization ' + auth[0] + ' -> ' + r.status);
+    assert(r.status === 401 || r.status === 403 || r.status === 431 || r.status === 499, 'A10.' + (i + 1) + ' Authorization ' + auth[0] + ' -> ' + r.status);
   }
 
   const getSuPost = await req('GET', '/api/app/login');

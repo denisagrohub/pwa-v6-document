@@ -1706,6 +1706,10 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
       '<label style="display:block;margin-top:8px"><input type="checkbox" id="imp-consegna-pdf"' + (cs.pdfNelWebhook ? ' checked' : '') + '> Allega il PDF firmato (base64) al webhook <code>envelope.completa</code></label>' +
       '<span class="dettaglio">Se disattivato, le piattaforme collegate scaricano il PDF firmato con <code>GET /api/saas/v1/envelopes/:id/document</code>. L\u2019endpoint è sempre attivo: questa opzione aggiunge solo la copia in linea nel webhook.</span>' +
       '</div></div>' +
+      '<div class="riga"><div class="principale"><strong>📝 Firma elettronica semplice (FES)</strong>' +
+      '<label style="display:block;margin-top:8px"><input type="checkbox" id="imp-fes"' + (impostazioni.firmaSemplice ? ' checked' : '') + '> Consenti alla nostra azienda di firmare anche in modalità semplice (senza pagina di certificato e senza marca temporale)</label>' +
+      '<span class="dettaglio">La scelta resta per ogni documento in fase di firma: con FES la firma è comunque valida (art. 24 CAD / art. 25 eIDAS) ma con peso probatorio minore, e il PDF lo dichiara con la nota "FIRMA ELETTRONICA SEMPLICE". La traccia nel registro V6 Sign resta sempre.</span>' +
+      '</div></div>' +
       '<div class="riga"><div class="principale"><strong>🏢 Dati azienda (timbro e documenti)</strong>' +
       '<span class="dettaglio">Ragione sociale, sede e dati fiscali/contatti dell\u2019azienda: servono al generatore del timbro, che si precompila da qui. Se manca un dato quando generi il timbro, il wizard te lo chiede e lo salva qui.</span>' +
       '<div id="dati-azienda-slot" style="margin-top:10px"><span class="dettaglio">Verifico i dati azienda\u2026</span></div>' +
@@ -1736,7 +1740,7 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
     richiedi('/api/app/gestione/impostazioni', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie }, consegna: { pdfNelWebhook: impConsegnaPdf() } })
+      body: JSON.stringify({ nome: $('imp-nome').value, notifiche: { pdfCompletato: $('imp-pdf').checked, copie: copie }, consegna: { pdfNelWebhook: impConsegnaPdf() }, firmaSemplice: $('imp-fes') ? $('imp-fes').checked : false })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
       stato('✅ Impostazioni salvate.');

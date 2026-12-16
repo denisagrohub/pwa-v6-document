@@ -1220,7 +1220,8 @@ async function handleGestioneImpostazioni(req, res) {
       piano: usoQuotaAzienda(mailAzienda),
       piani: saas.PIANI,
       notifiche: imp.notifiche,
-      consegna: imp.consegna
+      consegna: imp.consegna,
+      firmaSemplice: imp.firmaSemplice
     });
   }
   let payload;
@@ -1254,13 +1255,17 @@ async function handleGestioneImpostazioni(req, res) {
   /* Il POST riscrive il record: i campioni firma (se salvati) restano al loro
    * posto, si cambiano solo dall'endpoint dedicato /impostazioni/campioni. */
   const precedenti = impostazioniAziende[mailAzienda] || {};
+  /* Opt-in FES: solo booleano esplicito cambia lo stato; assente = invariato. */
+  const firmaSemplice = typeof (payload && payload.firmaSemplice) === 'boolean'
+    ? payload.firmaSemplice
+    : precedenti.firmaSemplice === true;
   const daTenere = {};
   if (precedenti.campioni) daTenere.campioni = precedenti.campioni;
   if (precedenti.timbroDati) daTenere.timbroDati = precedenti.timbroDati;
   if (precedenti.controllo) daTenere.controllo = precedenti.controllo;
   impostazioniAziende[mailAzienda] = Object.assign(
     daTenere,
-    { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() }
+    { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, firmaSemplice, aggiornatoIl: Date.now() }
   );
   salvaImpostazioni();
   console.log('Impostazioni azienda aggiornate per ' + mailAzienda);
@@ -2738,7 +2743,10 @@ async function handleInviteVerify(req, res) {
     campioni: !!(p.camp && p.from),
     /* Il destinatario e' un'azienda registrata: la pagina firma potra'
      * offrire i SUOI campioni e i SUOI dati dopo la verifica d'identita'. */
-    registrata: !!emailRegistrata(p.to)
+    registrata: !!emailRegistrata(p.to),
+    /* Firma elettronica semplice: la scelta resta al firmatario, ma solo se
+     * la SUA azienda l'ha attivata nelle impostazioni. */
+    firmaSemplice: !!emailRegistrata(p.to) && firmaSempliceDi(p.to)
   });
 }
 
@@ -3126,6 +3134,14 @@ async function handleInviteSigned(req, res) {
   }
   const san = invite.sanitizeSignedInput(payload);
   if (!san) return sendJson(res, 400, { ok: false, error: 'Firmato non valido (PDF, impronta o firme)' });
+  /* Firma elettronica semplice (FES): solo se la firma NON chiede il
+   * certificato e appartiene a un'azienda registrata che l'ha attivata nelle
+   * impostazioni. Il modo viene riverificato qui sul server, senza fidarsi
+   * del client. */
+  const modoFes = String((payload && payload.modo) || '').trim().toUpperCase() === 'FES';
+  if (modoFes && !(emailRegistrata(p.to) && firmaSempliceDi(p.to))) {
+    return sendJson(res, 403, { ok: false, error: 'Firma elettronica semplice non disponibile: attivala nelle impostazioni della tua azienda' });
+  }
   const rec = praticaStore.resolve(p.doc);
   if (rec && rec.stato === 'in_negoziazione') {
     return sendJson(res, 409, { ok: false, error: 'Firma bloccata: il documento è in negoziazione. Attendi la versione approvata.' });
@@ -3134,7 +3150,8 @@ async function handleInviteSigned(req, res) {
     bytes: san.bytes,
     signedSha256: san.signedSha256,
     answers: san.answers,
-    signs: san.signs
+    signs: san.signs,
+    modo: modoFes ? 'FES' : undefined
   }, Number(p.exp) || 0);
   salvaDocFirmato(p.doc);
   const saasEnv = saasEnvelopes.recordSignature(p.doc, p.to);
@@ -3177,11 +3194,14 @@ async function assembleFinalInPool(docSha, docName) {
     return false;
   }
   let esito;
+  const firmatariPool = signedStore.signers(docSha);
+  const tuttiFesPool = firmatariPool.length > 0 && firmatariPool.every((s) => s.modo === 'FES');
   try {
     esito = await pdfPool.esegui({
       base,
       docName: docName || 'documento',
-      firmatari: signedStore.signers(docSha),
+      firmatari: firmatariPool,
+      tuttiFes: tuttiFesPool,
       eventi: eventStore.list(docSha),
       revisione: (signedStore.meta(docSha) || {}).revisione || null,
       codice: (signedStore.meta(docSha) || {}).codice || '',
@@ -3205,10 +3225,12 @@ async function assembleFinalInPool(docSha, docName) {
     else if (nota.tipo === 'fallito') console.warn('TSA: richiesta fallita (' + nota.motivo + '), certificato emesso senza timestamp esterno');
     signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
-    salvaCertificatoRilasciato({
-      tipo: 'firma', cid: esito.cid, root: esito.root, issued: esito.issued,
-      docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
-    });
+    if (!esito.fes) {
+      salvaCertificatoRilasciato({
+        tipo: 'firma', cid: esito.cid, root: esito.root, issued: esito.issued,
+        docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
+      });
+    }
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
       const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
@@ -3327,17 +3349,23 @@ async function assembleFinal(docSha, docName) {
     }
     /* Certificato del documento finale: stesso layout del certificato del
      * firmatario (logo, intestazione navy, sezioni, catena di hash, QR),
-     * disegnato dal modulo condiviso con le formule di hash di sempre. */
+     * disegnato dal modulo condiviso con le formule di hash di sempre.
+     * Firma elettronica semplice (FES): se TUTTI i firmatari hanno firmato
+     * in FES, niente certificato e niente TSA — al loro posto la nota FES
+     * con l'impronta e la data, cosi' il documento dichiara da solo il suo
+     * peso probatorio. Basta UN firmatario in modalita' normale per tornare
+     * al percorso completo (fail-safe verso la prova piu' forte). */
     const finalBytes = Buffer.from(await doc.save());
     const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
     const metaFirma = signedStore.meta(docSha) || {};
-    /* Timestamp RFC 3161 del documento firmato (TSA esterna, best-effort):
-     * il token DER conservato nel registro attesta l'esistenza del PDF con
-     * queste impronte a una data certa, verificabile con openssl anche dopo.
-     * Lo si chiede PRIMA di disegnare la pagina: la sezione ancoraggio del
-     * certificato ne riporta l'esito. */
+    const tuttiFes = (() => {
+      const firmatari = signedStore.signers(docSha);
+      return firmatari.length > 0 && firmatari.every((s) => s.modo === 'FES');
+    })();
     let tsaInfo = null;
     let tsaNota = { tipo: 'non-richiesto' };
+    let certificato = null;
+    if (!tuttiFes) {
     if (tsa.urlTsa()) {
       try {
         const t = await tsa.richiediTimestamp(finalBytes);
@@ -3354,7 +3382,7 @@ async function assembleFinal(docSha, docName) {
         console.warn('TSA: richiesta fallita (' + e.message + '), certificato emesso senza timestamp esterno');
       }
     }
-    const certificato = await certificatoPagina.aggiungiPaginaCertificato({
+    const certificatoAggiunto = await certificatoPagina.aggiungiPaginaCertificato({
       doc,
       pdfLib,
       docName,
@@ -3368,13 +3396,33 @@ async function assembleFinal(docSha, docName) {
       tsaNota,
       baseUrl: basePubblico()
     });
+    certificato = certificatoAggiunto;
+    } else {
+      /* Nota FES al posto della pagina di certificato: chi legge il PDF
+       * vede subito che si tratta di una firma semplice, con l'impronta
+       * che aggancia il documento alla registrazione del server. */
+      const pagine = doc.getPages();
+      const ultima = pagine[pagine.length - 1];
+      if (ultima) {
+        ultima.drawText('FIRMA ELETTRONICA SEMPLICE (FES): documento firmato senza verifica di identita e senza certificato.', {
+          x: 40, y: 14, size: 7, font, color: rgb(0.45, 0.45, 0.55)
+        });
+        ultima.drawText('Registro V6 Sign: ' + signedSha.slice(0, 24) + ' - ' +
+          new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC', {
+          x: 40, y: 5, size: 6.5, font, color: rgb(0.45, 0.45, 0.55)
+        });
+      }
+      console.log('Assemblaggio FES (' + docName + '): certificato e TSA saltati, nota FES apposta per ' + docSha.slice(0, 8));
+    }
     const outBytes = Buffer.from(await doc.save());
     signedStore.setFinal(docSha, outBytes, undefined, tsaInfo);
     salvaDocFirmato(docSha);
-    salvaCertificatoRilasciato({
-      tipo: 'firma', cid: certificato.cid, root: certificato.root, issued: certificato.issued,
-      docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
-    });
+    if (!tuttiFes) {
+      salvaCertificatoRilasciato({
+        tipo: 'firma', cid: certificato.cid, root: certificato.root, issued: certificato.issued,
+        docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
+      });
+    }
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
     if (saasEnvFinale) {
       const aggiornato = saasEnvelopes.setFinal(saasEnvFinale.id);
@@ -3888,7 +3936,8 @@ function impostazioniDi(email) {
   return {
     nome: typeof rec.nome === 'string' ? rec.nome : '',
     notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie },
-    consegna: { pdfNelWebhook: !!(rec.consegna && rec.consegna.pdfNelWebhook) }
+    consegna: { pdfNelWebhook: !!(rec.consegna && rec.consegna.pdfNelWebhook) },
+    firmaSemplice: rec.firmaSemplice === true
   };
 }
 
@@ -3932,6 +3981,17 @@ function controlloDi(email) {
   const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
   const src = (rec.controllo && typeof rec.controllo === 'object' && !Array.isArray(rec.controllo)) ? rec.controllo : {};
   return { piva: src.piva !== false, vies: src.vies !== false };
+}
+
+/* Firma elettronica semplice (FES): opt-in per azienda, default OFF. Attiva,
+ * la pagina firma offre alla parte aziendale di firmare il documento SENZA
+ * pagina di certificato e senza timestamp TSA: la firma resta valida
+ * (art. 24 CAD, art. 25 eIDAS) ma con peso probatorio minore, e il documento
+ * lo dichiara con la nota FES al posto del certificato. Il registro eventi
+ * del server resta in ogni caso: la traccia minima non si disattiva. */
+function firmaSempliceDi(email) {
+  const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
+  return rec.firmaSemplice === true;
 }
 
 /* Dati azienda del generatore di timbro (ragione sociale, P.IVA, sede...):

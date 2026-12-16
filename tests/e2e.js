@@ -828,6 +828,115 @@ function assert(cond, msg) {
   const verOspite = await req('POST', '/api/app/invite/verify', { token: tokCampioni });
   assert(verReg.json().registrata === true && !verOspite.json().registrata,
     'verify distingue il destinatario azienda registrata dall\u2019ospite');
+
+  /* ---------- Firma elettronica semplice (FES) ---------- */
+  /* Opt-in per azienda: attivata nelle impostazioni, esposta dalla verify solo
+   * per il firmatario azienda che l'ha attiva, il firmato col modo FES e'
+   * accettato solo se l'azienda del firmatario l'ha attiva, e l'assemblaggio
+   * finale salta certificato e TSA apponendo la nota FES. */
+  function testoPdfFes(bytes) {
+    const zlib = require('zlib');
+    const raw = bytes.toString('latin1');
+    let testo = raw;
+    for (const m of raw.matchAll(/stream\r?\n/g)) {
+      const start = m.index + m[0].length;
+      const end = raw.indexOf('endstream', start);
+      if (end < 0) continue;
+      try {
+        const stream = zlib.inflateSync(Buffer.from(raw.slice(start, end), 'latin1')).toString('latin1');
+        testo += stream;
+        /* pdf-lib incita le stringhe testo in esadecimale (<4D41...> Tj). */
+        for (const h of stream.matchAll(/<([0-9A-Fa-f]+)>/g)) {
+          testo += Buffer.from(h[1], 'hex').toString('latin1');
+        }
+      } catch (_) { /* binario */ }
+    }
+    return testo;
+  }
+  const fesOff = await req('GET', '/api/app/gestione/impostazioni', null, tokAz);
+  assert(fesOff.status === 200 && fesOff.json().firmaSemplice === false,
+    'FES: default spento nelle impostazioni azienda');
+  const fesOn = await req('POST', '/api/app/gestione/impostazioni', {
+    nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: [] }, consegna: { pdfNelWebhook: true }, firmaSemplice: true
+  }, tokAz);
+  assert(fesOn.status === 200, 'FES: l\u2019azienda attiva la firma semplice');
+  const fesDopo = await req('GET', '/api/app/gestione/impostazioni', null, tokAz);
+  assert(fesDopo.json().firmaSemplice === true, 'FES: rilettura con la firma semplice attiva');
+  const fesRiscrivi = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: [] } }, tokAz);
+  assert(fesRiscrivi.status === 200 && (await req('GET', '/api/app/gestione/impostazioni', null, tokAz)).json().firmaSemplice === true,
+    'FES: il POST senza il campo conserva lo stato (come i campioni)');
+  const verFesAz = await req('POST', '/api/app/invite/verify', { token: tokFraAziende });
+  const verFesOspite = await req('POST', '/api/app/invite/verify', { token: tokCampioni });
+  assert(verFesAz.json().firmaSemplice === true && verFesOspite.json().firmaSemplice === false,
+    'FES: la verify la espone solo per l\u2019azienda che l\u2019ha attiva, mai per gli ospiti');
+  const fesOspite = await req('POST', '/api/app/invite/signed', {
+    token: tokSenza, modo: 'FES', pdfBase64: pdfFirma, signedSha256: shaFirmato, answers: {}, signs: []
+  });
+  assert(fesOspite.status === 403, 'FES: un ospite non puo\u2019 firmare in modalita\u2019 semplice -> 403');
+  /* Firma FES completa su envelope SaaS: firmatario unico = azienda con FES
+   * attiva. Il documento finale esce SENZA pagina di certificato e con la
+   * nota FES (impronta + data) al suo posto. */
+  const { PDFDocument: PDFlFes, StandardFonts: SFFes } = require('../server/node_modules/pdf-lib');
+  const docFes = await PDFlFes.create();
+  const pgFes = docFes.addPage([595.28, 841.89]);
+  pgFes.drawText('Contratto FES', { x: 48, y: 780, size: 14, font: await docFes.embedFont(SFFes.Helvetica) });
+  const pdfFes = Buffer.from(await docFes.save());
+  const envFes = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'fes.pdf', pdfBase64: pdfFes.toString('base64'), days: 5,
+    signers: [{ email: 'antonio@azienda-e2e.it' }], idempotencyKey: 'e2e-fes-1'
+  }, 'v6sk_test123');
+  assert(envFes.status === 200, 'FES: envelope col firmatario azienda FES creata');
+  const urlFes = (/#invito=([^&]+)/.exec(envFes.json().signers[0].url) || [])[1];
+  const shaFes = require('crypto').createHash('sha256').update(pdfFes).digest('hex');
+  const fesSigned = await req('POST', '/api/app/invite/signed', {
+    token: urlFes, modo: 'FES', pdfBase64: pdfFes.toString('base64'), signedSha256: shaFes, answers: {}, signs: []
+  });
+  assert(fesSigned.status === 200 && fesSigned.json().finaleInCorso === true,
+    'FES: firma semplice dell\u2019azienda accettata con assemblaggio in corso (' + fesSigned.status + ')');
+  let fesFinale = null;
+  for (let i = 0; i < 40 && !fesFinale; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    const f = await req('GET', '/api/app/invite/final?token=' + encodeURIComponent(urlFes)).catch(() => null);
+    if (f && f.status === 200) fesFinale = f.buf;
+  }
+  assert(fesFinale, 'FES: documento finale assemblato');
+  const testoFes = testoPdfFes(fesFinale);
+  assert(testoFes.includes('FIRMA ELETTRONICA SEMPLICE') && !testoFes.includes('CERTIFICATO N.'),
+    'FES: il documento finale porta la nota FES e NON la pagina di certificato');
+  /* Fallback fail-safe: con UN solo firmatario in modalita' normale il
+   * documento finale torna al percorso completo (certificato, niente nota
+   * FES), anche se gli altri hanno firmato in FES. */
+  const docMisto = await PDFlFes.create();
+  const pgMisto = docMisto.addPage([595.28, 841.89]);
+  pgMisto.drawText('Contratto misto', { x: 48, y: 780, size: 14, font: await docMisto.embedFont(SFFes.Helvetica) });
+  const pdfMisto = Buffer.from(await docMisto.save());
+  const envMisto = await req('POST', '/api/saas/v1/envelopes', {
+    name: 'misto.pdf', pdfBase64: pdfMisto.toString('base64'), days: 5,
+    signers: [{ email: 'antonio@azienda-e2e.it' }, { email: 'misto@esempio.it' }], idempotencyKey: 'e2e-fes-2'
+  }, 'v6sk_test123');
+  assert(envMisto.status === 200 && envMisto.json().signers.length === 2, 'FES: envelope mista a 2 firmatari creata');
+  const urlMistoAz = (/#invito=([^&]+)/.exec(envMisto.json().signers[0].url) || [])[1];
+  const urlMistoOspite = (/#invito=([^&]+)/.exec(envMisto.json().signers[1].url) || [])[1];
+  const shaMisto = require('crypto').createHash('sha256').update(pdfMisto).digest('hex');
+  const mistoAz = await req('POST', '/api/app/invite/signed', {
+    token: urlMistoAz, modo: 'FES', pdfBase64: pdfMisto.toString('base64'), signedSha256: shaMisto, answers: {}, signs: []
+  });
+  assert(mistoAz.status === 200, 'FES: firma FES del primo firmatario accettata');
+  const mistoOspite = await req('POST', '/api/app/invite/signed', {
+    token: urlMistoOspite, pdfBase64: pdfMisto.toString('base64'), signedSha256: shaMisto, answers: {}, signs: []
+  });
+  assert(mistoOspite.status === 200, 'FES: firma normale dell\u2019ospite accettata');
+  let mistoFinale = null;
+  for (let i = 0; i < 40 && !mistoFinale; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    const f = await req('GET', '/api/app/invite/final?token=' + encodeURIComponent(urlMistoOspite)).catch(() => null);
+    if (f && f.status === 200) mistoFinale = f.buf;
+  }
+  assert(mistoFinale, 'FES: documento finale misto assemblato');
+  const testoMisto = testoPdfFes(mistoFinale);
+  assert(testoMisto.includes('CERTIFICATO N.') && !testoMisto.includes('FIRMA ELETTRONICA SEMPLICE'),
+    'FES: basta un firmatario normale per tornare al certificato completo (fail-safe)');
+
   /* Wizard: il mittente vede subito se l'email del firmatario e' un'azienda
    * V6 registrata (variante dashboard) e, se sbaglia indirizzo sul dominio
    * giusto, riceve i suggerimenti. */

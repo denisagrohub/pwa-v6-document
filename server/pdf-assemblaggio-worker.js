@@ -55,11 +55,29 @@ const certificatoPagina = require('./certificato-pagina.js');
      * firmatario (logo, intestazione navy, sezioni, catena di hash, QR),
      * disegnato dal modulo condiviso con le formule di hash di sempre. La TSA
      * si chiama PRIMA di disegnare la pagina: la sezione ancoraggio del
-     * certificato ne riporta l'esito. */
+     * certificato ne riporta l'esito. Firma elettronica semplice (FES): se
+     * il job lo dichiara (TUTTI i firmatari in FES), niente TSA e niente
+     * certificato — al loro posto la nota FES con impronta e data. */
     const finalBytes = Buffer.from(await doc.save());
     const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
     let tsaInfo = null;
     let tsaNota = { tipo: 'non-richiesto' };
+    if (job.tuttiFes) {
+      const pagine = doc.getPages();
+      const ultima = pagine[pagine.length - 1];
+      if (ultima) {
+        ultima.drawText('FIRMA ELETTRONICA SEMPLICE (FES): documento firmato senza verifica di identita e senza certificato.', {
+          x: 40, y: 14, size: 7, font, color: rgb(0.45, 0.45, 0.55)
+        });
+        ultima.drawText('Registro V6 Sign: ' + signedSha.slice(0, 24) + ' - ' +
+          new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC', {
+          x: 40, y: 5, size: 6.5, font, color: rgb(0.45, 0.45, 0.55)
+        });
+      }
+      const outBytesFes = Buffer.from(await doc.save());
+      parentPort.postMessage({ id: job.id, ok: true, esito: { outBytes: outBytesFes, fes: true } });
+      return;
+    }
     if (tsa.urlTsa()) {
       try {
         const t = await tsa.richiediTimestamp(finalBytes);
