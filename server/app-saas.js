@@ -1053,6 +1053,78 @@ function createAgentiStore(clock) {
   };
 }
 
+/* ---------- Gate di firma da V6 Chat (fatturazione) ----------
+ * L'agente firma per l'azienda se: (1) la sua voce del registro chat ha
+ * l'azienda; (2) esiste una registrazione partner ATTIVA con quell'azienda;
+ * (3) il grant (partnerId, mxid) e' abilitato; (4) il piano ha quota residua
+ * nella finestra mobile (stesso conteggio dei canali dashboard e API).
+ * ECCEZIONE al fail-open: questo gate e' fatturazione, resta CHIUSO senza
+ * sottoscrizione (il fail-open protegge l'integrita' della firma in corso,
+ * non l'accesso al servizio). Factory con dipendenze iniettate: testabile
+ * senza rete. */
+function createGateFirmaChat(opts) {
+  const leggiRegistro = opts.leggiRegistro;
+  const registrazioni = opts.registrazioni;
+  const agenti = opts.agenti;
+  const envelopes = opts.envelopes;
+  const partnerIdDi = opts.partnerIdDi;
+  const now = opts && typeof opts.now === 'function' ? opts.now : Date.now;
+
+  function pianoDi(mailAzienda, registrazioniAzienda) {
+    const pianoNome = pianoMigliore(registrazioniAzienda, mailAzienda);
+    return { pianoNome, piano: PIANI[pianoNome] || PIANI.gratuita };
+  }
+
+  function quotaDi(mailAzienda, registrazioniTutte, registrazioniAzienda, piano) {
+    if (!(piano.envelopeSettimana > 0 || piano.envelopeMese > 0)) return null;
+    const finestra = piano.envelopeSettimana > 0 ? 7 : 30;
+    const limite = piano.envelopeSettimana > 0 ? piano.envelopeSettimana : piano.envelopeMese;
+    return {
+      limite,
+      usate: conteggioFirmeAzienda(registrazioniTutte, envelopes, mailAzienda, now() - finestra * 86400000, partnerIdDi(mailAzienda)),
+      periodo: piano.envelopeSettimana > 0 ? 'settimana' : 'mese'
+    };
+  }
+
+  return {
+    async autorizza(mxid) {
+      const utente = String(mxid || '').trim().toLowerCase();
+      const registro = await leggiRegistro();
+      const voce = registro ? (registro.get(utente) || null) : null;
+      if (!voce || !voce.azienda) return { ok: false, motivo: 'senza_azienda' };
+      const az = String(voce.azienda || "").trim().toLowerCase().slice(0, AZIENDA_MAX);
+      const tutte = registrazioni();
+      const registrazioniAzienda = tutte.filter((r) => r.stato === 'attiva' && String(r.azienda || '').trim().toLowerCase().slice(0, AZIENDA_MAX) === az);
+      if (!registrazioniAzienda.length) return { ok: false, motivo: 'azienda_non_abilitata' };
+      const partner = registrazioniAzienda[0];
+      const grant = agenti.get(partner.partnerId, utente);
+      if (!grant || !grant.abilitato) return { ok: false, motivo: 'non_abilitato' };
+      const mailAzienda = String(partner.email || '').trim().toLowerCase();
+      const { pianoNome, piano } = pianoDi(mailAzienda, registrazioniAzienda);
+      const quota = quotaDi(mailAzienda, tutte, registrazioniAzienda, piano);
+      if (quota && quota.usate >= quota.limite) {
+        return { ok: false, motivo: 'quota', piano: pianoNome, azienda: partner.azienda, mailAzienda, quota };
+      }
+      return { ok: true, partner, grant, mailAzienda, azienda: partner.azienda, piano: pianoNome, quota };
+    },
+    /* Firma aperta da chat -> una envelope sintetica col partnerId sintetico
+     * dell'azienda: consuma la stessa quota di dashboard e chiavi API. */
+    registraUso(esito) {
+      const mailAzienda = String((esito && esito.mailAzienda) || '').trim().toLowerCase();
+      if (!mailAzienda) return null;
+      const registro = envelopes.create({
+        name: (esito && esito.nome) || 'firma-da-chat',
+        docSha256: (esito && esito.docSha256) || '',
+        callbackUrl: '',
+        idempotencyKey: '',
+        days: esito && Number.isFinite(esito.giorni) ? esito.giorni : 5,
+        signers: Array.isArray(esito && esito.signers) ? esito.signers : []
+      }, { partnerId: partnerIdDi(mailAzienda) });
+      return registro.ok ? registro : null;
+    }
+  };
+}
+
 module.exports = {
   API_KEY_PREFIX,
   WEBHOOK_RETRY_RITARDI,
@@ -1076,6 +1148,7 @@ module.exports = {
   RICHIERE_WINDOW_MS,
   createRegistrazioniStore,
   createAgentiStore,
+  createGateFirmaChat,
   generaChiavi,
   slugifyPartnerId,
   ipPrivato,

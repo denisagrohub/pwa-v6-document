@@ -4278,6 +4278,31 @@ agentiFirmaStore.hydrate(persist.leggiJsonCifrato(SAAS_AGENTI_FILE, null) || [])
 const agentiEmailCodeStore = login.createEmailCodeStore({
   ttlMs: (APP_LOGIN_CODE_TTL_MIN > 0 && APP_LOGIN_CODE_TTL_MIN <= 60 ? APP_LOGIN_CODE_TTL_MIN : 10) * 60000
 });
+
+/* Gate di firma da chat (fatturazione): dipendenze reali del server. */
+const gateFirmaChat = saas.createGateFirmaChat({
+  leggiRegistro: () => chatMod.leggiRegistro(process.env),
+  registrazioni: () => saasRegistrazioni.list(),
+  agenti: agentiFirmaStore,
+  envelopes: saasEnvelopes,
+  partnerIdDi: partnerIdAzienda
+});
+
+const MOTIVI_GATE_FIRMA = {
+  senza_azienda: 'Azienda di appartenenza non impostata: l\u2019amministrazione la assegna dal pannello Organizzazione di V6 Chat.',
+  azienda_non_abilitata: 'La tua azienda non ha V6 Sign attivo per la firma da chat.',
+  non_abilitato: 'Il tuo account non ha il potere di firma: l\u2019azienda lo abilita dalla sua dashboard V6 Sign (sezione Agenti).',
+  quota: 'Quota del piano V6 Sign esaurita per questa azienda.'
+};
+
+function rispostaGateFirma(res, gate) {
+  const quota = gate.motivo === 'quota' && gate.quota ? ' (' + gate.quota.usate + '/' + gate.quota.limite + ' a ' + gate.quota.periodo + ')' : '';
+  return sendJson(res, gate.motivo === 'quota' ? 429 : 403, {
+    ok: false,
+    motivo: gate.motivo,
+    error: (MOTIVI_GATE_FIRMA[gate.motivo] || 'Firma non autorizzata') + quota
+  });
+}
 caricaEnvelopes();
 caricaMappaParti();
 try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si parte da RAM vuota */ }
@@ -5544,6 +5569,12 @@ async function handleDebriefFirma(req, res) {
   if (!chk.ok) {
     return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
   }
+  /* Gate di fatturazione: l'agente firma per un'azienda con V6 Sign attivo,
+   * grant abilitato e quota residua. Fail-closed (e' fatturazione). */
+  const gate = await gateFirmaChat.autorizza(chk.utente);
+  if (!gate.ok) {
+    return rispostaGateFirma(res, gate);
+  }
   const pdf = await debriefMod.pdfDebriefCertificato(process.env, CHAT_HOMESERVER, payload.token, payload && payload.roomId, chk.utente);
   if (!pdf.ok) {
     const status = pdf.motivo === 'fuori_dalla_chat' ? 403 : pdf.motivo === 'senza_debrief' ? 400 : pdf.motivo === 'pdf_lib' || pdf.motivo === 'modello' ? 503 : 502;
@@ -5573,6 +5604,17 @@ async function handleDebriefFirma(req, res) {
   }
   signedStore.putBase(sha, pdf.bytes, mintati[0].exp, { name: pdf.nome || 'debrief.pdf', totale: firmatari.length });
   salvaDocFirmato(sha);
+  /* La firma aperta da chat consuma la quota azienda (stessa finestra
+   * mobile di dashboard e chiavi API): una envelope sintetica per documento. */
+  try {
+    gateFirmaChat.registraUso({
+      mailAzienda: gate.mailAzienda,
+      nome: pdf.nome || 'debrief.pdf',
+      docSha256: sha,
+      giorni: 5,
+      signers: firmatari.map((f) => f.utente)
+    });
+  } catch (_) { /* il conteggio non blocca mai la firma in corso */ }
   /* Il bot annuncia in chat la catena dei link, in ordine: chi deve firmare
    * dopo lo sa e il chief vede il documento senza dipendere dall'app. */
   try {
@@ -5590,6 +5632,39 @@ async function handleDebriefFirma(req, res) {
     link: invite.inviteLink(mintati[pos].token),
     scadenza: mintati[0].exp,
     firme: firmatari.map((f, i) => ({ nome: debriefMod.nomeDaUtente(f.utente), ruolo: f.etichetta, link: invite.inviteLink(mintati[i].token) }))
+  });
+}
+
+/* Stato firma da chat per l'utente: la PWA legge da qui se mostrare i
+ * pulsanti di firma (mai decisi lato client). 200 anche quando non
+ * abilitato: e' uno stato, non un errore. */
+async function handleChatFirmaStato(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'V6 Sign non e\u2019 configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const gate = await gateFirmaChat.autorizza(chk.utente);
+  if (!gate.ok) {
+    return sendJson(res, 200, { ok: true, abilitato: false, motivo: gate.motivo });
+  }
+  const quota = gate.quota
+    ? { usate: gate.quota.usate, limite: gate.quota.limite, periodo: gate.quota.periodo }
+    : null;
+  return sendJson(res, 200, {
+    ok: true,
+    abilitato: true,
+    azienda: gate.azienda,
+    piano: gate.piano,
+    quota
   });
 }
 
@@ -6203,6 +6278,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/firma') {
     return handleDebriefFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/firma/stato') {
+    return handleChatFirmaStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/guidato') {
     return handleDebriefGuidato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

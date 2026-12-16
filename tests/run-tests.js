@@ -1357,6 +1357,64 @@ const listaAg = agentiStore.lista('rossi');
 ok(listaAg.length === 1 && listaAg[0].da === 'titolo@rossi.it', 'agenti: lista per azienda con chi ha concesso');
 ok(agentiStore.lista('altra-azienda').length === 0, 'agenti: lista di un altra azienda vuota');
 
+/* Gate di firma da chat: azienda nel registro -> partner attivo -> grant ->
+ * quota del piano. Factory con dipendenze finte, senza rete (IIFE async,
+ * il file e' CommonJS). */
+const tAgentiGateAsync = (async () => {
+  const MX_AG = '@mario.rossi:v6chat-synapse.onrender.com';
+  const MX_ALTRO = '@chiunque:server';
+  function creaGate(opzioni) {
+    const op = Object.assign({ piano: 'enterprise', abilitato: true, envelopeUsate: 0 }, opzioni || {});
+    const MENU = 'azienda:titolo@rossi.it';
+    const registro = new Map([
+      [MX_AG, { ruolo: 'agente', reparto: '', azienda: op.azienda !== undefined ? op.azienda : 'Rossi & Figli' }],
+      [MX_ALTRO, { ruolo: 'agente', reparto: '', azienda: op.aziendaAltro !== undefined ? op.aziendaAltro : 'Rossi & Figli' }]
+    ]);
+    const registrazioniFinte = [
+      { partnerId: 'rossi-figli', azienda: 'Rossi & Figli', email: 'titolo@rossi.it', stato: 'attiva', piano: op.piano }
+    ];
+    const envelopesFinte = {
+      conteggioPeriodo: (partnerId) => (partnerId === MENU ? op.envelopeUsate : 0),
+      create: (input) => ({ ok: true, name: input && input.name })
+    };
+    const grants = saas.createAgentiStore(() => T0);
+    if (op.abilitato) {
+      grants.imposta({ partnerId: 'rossi-figli', mxid: MX_AG, email: 'mario@rossi.it' });
+      grants.verificaEmail('rossi-figli', MX_AG);
+      grants.imposta({ partnerId: 'rossi-figli', mxid: MX_AG, email: 'mario@rossi.it', abilitato: true });
+    }
+    return saas.createGateFirmaChat({
+      leggiRegistro: async () => registro,
+      registrazioni: () => registrazioniFinte,
+      agenti: grants,
+      envelopes: envelopesFinte,
+      partnerIdDi: (mail) => 'azienda:' + mail
+    });
+  }
+  let gate = creaGate();
+  ok((await gate.autorizza(MX_AG)).ok === true && (await gate.autorizza(MX_AG)).azienda === 'Rossi & Figli', 'gate: agente abilitato di azienda partner -> autorizzato');
+  ok((await gate.autorizza(MX_AG)).piano === 'enterprise', 'gate: piano letto dalla registrazione');
+  ok((await gate.autorizza(MX_AG)).quota === null, 'gate: piano a envelope illimitate -> nessun tetto');
+  ok((await gate.autorizza(MX_ALTRO)).motivo === 'non_abilitato', 'gate: agente della stessa azienda senza grant -> non_abilitato');
+  gate = creaGate({ aziendaAltro: 'Altra Azienda' });
+  ok((await gate.autorizza(MX_ALTRO)).motivo === 'azienda_non_abilitata', 'gate: azienda senza registrazione attiva -> azienda_non_abilitata');
+  gate = creaGate({ abilitato: false });
+  ok((await gate.autorizza(MX_AG)).motivo === 'non_abilitato', 'gate: grant mancante -> non_abilitato');
+  gate = creaGate({ azienda: '' });
+  ok((await gate.autorizza(MX_AG)).motivo === 'senza_azienda', 'gate: senza azienda nel registro -> senza_azienda');
+  gate = creaGate({ azienda: 'Sconosciuta' });
+  ok((await gate.autorizza(MX_AG)).motivo === 'azienda_non_abilitata', 'gate: azienda senza registrazione attiva -> azienda_non_abilitata');
+  gate = creaGate({ piano: 'starter', envelopeUsate: 20 });
+  const esitoQuota = await gate.autorizza(MX_AG);
+  ok(esitoQuota.ok === false && esitoQuota.motivo === 'quota' && esitoQuota.quota.usate === 20 && esitoQuota.quota.limite === 20, 'gate: quota esaurita (20/20) -> quota');
+  gate = creaGate({ piano: 'starter', envelopeUsate: 19 });
+  ok((await gate.autorizza(MX_AG)).ok === true, 'gate: quota residua (19/20) -> autorizzato');
+  gate = creaGate();
+  const uso = gate.registraUso({ mailAzienda: 'titolo@rossi.it', nome: 'contratto.pdf', docSha256: 'abc', giorni: 5, signers: [MX_AG] });
+  ok(uso && uso.name === 'contratto.pdf', 'gate: registraUso crea la envelope sintetica');
+  ok(gate.registraUso({ mailAzienda: '' }) === null, 'gate: registraUso senza email azienda -> null');
+})();
+
 /* Piani: quota gratuita 2/settimana e cambio piano */
 ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
 ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
@@ -2970,7 +3028,7 @@ const certificatoAsync = (async () => {
   }
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
