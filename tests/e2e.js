@@ -735,6 +735,15 @@ function assert(cond, msg) {
   const campDel = await req('POST', '/api/app/gestione/impostazioni/campioni', { iniziali: null }, tokAz);
   assert(campDel.status === 200 && campDel.json().campioni.firma && !campDel.json().campioni.iniziali,
     'la rimozione tocca solo il campione indicato');
+  const datiAz = await req('POST', '/api/app/gestione/impostazioni/campioni', {
+    timbroDati: { ragione_sociale: 'Antonio E2E S.r.l.', piva: '01234567890', citta: 'Campolongo Maggiore', intruso: 'no', lunghezza: 'x'.repeat(300) }
+  }, tokAz);
+  assert(datiAz.status === 200 && datiAz.json().timbroDati && datiAz.json().timbroDati.piva === '01234567890'
+    && !datiAz.json().timbroDati.intruso && datiAz.json().timbroDati.ragione_sociale.length === 18,
+    'i dati azienda del timbro si salvano (chiavi ignote scartate, valori limitati)');
+  const campDopoDati = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(campDopoDati.json().campioni.firma && campDopoDati.json().timbroDati && campDopoDati.json().timbroDati.citta === 'Campolongo Maggiore',
+    'i dati azienda coesistono con i campioni salvati');
   const invito = require('../server/app-invite.js');
   const tokCampioni = invito.mintInviteToken({
     secret: 'segreto-e2e', doc: 'a'.repeat(64), name: 'contratto-campioni.pdf', to: 'firma@e2e.it',
@@ -750,6 +759,16 @@ function assert(cond, msg) {
   const campSenza = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokSenza));
   assert(campSenza.status === 200 && campSenza.json().ok && Object.keys(campSenza.json().campioni || {}).length === 0 && !campSenza.json().azienda,
     'firmatario senza opt-in: nessun campione e nessun nome (il link inoltrato non porta la firma dell\u2019azienda)');
+  const tokAziendaStessa = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'c'.repeat(64), name: 'autodichiarazione.pdf', to: 'antonio@azienda-e2e.it',
+    fields: ['ragione_sociale', 'piva'], days: 1, camp: true, from: 'antonio@azienda-e2e.it'
+  }).token;
+  const campAzienda = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokAziendaStessa));
+  assert(campAzienda.status === 200 && campAzienda.json().datiAzienda && campAzienda.json().datiAzienda.piva === '01234567890',
+    'firmatario = azienda mittente: la risposta porta anche i dati azienda per precompilare i campi');
+  const campEsterno = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokCampioni));
+  assert(campEsterno.status === 200 && campEsterno.json().ok && !campEsterno.json().datiAzienda,
+    'firmatario esterno: i dati azienda NON arrivano (solo i campioni allegati)');
   const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
   assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);

@@ -1134,9 +1134,12 @@ async function handleGestioneImpostazioni(req, res) {
   const pdfNelWebhook = typeof cons.pdfNelWebhook === 'boolean' ? cons.pdfNelWebhook : imp.consegna.pdfNelWebhook;
   /* Il POST riscrive il record: i campioni firma (se salvati) restano al loro
    * posto, si cambiano solo dall'endpoint dedicato /impostazioni/campioni. */
-  const campioni = impostazioniAziende[mailAzienda] && impostazioniAziende[mailAzienda].campioni;
+  const precedenti = impostazioniAziende[mailAzienda] || {};
+  const daTenere = {};
+  if (precedenti.campioni) daTenere.campioni = precedenti.campioni;
+  if (precedenti.timbroDati) daTenere.timbroDati = precedenti.timbroDati;
   impostazioniAziende[mailAzienda] = Object.assign(
-    campioni ? { campioni } : {},
+    daTenere,
     { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() }
   );
   salvaImpostazioni();
@@ -1154,7 +1157,7 @@ async function handleGestioneCampioni(req, res) {
     return sendJson(res, 403, { ok: false, error: 'Pagina riservata alle aziende registrate: l\u2019amministrazione V6 usa la console classica' });
   }
   if (req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), limite: CAMPIONI_MAX_BYTES });
+    return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), timbroDati: timbroDatiDi(mailAzienda), limite: CAMPIONI_MAX_BYTES });
   }
   let payload;
   try {
@@ -1177,10 +1180,26 @@ async function handleGestioneCampioni(req, res) {
     nuovi[t] = png;
   }
   const rec = impostazioniAziende[mailAzienda] || {};
-  impostazioniAziende[mailAzienda] = Object.assign({}, rec, { campioni: nuovi, aggiornatoIl: Date.now() });
+  const aggiorna = { campioni: nuovi, aggiornatoIl: Date.now() };
+  if (payload && 'timbroDati' in payload) {
+    const td = payload.timbroDati;
+    if (td === null) {
+      aggiorna.timbroDati = null;
+    } else if (td && typeof td === 'object' && !Array.isArray(td)) {
+      const puliti = {};
+      for (const k of TIMBRO_DATI_CAMPI) {
+        const v = typeof td[k] === 'string' ? td[k].trim().slice(0, 120) : '';
+        if (v) puliti[k] = v;
+      }
+      aggiorna.timbroDati = Object.keys(puliti).length ? puliti : null;
+    } else {
+      return sendJson(res, 400, { ok: false, error: 'timbroDati non valido: serve un oggetto di testo o null' });
+    }
+  }
+  impostazioniAziende[mailAzienda] = Object.assign({}, rec, aggiorna);
   salvaImpostazioni();
   console.log('Campioni firma azienda aggiornati per ' + mailAzienda + ': ' + (Object.keys(nuovi).join(', ') || 'nessuno'));
-  return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda) });
+  return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), timbroDati: timbroDatiDi(mailAzienda) });
 }
 
 /* Upgrade di piano dalla dashboard azienda: l'azienda sceglie il piano, il
@@ -2601,11 +2620,17 @@ async function handleSignCampioni(req, res) {
   if (!p.camp || !p.from) {
     return sendJson(res, 200, { ok: true, azienda: '', campioni: {} });
   }
-  return sendJson(res, 200, {
+  /* Se a firmare e' l'azienda stessa (invito "io"), oltre ai campioni porta
+   * anche i suoi dati: il firmatario precompila i campi del documento
+   * (ragione sociale, P.IVA, sede...) senza ridigitarli. Alle parti esterne
+   * i dati non arrivano: precompilare i documenti e' un servizio verso chi
+   * i dati li possiede, non una fuga verso chi li riceve. */
+  const stessaAzienda = String(p.to || '').trim().toLowerCase() === String(p.from).trim().toLowerCase();
+  return sendJson(res, 200, Object.assign({
     ok: true,
     azienda: impostazioniDi(p.from).nome || '',
     campioni: campioniDi(p.from)
-  });
+  }, stessaAzienda ? { datiAzienda: timbroDatiDi(p.from) || {} } : {}));
 }
 
 async function handleInviteDocument(req, res) {
@@ -3604,6 +3629,22 @@ function campioniDi(email) {
     if (v) out[t] = v;
   }
   return out;
+}
+
+/* Dati azienda del generatore di timbro (ragione sociale, P.IVA, sede...):
+ * testo semplice salvato accanto ai campioni per non ridigitare tutto a ogni
+ * generazione. Bianca la lista: chiavi note, valori stringa brevi. */
+const TIMBRO_DATI_CAMPI = ['ragione_sociale', 'forma_giuridica', 'titolare', 'indirizzo', 'cap', 'citta', 'provincia', 'piva', 'cf', 'cf_titolare', 'rea', 'sdi', 'pec', 'email', 'telefono', 'colore', 'forma'];
+function timbroDatiDi(email) {
+  const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
+  const src = rec.timbroDati;
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return null;
+  const out = {};
+  for (const k of TIMBRO_DATI_CAMPI) {
+    const v = typeof src[k] === 'string' ? src[k].trim().slice(0, 120) : '';
+    if (v) out[k] = v;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /* Billing Stripe (Checkout + webhook): senza env resta spento e l'API
