@@ -4585,6 +4585,7 @@ async function handleChatUtente(req, res) {
     utente: chk.utente,
     ruolo,
     reparto: dettaglio.reparto || '',
+    azienda: dettaglio.azienda || '',
     puoCreareTavolo: chatMod.puoCreareTavolo(ruolo),
     puoCreareEsterni: chatMod.puoCreareEsterni(ruolo),
     puoGestireRuoli: chatMod.puoGestireRuoli(ruolo)
@@ -4692,18 +4693,23 @@ async function handleChatRuolo(req, res) {
     return sendJson(res, 403, { ok: false, error: 'Solo amministrazione e super amministratore assegnano i ruoli' });
   }
   const targetDettaglio = await chatMod.dettaglioUtente(process.env, target);
+  /* Azienda di appartenenza: se non arriva nella richiesta resta quella che
+   * il target ha gia' (cambiare ruolo non deve cancellarla); '' la rimuove. */
+  const nuovaAzienda = payload && payload.azienda !== undefined
+    ? chatMod.normalizzaAzienda(payload.azienda)
+    : (targetDettaglio.azienda || '');
   if (target === chk.utente && nuovoRuolo !== richiedente.ruolo) {
     return sendJson(res, 400, { ok: false, error: 'Non puoi modificare il tuo stesso ruolo' });
   }
   if (!chatMod.puoAssegnare(richiedente.ruolo, richiedente.reparto, nuovoRuolo, nuovoReparto, targetDettaglio.fondazione)) {
     return sendJson(res, 403, { ok: false, error: 'Non puoi assegnare questo ruolo in questo reparto' });
   }
-  const scritto = await chatMod.scriviRuoloRegistro(process.env, target, nuovoRuolo, nuovoReparto, chk.utente);
+  const scritto = await chatMod.scriviRuoloRegistro(process.env, target, nuovoRuolo, nuovoReparto, chk.utente, undefined, nuovaAzienda);
   if (!scritto.ok) {
     return sendJson(res, 502, { ok: false, error: 'Scrittura del registro non riuscita: ' + scritto.motivo });
   }
-  console.log(`Ruolo assegnato: ${target} -> ${nuovoRuolo} (${nuovoReparto || 'nessun reparto'}) da ${chk.utente}`);
-  return sendJson(res, 200, { ok: true, utente: target, ruolo: nuovoRuolo, reparto: nuovoReparto });
+  console.log(`Ruolo assegnato: ${target} -> ${nuovoRuolo} (${nuovoReparto || 'nessun reparto'}, azienda: ${nuovaAzienda || '-'}) da ${chk.utente}`);
+  return sendJson(res, 200, { ok: true, utente: target, ruolo: nuovoRuolo, reparto: nuovoReparto, azienda: nuovaAzienda });
 }
 
 /* Debrief di chat: il bot legge il transcript e prepara il riassunto (o la
@@ -5061,8 +5067,9 @@ async function handleChatUtenteCrea(req, res) {
   }
   console.log(`Account esterno creato ${creato.utente} da ${chk.utente} (${ruolo})`);
   /* La controparte entra nel registro come 'esterno' nel reparto di chi la
-   * crea: l'app le mostrera' solo il tavolo bianco e la sua chat. */
-  await chatMod.scriviRuoloRegistro(process.env, creato.utente, 'esterno', dettaglio.reparto || '', chk.utente).catch(() => null);
+   * crea: l'app le mostrera' solo il tavolo bianco e la sua chat. L'azienda
+   * e' quella di chi la crea: un esterno appartiene alla trattativa. */
+  await chatMod.scriviRuoloRegistro(process.env, creato.utente, 'esterno', dettaglio.reparto || '', chk.utente, undefined, dettaglio.azienda || '').catch(() => null);
   return sendJson(res, 200, { ok: true, utente: creato.utente });
 }
 
@@ -5100,6 +5107,11 @@ async function handleChatAgenteCrea(req, res) {
   const email = String((payload && payload.email) || '').trim();
   const ruolo = chatMod.ruoloValido(payload && payload.ruolo) ? String(payload.ruolo) : 'agente';
   const reparto = String((payload && payload.reparto) || '').trim();
+  /* Azienda di appartenenza: default quella di chi crea, altrimenti quella
+   * indicata (normalizzata, come la scrive il registro). */
+  const azienda = payload && payload.azienda !== undefined
+    ? chatMod.normalizzaAzienda(payload.azienda)
+    : (dettaglio.azienda || '');
   const password = String((payload && payload.password) || '') || crypto.randomBytes(12).toString('base64url').slice(0, 14);
   if (!chatMod.nomeUtenteValido(nome)) {
     return sendJson(res, 400, { ok: false, error: 'Nome utente non valido (2-40 caratteri: a-z, 0-9, punto, trattino, underscore)' });
@@ -5121,7 +5133,7 @@ async function handleChatAgenteCrea(req, res) {
     console.error(`Creazione utente interno fallita (${nome}): ${creato.motivo}`);
     return sendJson(res, 502, { ok: false, error: 'Creazione account non riuscita sul server chat: ' + creato.motivo });
   }
-  const registro = await chatMod.scriviRuoloRegistro(process.env, creato.utente, ruolo, reparto, chk.utente, email).catch(() => null);
+  const registro = await chatMod.scriviRuoloRegistro(process.env, creato.utente, ruolo, reparto, chk.utente, email, azienda).catch(() => null);
   let emailInviata = false;
   if (email && EMAIL_READY) {
     const appUrl = process.env.V6CHAT_APP_URL || 'https://www.v6impresa.it/chat';
@@ -5153,7 +5165,7 @@ async function handleChatAgenteCrea(req, res) {
       console.error(`Email credenziali a ${email} non inviata: ${err.message}`);
     }
   }
-  console.log(`Utente interno creato ${creato.utente} (${ruolo}, reparto: ${reparto || '-'}) da ${chk.utente}`);
+  console.log(`Utente interno creato ${creato.utente} (${ruolo}, reparto: ${reparto || '-'}, azienda: ${azienda || '-'}) da ${chk.utente}`);
   return sendJson(res, 200, { ok: true, utente: creato.utente, password, emailInviata, registro: registro ? registro.ok : false });
 }
 

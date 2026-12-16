@@ -1669,6 +1669,20 @@ ok(registroMappa.size === 1, 'registro: mappa del bot letta insieme al formato s
 ok(registroMappa.get('@marco:server').ruolo === 'chief' && registroMappa.get('@marco:server').reparto === 'Tecnico', 'registro: la mappa vince sul vecchio evento per-utente');
 ok(chatMod.registroDaEventi([]).size === 0, 'registro: nessun evento = mappa vuota');
 
+/* Azienda di appartenenza: campo della voce, normalizzato per il match con le
+ * registrazioni V6 Sign (trim + lowercase). Le voci senza azienda restano
+ * valide (aziende: ''). */
+ok(chatMod.normalizzaAzienda('  Rossi & Figli S.r.l. ') === 'rossi & figli s.r.l.', 'registro: azienda normalizzata (trim + lowercase)');
+ok(chatMod.normalizzaAzienda('') === '' && chatMod.normalizzaAzienda(undefined) === '', 'registro: azienda assente = stringa vuota');
+const registroAzienda = chatMod.registroDaEventi([
+  { type: 'it.v6.chat.ruolo', state_key: '@v6bot:server', content: { utenti: {
+    '@mario:server': { ruolo: 'agente', reparto: '', azienda: 'Rossi & Figli', da: 'v6bot' },
+    '@anna:server': { ruolo: 'agente', reparto: 'Tecnico', da: 'v6bot' }
+  } } }
+]);
+ok(registroAzienda.get('@mario:server').azienda === 'rossi & figli', 'registro: voce con azienda letta e normalizzata');
+ok(registroAzienda.get('@anna:server').azienda === '', 'registro: voce senza azienda = stringa vuota (nessun errore)');
+
 /* Ruolo effettivo senza rete: il registro e' irraggiungibile -> fallback env (IIFE async, il file e' CommonJS). */
 const t24Async = (async () => {
   const detDenis = await chatMod.dettaglioUtente(envChat, '@DENIS:V6CHAT-SYNAPSE.ONRENDER.COM');
