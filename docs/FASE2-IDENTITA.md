@@ -12,14 +12,57 @@ Zero dipendenze: OIDC via `node:http`/`node:https`, id_token verificato con `nod
 | `SPID_OIDC_REDIRECT_URI` | callback: `https://v6-document-api.onrender.com/api/app/invite/auth/callback` |
 | `SPID_OIDC_ISSUER` | base URL del proxy OIDC (authorize/token/JWKS) |
 | `SPID_OIDC_JWKS_URI` | opzionale, default `<issuer>/jwks` |
+| `SPID_ACR_VALUES` | opzionale, default `https://www.spid.gov.it/acr/spid-l2`; stringa vuota per CIE Id (che non usa gli acr SPID) |
+| `SPID_SCHEMA` | opzionale, `SPID` (default) o `CIE`: schema inciso nell'attestazione e nel certificato |
 
 Con `CLIENT_ID` + `CLIENT_SECRET` + `REDIRECT_URI` presenti, `/api/health` espone `"identity": true`.
 
+## Configurazione dal pannello del gestore (senza redeploy)
+
+Oltre alle env di Render, il connettore e la TSA si configurano a runtime dalla
+dashboard amministrazione → Sistema → "🪪 Connettore identità (SPID/CIE) e TSA":
+
+- `GET/POST /api/app/gestione/connettore` (solo operatore; il POST richiede il
+  codice TOTP del gestore quando `TOTP_SECRET` è configurato).
+- Il POST accetta issuer, client ID, client secret, redirect URI, JWKS URI,
+  acr_values, schema (`SPID`/`CIE`), URL TSA, CA PEM della TSA e il flag
+  "TSA qualificata". Validazioni: URL https (localhost ammesso per i test),
+  PEM con `-----BEGIN CERTIFICATE-----`, schema fra quelli noti.
+- Il client secret e la CA PEM sono **write-only**: il GET li mostra solo come
+  `{ configurato: true }`, mai col valore; campo vuoto = invariato.
+- I valori salvati sono cifrati a riposo (`v6-sign-connettore.json`) e applicati
+  SUBITO (`process.env` + ricarica delle costanti): nessun redeploy per cambiare.
+- **Precedenza**: all'AVVIO le env di Render vincono sulla configurazione
+  salvata (l'idratazione riempie solo le variabili NON definite in env). Un
+  salvataggio dal pannello invece sovrascrive SUBITO la variabile e prende
+  effetto immediato (ricarica delle costanti), ma al prossimo riavvio un'eventuale
+  env di Render torna primaria: per una configurazione "definitiva" va messa in
+  env, per le varianti provvisorie basta il pannello. Ogni salvataggio è
+  registrato nell'audit (`connettore-aggiornato` con l'elenco dei campi toccati).
+- TSA: i worker di assemblaggio nascono con una copia delle env, quindi l'URL e
+  il flag qualificata viaggiano anche nel job (`tsaCfg`): la configurazione
+  presa dal pannello vale subito anche per l'assemblaggio asincrono.
+
 ## Abilitazione per invito
 
-- L'admin crea l'invito con `requireIdentity: true` in `POST /api/app/invite`
+- **Dashboard aziendale (wizard d'invio)**: per ogni parte c'è la casella
+  "🪪 Verifica identità SPID/CIE". Le caselle compaiono solo se il server ha
+  il connettore attivo (`GET /api/app/gestione/identita` → `{ attiva }`);
+  senza connettore l'invio rifiuta con 400 e messaggio chiaro.
+- **Invito singolo via API**: `requireIdentity: true` in `POST /api/app/invite`
   (400 se il connettore non è attivo). Il token invito porta `idauth: true`.
-- Senza `requireIdentity` l'invito funziona come prima (nessuna verifica identità).
+- Senza il requisito l'invito funziona come prima (nessuna verifica identità).
+
+## Gate applicati quando il token porta `idauth: true`
+
+Il requisito non è solo UI: il server blocca chi provasse a saltare la pagina
+di identità chiamando le API direttamente.
+
+| Endpoint | Senza attestazione |
+| --- | --- |
+| `GET /api/app/invite/document` | **403** — il PDF non si scarica |
+| `POST /api/app/invite/signed` | **403** — il firmato non si carica |
+| `POST /api/app/invite/event` | **403** — l'evento di firma non si registra |
 
 ## Flusso
 

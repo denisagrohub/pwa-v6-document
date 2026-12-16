@@ -85,9 +85,11 @@ function wrapTesto(testo, misura, larghezza) {
  * data del registro (indicativa, non certa). La scritta si vede subito anche
  * sfogliando il PDF, senza leggere la sezione ancoraggio. */
 function pillMarcaTemporale(page, opts) {
-  const { rgb, bold, x, y, ok } = opts;
+  const { rgb, bold, x, y, ok, qualificata } = opts;
   const colore = ok ? rgb(0.05, 0.45, 0.25) : rgb(0.72, 0.45, 0.05);
-  const testo = ok ? 'MARCA TEMPORALE OTTENUTA \u00b7 DATA CERTA' : 'MARCA TEMPORALE ASSENTE \u00b7 DATA INDICATIVA DEL REGISTRO';
+  const testo = ok
+    ? (qualificata ? 'MARCA TEMPORALE QUALIFICATA \u00b7 DATA CERTA (ART. 41 EIDAS)' : 'MARCA TEMPORALE OTTENUTA \u00b7 DATA CERTA')
+    : 'MARCA TEMPORALE ASSENTE \u00b7 DATA INDICATIVA DEL REGISTRO';
   page.drawEllipse({ x: x + 3.5, y: y + 3, xSize: 3.5, ySize: 3.5, color: colore });
   page.drawText(testo, { x: x + 12, y, size: 8, font: bold, color: colore });
 }
@@ -157,7 +159,7 @@ async function aggiungiPaginaCertificato(opts) {
   y -= 15;
   page.drawText('Registrazione di integrit\u00e0 del documento e delle firme apposte tramite V6 Sign', { x: M, y, size: 8.5, color: MUTED });
   y -= 17;
-  pillMarcaTemporale(page, { rgb, bold, x: M, y, ok: !!tsaInfo });
+  pillMarcaTemporale(page, { rgb, bold, x: M, y, ok: !!tsaInfo, qualificata: !!(tsaNota && tsaNota.qualificata) });
   y -= 18;
 
   const section = (title) => {
@@ -277,6 +279,9 @@ async function aggiungiPaginaCertificato(opts) {
     kv('Tipo', 'Timestamp RFC 3161 (TSA esterna)');
     kv('Riferimento', tsaInfo.tsaUrl || 'TSA');
     kv('Stato', 'Token DER conservato nel registro del server');
+    if (tsaNota && tsaNota.qualificata) {
+      kv('Qualificazione', 'Prestatore qualificato QTST: data certa legale (art. 41 eIDAS)');
+    }
   } else {
     const motivo = tsaNota && tsaNota.tipo === 'rifiutato' ? 'non ottenuto (' + tsaNota.motivo + ')'
       : tsaNota && tsaNota.tipo === 'fallito' ? 'non ottenuto (' + tsaNota.motivo + ')'

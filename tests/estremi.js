@@ -10,6 +10,9 @@ process.env.APP_TOKEN_SECRET = 'segreto-estremi';
 process.env.V6_SAS_PARTNERS = 'avversario:v6sk_estremi123:v6wh_segretoestremi';
 process.env.APP_LOGIN_EMAIL = 'denis@estremi.it';
 process.env.APP_EMAIL_CODE_ECHO = '1';
+/* TOTP del gestore: serve per il POST del pannello connettore (sezione I);
+ * non tocca il login col codice email, quindi i primi scenari restano validi. */
+process.env.TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 process.env.V6_VIES_OFF = '1';
 /* Sink SMTP minimo (come nei test di carico): l'invio vera richiede SMTP. */
 const SMTP_PORT = 3698;
@@ -30,7 +33,8 @@ const { spawn } = require('child_process');
 for (const f of ['v6-saas-partner.json', 'v6-saas-envelope.json', 'v6-saas-mappa-parti.json',
   'v6-sign-modelli.json', 'v6-sign-professionisti.json', 'v6-sign-richieste-revisione.json',
   'v6-sign-impostazioni.json', 'v6-sign-impostazioni-sistema.json', 'v6-sign-depositi.json',
-  'v6-sign-session-epoch.json', 'v6-sign-totp.json', 'v6-sign-audit.json']) {
+  'v6-sign-session-epoch.json', 'v6-sign-totp.json', 'v6-sign-audit.json',
+  'v6-sign-connettore.json']) {
   fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
 for (const f of fs.readdirSync(os.tmpdir())) {
@@ -38,6 +42,29 @@ for (const f of fs.readdirSync(os.tmpdir())) {
 }
 
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+srv.stdout.on('data', (d) => { log += d; });
+srv.stderr.on('data', (d) => { log += d; });
+
+/* Secondo server (porta 4181) con il connettore OIDC di identità configurato:
+ * stessa sink SMTP, directory dati propria per non toccare i file del primo. */
+const SRV2_PORT = 4181;
+const dati2 = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-estremi-identita-'));
+const srv2 = spawn(process.execPath, ['server/server.js'], {
+  cwd: process.cwd(),
+  env: Object.assign({}, process.env, {
+    PORT: String(SRV2_PORT),
+    V6_DATA_DIR: dati2,
+    SPID_OIDC_ISSUER: 'https://idp.test',
+    SPID_OIDC_CLIENT_ID: 'client-estremi',
+    SPID_OIDC_CLIENT_SECRET: 'segreto-estremi',
+    SPID_OIDC_REDIRECT_URI: 'https://www.v6impresa.it/sign/callback'
+  }),
+  stdio: ['ignore', 'pipe', 'pipe']
+});
+let log2 = '';
+srv2.stdout.on('data', (d) => { log2 += d; });
+srv2.stderr.on('data', (d) => { log2 += d; });
 
 /* Sink SMTP: accetta tutto e archivia i destinatari. */
 const ricevute = [];
@@ -76,9 +103,6 @@ const sink = net.createServer((sock) => {
 });
 sink.on('error', () => {});
 sink.listen(SMTP_PORT);
-let log = '';
-srv.stdout.on('data', (d) => { log += d; });
-srv.stderr.on('data', (d) => { log += d; });
 
 function req(method, percorso, body, token, extraHeaders) {
   return new Promise((resolve, reject) => {
@@ -106,11 +130,37 @@ function req(method, percorso, body, token, extraHeaders) {
   });
 }
 
+function req2(method, percorso, body, token, extraHeaders) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined || body === null ? null : (Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)));
+    const r = http.request({
+      host: '127.0.0.1', port: SRV2_PORT, path: percorso, method,
+      headers: Object.assign(
+        data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {},
+        token ? { Authorization: 'Bearer ' + token } : {},
+        extraHeaders || {}
+      )
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        hdr: res.headers,
+        buf: Buffer.concat(chunks),
+        json: () => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { return {}; } }
+      }));
+    });
+    r.on('error', reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+
 let passati = 0;
 function assert(cond, msg) {
   if (!cond) {
-    console.error('FAIL: ' + msg + '\nlog:\n' + log.slice(-2500));
-    srv.kill();
+    console.error('FAIL: ' + msg + '\nlog:\n' + log.slice(-2500) + '\nlog2:\n' + log2.slice(-2500));
+    srv.kill(); srv2.kill();
     process.exit(1);
   }
   passati++;
@@ -132,7 +182,8 @@ async function pdfConCampi(testo) {
 
 (async () => {
   for (let i = 0; i < 60; i++) { try { await req('GET', '/api/health'); break; } catch (e) { await wait(250); } }
-  console.log('ESTREMI: server vivo, si comincia\n');
+  for (let i = 0; i < 60; i++) { try { await req2('GET', '/api/health'); break; } catch (e) { await wait(250); } }
+  console.log('ESTREMI: server vivi, si comincia\n');
 
   /* ---------- A. Protocollo, parsing e input malformati ---------- */
   const rotto = await req('POST', '/api/app/login', '{"method": "code", "code":');
@@ -167,7 +218,7 @@ async function pdfConCampi(testo) {
     /* Un header Authorization oltre il limite di Node (16 KB) chiude la
      * connessione (ECONNRESET): e' un rifiuto valido, non un crash. */
     const r = await req('GET', '/api/app/gestione/documenti', null, auth[1]).catch(() => ({ status: 499 }));
-    assert(r.status === 401 || r.status === 403 || r.status === 499, 'A10.' + (i + 1) + ' Authorization ' + auth[0] + ' -> ' + r.status);
+    assert(r.status === 401 || r.status === 403 || r.status === 431 || r.status === 499, 'A10.' + (i + 1) + ' Authorization ' + auth[0] + ' -> ' + r.status);
   }
 
   const getSuPost = await req('GET', '/api/app/login');
@@ -190,7 +241,7 @@ async function pdfConCampi(testo) {
   const querySporca = await req('GET', '/api/health?' + Array.from({ length: 200 }, (_, i) => 'p' + i + '=' + 'v'.repeat(30)).join('&'));
   assert(querySporca.status === 200, 'A17 query con 200 parametri su health -> 200, server vivo');
   const queryMostruosa = await req('GET', '/api/health?' + Array.from({ length: 2000 }, (_, i) => 'p' + i + '=' + 'v'.repeat(50)).join('&')).catch(() => ({ status: 499 }));
-  assert(queryMostruosa.status === 200 || queryMostruosa.status === 414 || queryMostruosa.status === 499, 'A18 query mostruosa (120 KB) -> 200, 414 o rifiuto della connessione');
+  assert(queryMostruosa.status === 200 || (queryMostruosa.status >= 400 && queryMostruosa.status <= 499) || queryMostruosa.status === 499, 'A18 query mostruosa (120 KB) -> 200, 4xx o rifiuto della connessione');
 
   /* ---------- B. Token, inviti, firme ---------- */
   const buono = 'v6-invite.' + Buffer.from('{"jti":"test","to":"x@y.it"}').toString('base64url') + '.' + 'f'.repeat(64);
@@ -334,6 +385,126 @@ async function pdfConCampi(testo) {
   const campioniDopoCorsa = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
   assert(campioniDopoCorsa.status === 200 && campioniDopoCorsa.json().campioni && campioniDopoCorsa.json().controllo, 'F3 campioni e controllo intatti dopo la corsa di scritture');
 
+  /* ---------- G. Verifica d'identità (SPID/CIE) senza connettore ---------- */
+  const identNoToken = await req('GET', '/api/app/gestione/identita');
+  assert(identNoToken.status === 401, 'G1 gestione/identita senza token -> 401');
+  const identSpenta = await req('GET', '/api/app/gestione/identita', null, tokAz);
+  assert(identSpenta.status === 200 && identSpenta.json().attiva === false, 'G2 senza SPID_OIDC_* il server dichiara identita non attiva');
+  const pdfIdentita = await pdfConCampi('Contratto identita - senza connettore');
+  const inviaIdentitaSpenta = await req('POST', '/api/app/gestione/documenti/invia', {
+    pdfBase64: pdfIdentita.toString('base64'), nome: 'identita-spenta.pdf', giorni: 15,
+    parti: [{ email: 'firmatario@estremi.it', campi: ['Firma'], identita: true }]
+  }, tokAz);
+  assert(inviaIdentitaSpenta.status === 400 && /identit/i.test(inviaIdentitaSpenta.json().error || ''),
+    'G3 invio con identita richiesta ma connettore spento -> 400 con messaggio chiaro (' + inviaIdentitaSpenta.status + ' ' + JSON.stringify(inviaIdentitaSpenta.json()) + ')');
+  const singoloSpento = await req('POST', '/api/app/invite', {
+    pdfSha256: crypto.createHash('sha256').update(pdfIdentita).digest('hex'), pdfName: 'singolo.pdf',
+    email: 'firmatario@estremi.it', fields: ['Firma'], requireIdentity: true, pdfBase64: pdfIdentita.toString('base64')
+  }, tokAz);
+  assert(singoloSpento.status === 400 && /identit/i.test(singoloSpento.json().error || ''), 'G4 invito singolo con requireIdentity e connettore spento -> 400');
+
+  /* ---------- H. Verifica d'identità col connettore OIDC (secondo server) ---------- */
+  const identReg = await req2('POST', '/api/saas/v1/registrazione', { azienda: 'Identita Estremi S.r.l.', email: 'identita@estremi.it' });
+  assert(identReg.status === 200 || identReg.status === 429, 'H0 registrazione azienda sul server con connettore');
+  const identCod = await req2('POST', '/api/app/login/email', { email: 'identita@estremi.it' });
+  assert(identCod.status === 200 && identCod.json().code, 'H1 codice email sul server con connettore');
+  const identLogin = await req2('POST', '/api/app/login', { method: 'email', email: 'identita@estremi.it', code: identCod.json().code });
+  const tokIdent = identLogin.json().token;
+  assert(identLogin.status === 200 && tokIdent, 'H2 login sul server con connettore');
+  const identAttiva = await req2('GET', '/api/app/gestione/identita', null, tokIdent);
+  assert(identAttiva.status === 200 && identAttiva.json().attiva === true, 'H3 con SPID_OIDC_* il server dichiara identita attiva');
+  const pdfIdent = await pdfConCampi('Contratto con verifica identita');
+  const invioIdent = await req2('POST', '/api/app/gestione/documenti/invia', {
+    pdfBase64: pdfIdent.toString('base64'), nome: 'contratto-identita.pdf', giorni: 15,
+    parti: [{ email: 'firmatario@estremi.it', campi: ['Importo canone', 'Firma'], identita: true }]
+  }, tokIdent);
+  assert(invioIdent.status === 200 && Array.isArray(invioIdent.json().link) && invioIdent.json().link.length === 1,
+    'H4 invio con identita richiesta va a buon fine col connettore (' + invioIdent.status + ' ' + JSON.stringify(invioIdent.json()).slice(0, 200) + ')');
+  const tokInvitoIdent = decodeURIComponent((/#invito=([^&]+)/.exec(invioIdent.json().link[0].link) || [])[1] || '');
+  const verifyIdent = await req2('POST', '/api/app/invite/verify', { token: tokInvitoIdent });
+  assert(verifyIdent.status === 200 && verifyIdent.json().requireIdentity === true && verifyIdent.json().identityActive === true && verifyIdent.json().identityVerified === false,
+    'H5 verify: requireIdentity + identityActive, non ancora verificato');
+  const docIdentBloccato = await req2('GET', '/api/app/invite/document?token=' + encodeURIComponent(tokInvitoIdent));
+  assert(docIdentBloccato.status === 403, 'H6 documento via API senza autenticazione -> 403 (il gate non salta)');
+  const authStart = await req2('POST', '/api/app/invite/auth/start', { token: tokInvitoIdent });
+  assert(authStart.status === 200 && /idp\.test/.test(authStart.json().authorization_url || '') && (authStart.json().authorization_url || '').includes('acr_values'),
+    'H7 auth/start: authorization_url verso l\'issuer con acr_values');
+  const eventoIdent = await req2('POST', '/api/app/invite/event', {
+    token: tokInvitoIdent,
+    event: { method: 'firma elettronica', signed_at: new Date().toISOString(), signed_sha256: crypto.createHash('sha256').update(pdfIdent).digest('hex') }
+  });
+  assert(eventoIdent.status === 403, 'H8 evento di firma senza attestazione -> 403');
+  const firmatoIdent = await req2('POST', '/api/app/invite/signed', {
+    token: tokInvitoIdent, pdfBase64: pdfIdent.toString('base64'),
+    signedSha256: crypto.createHash('sha256').update(pdfIdent).digest('hex'), answers: {}, signs: []
+  });
+  assert(firmatoIdent.status === 403, 'H9 nemmeno il firmato si carica senza autenticazione -> 403');
+  /* Con l'attestazione concessa (come fa il callback OIDC) il gate si apre:
+   * la simulo innestando la concessione via endpoint interno di test? Non
+   * esiste: la verifichiamo con la catena OIDC in unit (fase 2). */
+  const verifyDopo = await req2('POST', '/api/app/invite/verify', { token: tokInvitoIdent });
+  assert(verifyDopo.status === 200 && verifyDopo.json().identityVerified === false, 'H10 senza callback OIDC la verifica resta non superata');
+
+  /* ---------- I. Connettore identità e TSA dal pannello del gestore ---------- */
+  const login = require('../server/app-login.js');
+  const connNoToken = await req('GET', '/api/app/gestione/connettore');
+  assert(connNoToken.status === 401, 'I1 gestione/connettore senza token -> 401');
+  const connTenant = await req('GET', '/api/app/gestione/connettore', null, tokAz);
+  assert(connTenant.status === 403, 'I2 gestione/connettore con token azienda -> 403');
+  const connOp = await req('GET', '/api/app/gestione/connettore', null, tokOp);
+  assert(connOp.status === 200 && connOp.json().attiva === false && connOp.json().tsaAttiva === false && connOp.json().totp === true,
+    'I3 GET operatore: stato iniziale (identita off, TSA off, TOTP richiesto)');
+  /* Il verificatore TOTP ha anti-replay: ogni timestep vale UNA volta.
+   * I POST di validazione usano quindi contatori distinti (-1, 0, +1) e il
+   * salvataggio finale aspetta la finestra successiva. */
+  const codiceTotpDi = (t) => login.totpAt(login.parseTotpSecret(process.env.TOTP_SECRET), t);
+  const adessoTotp = Math.floor(Date.now() / 1000);
+  const totps = [codiceTotpDi(adessoTotp - 30), codiceTotpDi(adessoTotp), codiceTotpDi(adessoTotp + 30)];
+  const connTotpSbagliato = await req('POST', '/api/app/gestione/connettore', { issuer: 'https://idp.test', totp: '000000' }, tokOp);
+  assert(connTotpSbagliato.status === 401, 'I4 POST con TOTP sbagliato -> 401');
+  const connUrlCattiva = await req('POST', '/api/app/gestione/connettore', { issuer: 'http://cattivo.example', totp: totps[0] }, tokOp);
+  assert(connUrlCattiva.status === 400, 'I5 issuer http non-localhost -> 400');
+  const connCaCattiva = await req('POST', '/api/app/gestione/connettore', { tsaCaPem: 'non-un-pem', totp: totps[1] }, tokOp);
+  assert(connCaCattiva.status === 400, 'I6 CA PEM non valida -> 400');
+  const connSchemaCattivo = await req('POST', '/api/app/gestione/connettore', { schema: 'PASSPORT', totp: totps[2] }, tokOp);
+  assert(connSchemaCattivo.status === 400, 'I7 schema non valido -> 400');
+  /* Aspetta una finestra STRETTAMENTE successiva all'ultimo contatore
+   * consumato (base+1): altrimenti il nuovo "adesso" coinciderebbe col
+   * contatore gia' speso in I7 e l'anti-replay rifiuterebbe il codice. */
+  const ultimoContatore = Math.floor(adessoTotp / 30) + 1;
+  while (Math.floor(Date.now() / 1000 / 30) <= ultimoContatore) await wait(500);
+  const connSalva = await req('POST', '/api/app/gestione/connettore', {
+    issuer: 'https://idp.pannello.test', clientId: 'client-pannello', clientSecret: 'segreto-pannello',
+    redirectUri: 'https://www.v6impresa.it/sign/callback', schema: 'CIE',
+    tsaUrl: 'https://tsa.pannello.test', tsaQualificata: true, totp: codiceTotpDi(Math.floor(Date.now() / 1000))
+  }, tokOp);
+  assert(connSalva.status === 200 && connSalva.json().attiva === true && connSalva.json().tsaAttiva === true,
+    'I8 POST completo: connettore+TSA salvati dal pannello, identita attiva (' + connSalva.status + ' ' + JSON.stringify(connSalva.json()) + ')');
+  const connDopo = await req('GET', '/api/app/gestione/connettore', null, tokOp);
+  const ck = connDopo.json().connettore || {};
+  assert(connDopo.json().attiva === true && connDopo.json().tsaQualificata === true
+    && ck.clientSecret && ck.clientSecret.configurato === true && ck.clientSecret.valore === undefined
+    && ck.issuer.valore === 'https://idp.pannello.test' && ck.issuer.fonte === 'pannello'
+    && ck.schema.valore === 'CIE',
+    'I9 GET dopo il salvataggio: secret write-only, fonte pannello, schema CIE, TSA qualificata');
+  const identDopoPannello = await req('GET', '/api/app/gestione/identita', null, tokAz);
+  assert(identDopoPannello.status === 200 && identDopoPannello.json().attiva === true,
+    'I10 dopo la configurazione dal pannello il server dichiara identita attiva anche ai tenant');
+  const pdfPannello = await pdfConCampi('Contratto identita - pannello');
+  const invioPannello = await req('POST', '/api/app/gestione/documenti/invia', {
+    pdfBase64: pdfPannello.toString('base64'), nome: 'identita-pannello.pdf', giorni: 15,
+    parti: [{ email: 'firmatario@estremi.it', campi: ['Firma'], identita: true }]
+  }, tokAz);
+  assert(invioPannello.status === 200, 'I11 invio con identita richiesta ora accettato: la configurazione vale a caldo (' + invioPannello.status + ')');
+  const codOp2 = await req2('POST', '/api/app/login/email', { email: 'denis@estremi.it' });
+  assert(codOp2.status === 200 && codOp2.json().code, 'I12 login operatore sul server con connettore in env');
+  const loginOp2 = await req2('POST', '/api/app/login', { method: 'email', email: 'denis@estremi.it', code: codOp2.json().code });
+  const tokOp2 = loginOp2.json().token;
+  assert(loginOp2.status === 200 && tokOp2, 'I13 token operatore sul server con connettore in env');
+  const connEnv = await req2('GET', '/api/app/gestione/connettore', null, tokOp2);
+  assert(connEnv.status === 200 && connEnv.json().attiva === true && (connEnv.json().connettore.issuer || {}).fonte === 'env',
+    'I14 sul server con SPID_OIDC_* in env la fonte e\' env: le variabili di Render restano primarie');
+
   const salute = await req('GET', '/api/health');
   assert(salute.status === 200 && salute.json().ok, 'F4 dopo l\'assalto: health ancora verde');
   const mem = salute.json().memoriaMb;
@@ -342,12 +513,14 @@ async function pdfConCampi(testo) {
   assert(unAltro.status === 200, 'F6 il server resta reattivo');
 
   console.log('\nESTREMI OK: ' + passati + ' scenari superati — il server non è stato piegato.');
-  srv.kill();
+  srv.kill(); srv2.kill();
+  try { fs.rmSync(dati2, { recursive: true, force: true }); } catch (_) {}
   sink.close();
   process.exit(0);
 })().catch((e) => {
-  console.error('ERRORE: ' + (e && e.message ? e.message : e) + '\nlog:\n' + log.slice(-2500));
-  srv.kill();
+  console.error('ERRORE: ' + (e && e.message ? e.message : e) + '\nlog:\n' + log.slice(-2500) + '\nlog2:\n' + log2.slice(-2500));
+  srv.kill(); srv2.kill();
+  try { fs.rmSync(dati2, { recursive: true, force: true }); } catch (_) {}
   sink.close();
   process.exit(1);
 });

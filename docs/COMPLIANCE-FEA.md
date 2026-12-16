@@ -53,10 +53,17 @@ della FEA). Aggiornato a dicembre 2026.
 
 1. Il controllo esclusivo 26(b) si basa sulla casella email, salvo attivazione
    della verifica di identità (OIDC/WebAuthn): **consigliata** per gli atti
-   sensibili.
+   sensibili. Con `idauth` nel token il server impone l'attestazione anche a
+   chi chiama le API direttamente: documento, firmato ed evento sono tutti
+   403 senza autenticazione SPID/CIE completata.
 2. La TSA è esterna (`V6_TSA_URL`): la marca è valida quanto la TSA che la
    emette; la configurazione predefinita usa una TSA pubblica gratuita
    (best-effort) — per SLA contrattuali configurare una TSA certificata.
+   Con `V6_TSA_QUALIFICATA=1` il gestore dichiara che la TSA configurata è
+   un prestatore qualificato QTST: il certificato riporta allora
+   "MARCA TEMPORALE QUALIFICATA · DATA CERTA (ART. 41 EIDAS)" — la data si
+   **presume** esatta ai sensi dell'art. 41, non solo "verificabile". Il flag
+   è una dichiarazione del gestore del servizio, non cambia il token.
 3. Il certificato PDF è **prova**, non firma PAdES/CAdES qualificata:
    l'integrità si dimostra ricalcolando impronte e catena, non con un
    lettore PDF-CMS.
