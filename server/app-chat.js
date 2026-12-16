@@ -53,9 +53,19 @@ const RUOLI = {
 const TIPO_EVENTO_RUOLO = 'it.v6.chat.ruolo';
 const NOME_UTENTE_MAX = 40;
 const NOME_UTENTE_RE = /^[a-z0-9._-]{2,40}$/;
+/* Azienda di appartenenza: campo del registro (stessa voce di ruolo/reparto).
+ * La stessa regola di taglio di AZIENDA_MAX in app-saas.js: le due sponde
+ * devono poter confrontare la stessa stringa. */
+const AZIENDA_MAX = 120;
 
 function normalizzaUtente(u) {
   return String(u || '').trim().toLowerCase();
+}
+
+/* Azienda normalizzata per il match con le registrazioni V6 Sign (trim +
+ * lowercase, come pianoMigliore per l'email). */
+function normalizzaAzienda(a) {
+  return String(a || '').trim().toLowerCase().slice(0, AZIENDA_MAX);
 }
 
 function nomeUtenteValido(nome) {
@@ -94,7 +104,7 @@ function fusioneContatti(fondazione, registro) {
         break;
       }
     }
-    if (!presente) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto });
+    if (!presente) contatti.set(u, { utente: u, ruolo: v.ruolo, reparto: v.reparto, azienda: v.azienda || '' });
   }
   return [...contatti.values()];
 }
@@ -190,7 +200,11 @@ function voceRuolo(c) {
   return {
     ruolo: ruoloValido(c.ruolo) ? c.ruolo : RUOLI.AGENTE,
     reparto: String(c.reparto || '').trim(),
-    da: normalizzaUtente(c.da)
+    da: normalizzaUtente(c.da),
+    /* Email e azienda viaggiano nella stessa voce (scritte da
+     * scriviRuoloRegistro): servono a sicurezza e gate di firma. */
+    email: c.email ? String(c.email).trim() : undefined,
+    azienda: c.azienda !== undefined ? normalizzaAzienda(c.azienda) : ''
   };
 }
 
@@ -229,7 +243,7 @@ async function leggiRegistro(env) {
   return registroDaEventi(r.json);
 }
 
-async function scriviRuoloRegistro(env, utente, ruolo, reparto, da, email) {
+async function scriviRuoloRegistro(env, utente, ruolo, reparto, da, email, azienda) {
   const id = await trovaStanzaRegistro(env);
   if (!id) return { ok: false, motivo: 'registro' };
   /* La mappa vive nello stato PROPRIO del bot: e' l'unico stato che un
@@ -244,6 +258,9 @@ async function scriviRuoloRegistro(env, utente, ruolo, reparto, da, email) {
   /* L'email serve alla sicurezza (avviso nuovo dispositivo); per gli utenti
    * storici resta assente e l'avviso e' solo nell'audit. */
   if (email) voce.email = String(email).trim();
+  /* L'azienda di appartenenza serve al gate di firma da chat: match con le
+   * registrazioni V6 Sign (normalizzata, come l'email). */
+  if (azienda !== undefined) voce.azienda = normalizzaAzienda(azienda);
   utenti[normalizzaUtente(utente)] = voce;
   const r = await richiestaJson(
     url,
@@ -553,11 +570,11 @@ async function dettaglioUtente(env, utente) {
   const voce = registro ? (registro.get(u) || registro.get(lp)) : null;
   /* La fondazione admin (env) e' un tetto: superadmin a prescindere. */
   if (fondazione && fondazione.ruolo === RUOLI.SUPERADMIN) {
-    return { ruolo: RUOLI.SUPERADMIN, reparto: voce ? voce.reparto : '', fondazione: true };
+    return { ruolo: RUOLI.SUPERADMIN, reparto: voce ? voce.reparto : '', azienda: voce ? (voce.azienda || '') : '', fondazione: true };
   }
-  if (voce) return { ruolo: voce.ruolo, reparto: voce.reparto, fondazione: false };
-  if (fondazione) return { ruolo: fondazione.ruolo, reparto: '', fondazione: false };
-  return { ruolo: RUOLI.AGENTE, reparto: '', fondazione: false };
+  if (voce) return { ruolo: voce.ruolo, reparto: voce.reparto, azienda: voce.azienda || '', fondazione: false };
+  if (fondazione) return { ruolo: fondazione.ruolo, reparto: '', azienda: '', fondazione: false };
+  return { ruolo: RUOLI.AGENTE, reparto: '', azienda: '', fondazione: false };
 }
 
 /* Compatibilita' con i controlli sincroni (creazione account esterni). */
@@ -1410,7 +1427,9 @@ module.exports = {
   TIPO_EVENTO_RUOLO,
   NOME_UTENTE_RE,
   NOME_UTENTE_MAX,
+  AZIENDA_MAX,
   normalizzaUtente,
+  normalizzaAzienda,
   localpartDi,
   fusioneContatti,
   listaFondazione,
