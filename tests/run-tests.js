@@ -547,8 +547,110 @@ ok(!invite.verifyInviteToken(minted.token.split('.')[0] + '.' + minted2.token.sp
 ok(!invite.verifyInviteToken(auth.signToken('segreto-di-test', 30, T0), 'segreto-di-test', T0 + 1).ok, 'token di accesso (typ v6-app) non valido come invito');
 ok(!auth.verifyToken(minted.token, 'segreto-di-test', T0 + 1).ok, 'token invito (typ v6-invite) non valido come accesso');
 
+/* Campioni firma nel token (opt-in del mittente, invito per invito). */
+const tokCamp = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, camp: true, from: '  AZIenda@Esempio.IT ' });
+const chkCamp = invite.verifyInviteToken(tokCamp.token, 'segreto-di-test');
+ok(chkCamp.ok && chkCamp.payload.camp === true && chkCamp.payload.from === 'azienda@esempio.it', 'opt-in campioni: camp+from (email normalizzata) viaggiano nel token');
+const tokNoFrom = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, camp: true });
+ok(!('camp' in invite.verifyInviteToken(tokNoFrom.token, 'segreto-di-test').payload), 'opt-in campioni senza mittente valido: nessun flag nel token');
+const tokNoCamp = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, from: 'azienda@esempio.it' });
+ok(!('camp' in invite.verifyInviteToken(tokNoCamp.token, 'segreto-di-test').payload), 'from senza opt-in: nessun flag camp nel token');
+
+/* Email d'invito per le aziende registrate: variante dashboard. */
+const emailOspite = invite.inviteEmailText({ name: 'Contratto.pdf', token: 'abc.def', exp: T0 });
+ok(emailOspite.includes('https://www.v6impresa.it/sign/#invito=abc.def') && !emailOspite.includes('/dashboard'), 'email ospite: link diretto alla pagina firma');
+const emailDash = invite.inviteEmailText({ name: 'Contratto.pdf', token: 'abc.def', exp: T0, dash: true, company: 'Fattoria S.r.l.' });
+ok(emailDash.includes('https://www.v6impresa.it/dashboard#invito=abc.def') && !emailDash.includes('/sign/'), 'email azienda registrata: link alla dashboard, non alla pagina firma');
+ok(emailDash.includes('Fattoria S.r.l.') && emailDash.includes('dashboard'), 'email azienda registrata: mittente e istruzioni dashboard');
+const emailDashHtml = invite.inviteEmailHtml({ name: 'Contratto.pdf', token: 'abc.def', exp: T0, dash: true, company: 'Fattoria S.r.l.' });
+ok(emailDashHtml.includes('https://www.v6impresa.it/dashboard#invito=abc.def') && emailDashHtml.includes('Apri la tua dashboard V6'), 'email html azienda registrata: bottone verso la dashboard');
+
 let clockT = T0;
 const store = invite.createInviteStore(() => clockT);
+
+/* Registro "Documenti da firmare in arrivo" (aziende registrate). */
+let orologioArrivo = T0;
+const arrivo = invite.createInvitiArrivoStore(() => orologioArrivo);
+arrivo.save('  AZIenda@Esempio.IT ', { jti: 'jti1', token: 't1', nome: 'Contratto.pdf', mittente: 'fattoria@esempio.it', exp: T0 + 1000, seq: 1, totale: 2 });
+arrivo.save('azienda@esempio.it', { jti: 'jti2', token: 't2', nome: 'Altro.pdf', mittente: 'fattoria@esempio.it', exp: T0 + 2000, seq: 2, totale: 2 });
+ok(arrivo.lista('azienda@esempio.it').length === 2 && arrivo.lista('azienda@esempio.it')[0].token === 't1', 'registro: due inviti in arrivo per la stessa azienda (email normalizzata)');
+ok(arrivo.lista('altri@esempio.it').length === 0, 'registro: lista vuota per email senza inviti');
+arrivo.rimuovi('jti1');
+ok(arrivo.lista('azienda@esempio.it').length === 1 && arrivo.lista('azienda@esempio.it')[0].jti === 'jti2', 'registro: rimozione per jti (invito consumato)');
+orologioArrivo = T0 + 3000;
+ok(arrivo.lista('azienda@esempio.it').length === 0, 'registro: le voci scadute spariscono da sole');
+arrivo.save('azienda@esempio.it', { jti: 'jti3' });
+ok(arrivo.lista('azienda@esempio.it').length === 0, 'registro: voce senza scadenza valida scartata');
+
+/* Controllo dei dati azienda nel PDF (app-dati-pdf.js): checksum P.IVA e C.F.,
+ * riconoscimento nel testo e confronto con i dati registrati del mittente. */
+const datiPdf = require('../server/app-dati-pdf.js');
+ok(datiPdf.pivaValida('00743110157') === true, 'controllo dati: P.IVA italiana valida (checksum corretto)');
+ok(datiPdf.pivaValida('00743110158') === false, 'controllo dati: P.IVA con checksum errato rifiutata');
+ok(datiPdf.pivaValida('0074311015') === false && datiPdf.pivaValida('abc') === false, 'controllo dati: P.IVA malformata rifiutata');
+ok(datiPdf.cfValido('RSSMRA85M01H501Q') === true, 'controllo dati: codice fiscale con carattere di controllo giusto');
+ok(datiPdf.cfValido('RSSMRA85M01H501Z') === false, 'controllo dati: codice fiscale con carattere di controllo sbagliato rifiutato');
+const datiTrovati = datiPdf.trovaDatiAzienda('Ragione sociale: Fattoria Test S.r.l.\nPartita IVA: 00743110157\nP.IVA IT00743110157\nC.F. RSSMRA85M01H501Q');
+ok(datiTrovati.piva.length === 1 && datiTrovati.piva[0] === '00743110157', 'controllo dati: P.IVA trovata per etichetta e prefisso IT (distinta)');
+ok(datiTrovati.cf.includes('RSSMRA85M01H501Q') && datiTrovati.ragione_sociale === 'Fattoria Test S.r.l.', 'controllo dati: codice fiscale e ragione sociale riconosciuti');
+const valutaOk = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+ok(valutaOk.esito === 'ok', 'controllo dati: tutto coerente -> esito ok');
+const valutaErr = datiPdf.valutaDati({ piva: ['12345678901'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+ok(valutaErr.esito === 'err' && valutaErr.messaggi.some((m) => /DIVERSA/.test(m.testo)), 'controllo dati: P.IVA nel documento diversa da quella del mittente registrato -> err');
+const valutaWarn = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: 'Societa Fantasma S.p.A.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+ok(valutaWarn.esito === 'warn' && valutaWarn.messaggi.some((m) => /non corrisponde/.test(m.testo)), 'controllo dati: ragione sociale diversa da quella del mittente -> warn');
+
+/* VIES (registro IVA UE): una P.IVA con checksum giusto ma inesistente viene
+ * beccata; rete giu' o servizio spento -> non-disponibile e nessun giudizio. */
+const viesAsync = (async () => {
+  const vOk = await datiPdf.verificaVies('00743110157', { fetchImpl: async () => ({ ok: true, json: async () => ({ isValid: true }) }) });
+  ok(vOk.stato === 'valida', 'VIES: P.IVA presente nel registro UE -> valida');
+  const vKo = await datiPdf.verificaVies('00743110157', { fetchImpl: async () => ({ ok: true, json: async () => ({ isValid: false }) }) });
+  ok(vKo.stato === 'non-valida', 'VIES: P.IVA assente dal registro UE -> non-valida');
+  const vRete = await datiPdf.verificaVies('00743110157', { fetchImpl: async () => { throw new Error('rete giu'); } });
+  ok(vRete.stato === 'non-disponibile', 'VIES: rete giu\u2019 -> non-disponibile, nessun giudizio (fail-open)');
+  const esitoVies = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: '' }, null, { vies: { '00743110157': { stato: 'non-valida' } } });
+  ok(esitoVies.esito === 'err' && esitoVies.messaggi.some((m) => /VIES/.test(m.testo)), 'VIES: P.IVA non attiva nel registro UE -> err');
+  const esitoMuto = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: '' }, null, { vies: { '00743110157': { stato: 'non-disponibile' } } });
+  ok(esitoMuto.esito === 'ok' && !esitoMuto.messaggi.some((m) => /VIES/.test(m.testo)), 'VIES: servizio non disponibile -> nessun messaggio, solo checksum');
+})();
+
+process.env.V6_VIES_OFF = '1';
+/* Switch per azienda: controllo.piva=false spegne tutto il blocco P.IVA
+ * (checksum, confronto col mittente), il resto (C.F., ragione sociale) resta
+ * acceso; controllo.vies=false ignora anche i risultati VIES gia' calcolati. */
+const switchAsync = (async () => {
+  const mitt = { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' };
+  const sOff = datiPdf.valutaDati({ piva: ['12345678901'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, mitt, { controllo: { piva: false } });
+  ok(sOff.esito === 'ok' && !sOff.messaggi.some((m) => /P\.IVA/.test(m.testo)), 'switch: controllo P.IVA disattivato -> nessun messaggio P.IVA nonostante quella diversa');
+  const sOn = datiPdf.valutaDati({ piva: ['12345678901'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, mitt, {});
+  ok(sOn.esito === 'err' && sOn.messaggi.some((m) => /DIVERSA/.test(m.testo)), 'switch: controllo P.IVA attivo (default) -> err sulla P.IVA diversa');
+  const sCf = datiPdf.valutaDati({ piva: ['12345678901'], cf: ['RSSMRA85M01H501'], ragione_sociale: '' }, null, { controllo: { piva: false } });
+  ok(sCf.messaggi.some((m) => /Codice fiscale/.test(m.testo)), 'switch: con il controllo P.IVA spento il controllo C.F. resta acceso');
+  const sVies = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: '' }, null, { controllo: { vies: false }, vies: { '00743110157': { stato: 'non-valida' } } });
+  ok(sVies.esito === 'ok' && !sVies.messaggi.some((m) => /VIES/.test(m.testo)), 'switch: VIES disattivato -> nessun giudizio VIES');
+})();
+
+const controlliAsync = (async () => {
+  try {
+    const PDFDocument = require('../server/node_modules/pdf-lib').PDFDocument;
+    const StandardFonts = require('../server/node_modules/pdf-lib').StandardFonts;
+    async function pdfConDati(piva) {
+      const doc = await PDFDocument.create();
+      const pagina = doc.addPage([595.28, 841.89]);
+      pagina.drawText('Fattoria Test S.r.l.\nRagione sociale: Fattoria Test S.r.l.\nPartita IVA: ' + piva, { x: 50, y: 700, size: 12, font: await doc.embedFont(StandardFonts.Helvetica) });
+      return Buffer.from(await doc.save());
+    }
+    const buon = await datiPdf.controllaDocumento(await pdfConDati('00743110157'), { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+    ok(buon.esito === 'ok', 'controllo dati su PDF reale: dati coerenti e P.IVA valida -> ok');
+    const brutto = await datiPdf.controllaDocumento(await pdfConDati('12345678901'), null);
+    ok(brutto.esito === 'err' && brutto.messaggi.some((m) => /NON VALIDA/.test(m.testo)), 'controllo dati su PDF reale: P.IVA con checksum sbagliato -> err');
+    const scansione = await datiPdf.controllaDocumento(Buffer.from('%PDF-1.4 finto senza testo'), null);
+    ok(scansione.esito === 'non-controllabile', 'controllo dati: PDF illeggibile o senza layer di testo -> non-controllabile (fail-open)');
+  } catch (err) {
+    ok(false, 'controllo dati su PDF reale: errore inatteso \u2014 ' + (err && err.message));
+  }
+})();
 const pdfBytes = Buffer.from('%PDF-finto');
 store.save('jti1', pdfBytes, T0 + 86400000);
 ok(Buffer.compare(store.get('jti1').bytes, pdfBytes) === 0, 'memoria: documento salvato e rilegto identico');
@@ -2037,6 +2139,12 @@ const p2Async = (async () => {
   const tsaMod = require('../server/app-tsa.js');
   const tsq = tsaMod.costruisciRichiesta(Buffer.from('documento da timbrare'));
   ok(tsq[0] === 0x30 && tsq.includes(tsaMod.SHA256_OID), 'tsa: TimeStampReq DER con OID sha256');
+  const algIdTsa = Buffer.concat([Buffer.from([0x30, 0x0d]), tsaMod.SHA256_OID, Buffer.from([0x05, 0x00])]);
+  ok(tsq.includes(algIdTsa), 'tsa: hashAlgorithm e un AlgorithmIdentifier completo (SEQUENCE con NULL) - un OID nudo fa rifiutare la TSA con Bad request format (stato PKI 2)');
+  const qTsa = tsq.length;
+  ok(tsq[qTsa - 3] === 0x01 && tsq[qTsa - 2] === 0x01 && tsq[qTsa - 1] === 0xff, 'tsa: certReq TRUE in coda');
+  const nonceOkTsa = tsq[qTsa - 13] === 0x02 || (tsq[qTsa - 14] === 0x02 && tsq[qTsa - 12] === 0x00);
+  ok(nonceOkTsa, 'tsa: nonce INTEGER positivo (zero davanti quando il bit alto e impostato)');
   ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00])).stato === 0, 'tsa: status granted letto dal TimeStampResp');
   ok(tsaMod.leggiStatus(Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02])).stato === 2, 'tsa: status rejection letto');
   ok(tsaMod.leggiStatus(Buffer.from('non-der')) === null, 'tsa: risposta non DER -> null senza lanciare');
@@ -2194,6 +2302,28 @@ const depositiAsync = (async () => {
   ok(Buffer.isBuffer(cert) && cert.subarray(0, 5).toString() === '%PDF-', 'depositi: certificato PDF generato (header %PDF)');
   ok(cert.length > 1000, 'depositi: certificato PDF non vuoto (' + cert.length + ' byte)');
   ok(await store.certificato('inventato') === null, 'depositi: certificato di deposito inesistente -> null');
+
+  /* Documento depositato con il certificato unito in coda (stessa grafica
+   * del certificato di firma) e fallback intatto per file non apribili. */
+  const pdfLibDep = (() => { try { return require(path.join(ROOT, 'server', 'node_modules', 'pdf-lib')); } catch (_) { return null; } })();
+  if (pdfLibDep) {
+    const pdfVero = await pdfLibDep.PDFDocument.create();
+    pdfVero.addPage([595.28, 841.89]);
+    const pdfVeroBytes = Buffer.from(await pdfVero.save());
+    const r4 = store.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'vero.pdf', bytes: pdfVeroBytes });
+    await store.ancoraTsa(r4.deposito.id);
+    const certGrafica = await store.certificato(r4.deposito.id);
+    ok(certGrafica.length > 10000, 'depositi: certificato con la grafica del certificato di firma (logo e QR, ' + certGrafica.length + ' byte)');
+    const combinato = await store.documentoConCertificato(r4.deposito.id);
+    ok(Buffer.isBuffer(combinato) && combinato.subarray(0, 5).toString() === '%PDF-', 'depositi: documento scaricato con certificato unito (PDF valido)');
+    const ricaricato = await pdfLibDep.PDFDocument.load(combinato);
+    ok(ricaricato.getPageCount() === 2, 'depositi: certificato appeso al documento (documento + 1 pagina)');
+    const grezzo = await store.documentoConCertificato(r1.deposito.id);
+    ok(Buffer.compare(grezzo, pdfA) === 0, 'depositi: file non apribile servito intatto (il deposito non lo altera mai)');
+    ok(await store.documentoConCertificato('inventato') === null, 'depositi: documento+certificato di deposito inesistente -> null');
+  } else {
+    ok(true, 'pdf-lib non installata: unione documento+certificato saltata');
+  }
 
   ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
   const primaDi = store.lista().length;
@@ -2548,6 +2678,56 @@ const mirrorAsync = (async () => {
   ok(esitoMorto.errori === 1 && esitoMorto.motivi.length >= 1, 'mirror: idratazione su bucket irraggiungibile conta 1 errore con motivo');
   process.env.V6_MIRROR_URL = urlBuona;
 
+  /* ---------- Versioni anti-corruzione, snapshot, integrita' ---------- */
+  const backupMod = require('../server/store-backup.js');
+  const zlibMod = require('zlib');
+  const maxPre = process.env.V6_MIRROR_VERSIONI_MAX;
+  process.env.V6_MIRROR_VERSIONI_MAX = '3';
+  for (let i = 0; i < 4; i++) {
+    persist.salvaJsonAtomico('v6-test-versioni.json', { giro: i });
+    await mirror.attesa();
+  }
+  const sweepV = await mirror.sweepVersioni();
+  const versioniRimaste = [...oggetti.keys()].filter((n) => n.startsWith('v6ver-v6-test-versioni.json.'));
+  ok(sweepV && sweepV.cancellati >= 1 && versioniRimaste.length === 3, 'backup: retention versioni tiene le ultime 3 su 4 scritture dello store');
+
+  const snap = await backupMod.creaSnapshot();
+  const nomeSnap = [...oggetti.keys()].find((n) => n.startsWith('v6snap-'));
+  ok(snap.ok && !!nomeSnap, 'backup: snapshot giornaliero caricato sul bucket');
+  const manifest = JSON.parse(zlibMod.gunzipSync(oggetti.get(nomeSnap)).toString('utf8'));
+  const entry = manifest.file.find((f) => f.nome === 'v6-test-versioni.json');
+  const shaVero = require('crypto').createHash('sha256').update(oggetti.get('v6-test-versioni.json')).digest('hex');
+  ok(manifest.servizio === 'v6-sign' && !!entry && entry.sha256 === shaVero, 'backup: lo snapshot porta il manifest con gli hash giusti');
+
+  const maxSnapPre = process.env.V6_SNAPSHOT_MAX;
+  process.env.V6_SNAPSHOT_MAX = '2';
+  await new Promise((r) => setTimeout(r, 5));
+  await backupMod.creaSnapshot();
+  await new Promise((r) => setTimeout(r, 5));
+  await backupMod.creaSnapshot();
+  const snapRimasti = [...oggetti.keys()].filter((n) => n.startsWith('v6snap-')).length;
+  ok(snapRimasti <= 2, 'backup: retention snapshot tiene al massimo V6_SNAPSHOT_MAX (' + snapRimasti + ')');
+
+  /* Integrita' all'idratazione (Fase 2): un file corrotto nel bucket viene
+   * scartato con motivo invece di entrare nel server vivo. */
+  oggetti.set('v6-corrotto.json', Buffer.from('{ questo non e json'));
+  oggetti.set('v6-cifrato-rotto.json', Buffer.concat([Buffer.from('V6ENC1'), Buffer.from('iv-finto-12byte!!'), Buffer.from('tag-finto-16byte!!!'), Buffer.from('body')]));
+  const dirRipristino = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-ripristino-test-'));
+  const esitoRip = await mirror.idrata(dirRipristino);
+  ok(esitoRip.motivi.some((m) => /v6-corrotto\.json/.test(m)) && !fs.existsSync(path.join(dirRipristino, 'v6-corrotto.json')),
+    'backup: un JSON corrotto nel bucket viene scartato con motivo');
+  ok(!fs.existsSync(path.join(dirRipristino, 'v6-cifrato-rotto.json')),
+    'backup: un blob cifrato illeggibile viene scartato');
+  ok(esitoRip.scartati === 2, 'backup: l\u2019idratazione conta i file scartati');
+  fs.rmSync(dirRipristino, { recursive: true, force: true });
+
+  const rp = mirror.riepilogo();
+  ok(rp.attivo === true && typeof rp.uploadOk === 'number' && rp.versioni === true && 'erroriUltimaOra' in rp,
+    'backup: riepilogo mirror pronto per /api/health');
+
+  if (maxPre === undefined) delete process.env.V6_MIRROR_VERSIONI_MAX; else process.env.V6_MIRROR_VERSIONI_MAX = maxPre;
+  if (maxSnapPre === undefined) delete process.env.V6_SNAPSHOT_MAX; else process.env.V6_SNAPSHOT_MAX = maxSnapPre;
+
   /* Env rimosse: il mirror torna inattivo (nessuna chiamata al finto bucket). */
   if (encPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encPre;
   if (dirPre === undefined) delete process.env.V6_DATA_DIR; else process.env.V6_DATA_DIR = dirPre;
@@ -2603,9 +2783,84 @@ const certificatoAsync = (async () => {
     signedSha: sha, eventi: [], tsaInfo: { tsaUrl: 'https://tsa.example' }, tsaNota: { tipo: 'ottenuto', tsaUrl: 'https://tsa.example' }
   });
   ok(doc2.getPageCount() === 2 && /^V6S-/.test(esito2.cid), 'certificato finale: con revisione e timestamp TSA');
+
+  /* QR vero: la matrice disegnata nel PDF deve essere ESATTAMENTE la codifica
+   * del payload (cid + radice del certificato), rigenerata qui con l'encoder
+   * e confrontata rettangolo per rettangolo col contenuto decompresso del
+   * PDF (pdf-lib disegna i rettangoli come percorsi m/l/h/f con cm). */
+  const zlibQ = require('zlib');
+  function estraiRettangoli(bytesPdf) {
+    const raw = bytesPdf.toString('latin1');
+    const out = [];
+    for (const m of raw.matchAll(/stream\r?\n/g)) {
+      const start = m.index + m[0].length;
+      const end = raw.indexOf('endstream', start);
+      if (end < 0) continue;
+      let txt;
+      try { txt = zlibQ.inflateSync(Buffer.from(raw.slice(start, end), 'latin1')).toString('latin1'); } catch (_) { continue; }
+      if (!txt.includes('BT') && !txt.includes(' m ') && !txt.includes('\nm')) continue;
+      const tok = txt.match(/-?[\d.]+|[A-Za-z*']+/g) || [];
+      const stack = [];
+      let tx = 0, ty = 0, cammino = [];
+      let i = 0;
+      while (i < tok.length) {
+        const t = tok[i];
+        if (/^-?[\d.]+$/.test(t)) { i++; continue; }
+        if (t === 'q') { stack.push([tx, ty]); i++; }
+        else if (t === 'Q') { const p = stack.pop(); if (p) { tx = p[0]; ty = p[1]; } i++; }
+        else if (t === 'cm') { for (let k = i - 6; k < i; k++) { /* skip */ } tx += parseFloat(tok[i - 2]); ty += parseFloat(tok[i - 1]); i++; }
+        else if (t === 'm' || t === 'l') { cammino.push([parseFloat(tok[i - 2]) + tx, parseFloat(tok[i - 1]) + ty]); i++; }
+        else if (t === 'h') i++;
+        else if (t === 'f' || t === 'f*' || t === 'B' || t === 'B*') {
+          if (cammino.length) {
+            const xs = cammino.map((p) => p[0]), ys = cammino.map((p) => p[1]);
+            out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+          }
+          cammino = []; i++;
+        }
+        else if (t === 'S' || t === 'n') { cammino = []; i++; }
+        else i++;
+      }
+    }
+    return out;
+  }
+  const qrcodeT = (() => { try { return require(path.join(ROOT, 'qrcode-generator')); } catch (_) { return null; } })();
+  if (qrcodeT) {
+    const bytesQ = Buffer.from(await doc.save());
+    const payloadQ = certificato.qrPayloadFirma(esito.cid, esito.root);
+    ok(payloadQ === 'V6SIGN|' + esito.cid + '|' + esito.root, 'certificato QR: payload testo = V6SIGN|<cid>|<radice>');
+    ok(certificato.qrPayloadDeposito('V6D-20260101-AA', 'a'.repeat(64)).startsWith('V6SIGN-DEP|'), 'certificato QR: payload deposito con prefisso V6SIGN-DEP');
+    ok(certificato.qrPayloadConBase(payloadQ, esito.cid, 'https://sign.esempio.it/') === 'https://sign.esempio.it/verifica/' + esito.cid,
+      'certificato QR: con URL pubblico il QR porta alla pagina /verifica/<cid>');
+    ok(certificato.qrPayloadConBase(payloadQ, esito.cid, '') === payloadQ, 'certificato QR: senza URL pubblico resta il payload testuale');
+    const rett = estraiRettangoli(bytesQ);
+    const quadrati = rett.filter((r) => Math.abs(r.w - r.h) < 0.02 && r.w > 1 && r.w < 5);
+    ok(quadrati.length > 100, 'certificato QR: ' + quadrati.length + ' celle disegnate nel PDF');
+    const cella = quadrati[0].w;
+    const contatore = Math.round(74 / cella);
+    const qrAtteso = qrcodeT(0, 'L');
+    qrAtteso.addData(payloadQ);
+    qrAtteso.make();
+    ok(qrAtteso.getModuleCount() === contatore, 'certificato QR: modulo count disegnato (' + contatore + ') = encoder del payload');
+    const minX = Math.min(...quadrati.map((r) => r.x));
+    const maxY = Math.max(...quadrati.map((r) => r.y + r.h));
+    let mancanti = 0;
+    for (let r = 0; r < contatore; r++) {
+      for (let c = 0; c < contatore; c++) {
+        if (!qrAtteso.isDark(r, c)) continue;
+        const x = minX + c * cella, y = maxY - (r + 1) * cella;
+        if (!quadrati.some((q) => Math.abs(q.x - x) < 0.1 && Math.abs(q.y - y) < 0.1)) mancanti++;
+      }
+    }
+    ok(mancanti === 0, 'certificato QR: la matrice disegnata coincide cella per cella con la codifica del payload (0 mancanti su ' + quadrati.length + ') - non decorativo, decodificabile');
+    const rootRicalcolata = require('crypto').createHash('sha256').update(sha + esito.evHash + esito.issued + esito.cid).digest('hex');
+    ok(rootRicalcolata === esito.root, 'certificato QR: la radice nel payload e la formula dichiarata (sha + hash eventi + emissione + cid)');
+  } else {
+    ok(true, 'qrcode-generator non presente: verifica matrice QR saltata');
+  }
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

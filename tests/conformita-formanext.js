@@ -120,16 +120,24 @@ function verificaFirmaWebhook(secret, corpo, header, tolleranzaMs) {
   const modelloBytes = Buffer.from(await modello.save());
   const modelloB64 = modelloBytes.toString('base64');
 
-  /* [1] Registrazione self-service: chiavi visibili solo ora. */
+  /* [1] Registrazione self-service: la registrazione crea l'account ma le
+   * chiavi si attivano dalla dashboard aziendale (login via codice email). */
   const reg = await req('POST', '/api/saas/v1/registrazione', {
     azienda: 'Formanext Conformita S.r.l.',
     email: 'api@conformita-formanext.it',
     callbackUrl: 'http://127.0.0.1:4121/hook'
   });
-  assert(reg.status === 200 && reg.json().apiKey.startsWith('v6sk_') && reg.json().webhookSecret.startsWith('v6wh_'),
-    '[1] registrazione -> apiKey + webhookSecret + piano gratuito');
-  const chiave = reg.json().apiKey;
-  const segreto = reg.json().webhookSecret;
+  assert(reg.status === 200 && reg.json().partnerId && reg.json().chiavi === 'da_attivare',
+    '[1] registrazione -> account attivo sul piano gratuito, chiavi da attivare');
+  const codForma = await req('POST', '/api/app/login/email', { email: 'api@conformita-formanext.it' });
+  const loginForma = await req('POST', '/api/app/login', { method: 'email', email: 'api@conformita-formanext.it', code: codForma.json().code });
+  assert(loginForma.status === 200 && loginForma.json().token, '[1b] login azienda appena registrata');
+  const attiva = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Formanext Conformita S.r.l.' }, loginForma.json().token);
+  assert(attiva.status === 200 && attiva.json().apiKey.startsWith('v6sk_') && attiva.json().webhookSecret.startsWith('v6wh_')
+    && attiva.json().partnerId === reg.json().partnerId,
+    '[1c] attivazione dalla dashboard -> apiKey + webhookSecret, stesso partnerId');
+  const chiave = attiva.json().apiKey;
+  const segreto = attiva.json().webhookSecret;
 
   /* [2] Ispezione dei campi del PDF: nomi esatti prima di assegnare le parti. */
   const ispezione = await req('POST', '/api/saas/v1/pdf/campi', { pdfBase64: modelloB64 }, chiave);

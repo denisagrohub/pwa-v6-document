@@ -290,7 +290,18 @@ async function firmaParte(urlInvito, email, pdfBase, risposte, tag) {
       /* Firme in ordine: parte 1 (l'azienda) apre, parte 2 chiude. */
       await firmaParte(link1.link, email, rivBytes, { 'Ragione sociale': 'Enterprise Menu ' + i + ' S.p.A.' }, tag + '-p1');
       const chiusa = await firmaParte(link2.link, firm2, rivBytes, { 'Importo canone': String(2500 + i) }, tag + '-p2');
-      if (!chiusa.finalReady) throw new Error('parte 2 firmata ma documento finale non assemblato');
+      if (!chiusa.finalReady) {
+        /* L'assemblaggio finale e' asincrono: si attende che il documento
+         * compaia finale in archivio (poll, max 10s). */
+        let assemblato = false;
+        for (let attesa = 0; attesa < 200 && !assemblato; attesa++) {
+          await wait(50);
+          const listaPre = await req('GET', '/api/app/gestione/documenti', null, tok);
+          const docPre = (listaPre.json().documenti || []).find((d) => d.doc === sha);
+          assemblato = !!(docPre && docPre.finale === true);
+        }
+        if (!assemblato) throw new Error('parte 2 firmata ma documento finale mai assemblato');
+      }
 
       /* 8. Archivio azienda: documento finale con tutte le firme + certificato. */
       const arch = await misurata('archivio', async () => {

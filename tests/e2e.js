@@ -11,6 +11,8 @@ process.env.APP_LOGIN_EMAIL = 'denis@e2e.it';
 /* Hook test-only: senza SMTP, il codice di accesso torna nella risposta
  * (nella produzione vera il codice esce solo via email). */
 process.env.APP_EMAIL_CODE_ECHO = '1';
+/* Hook test-only: niente chiamate reali a VIES (il registro IVA UE) nei test. */
+process.env.V6_VIES_OFF = '1';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -83,6 +85,8 @@ function assert(cond, msg) {
   /* [A] Server su */
   const health = await req('GET', '/api/health');
   assert(health.status === 200 && health.json().ok, 'server su e health ok');
+  assert(health.json().mirror && typeof health.json().mirror.attivo === 'boolean' && 'erroriUltimaOra' in health.json().mirror,
+    'health espone il riepilogo del mirror (durabilita osservabile)');
 
   /* [A2] Sicurezza P1: header su tutte le risposte. */
   const home = await req('GET', '/');
@@ -157,7 +161,8 @@ function assert(cond, msg) {
     'il parere resta sul modello revisionato: il nuovo byte deve ripartire da bozza');
 
   const docs = await req('GET', '/api/app/gestione/documenti', null, tok);
-  assert(docs.status === 200 && Array.isArray(docs.json().documenti), 'lista documenti -> array');
+  assert(docs.status === 200 && Array.isArray(docs.json().documenti) && docs.json().documenti.every((d) => typeof d.tsaOk === 'boolean'),
+    'lista documenti -> array con lo stato della marca temporale (tsaOk)');
   const fin404 = await req('GET', '/api/app/gestione/documenti/' + 'f'.repeat(64) + '/final', null, tok);
   assert(fin404.status === 404, 'finale di sha sconosciuto -> 404');
 
@@ -500,19 +505,42 @@ function assert(cond, msg) {
   const inviaBad = await req('POST', '/api/app/gestione/documenti/invia', { nome: 'x.pdf', pdfBase64: 'junk', parti: [{ email: 'non-valida', campi: ['firma'] }] }, tok);
   assert(inviaBad.status === 400 || inviaBad.status === 503, 'invia documento dalla dashboard: input non valido o email non configurata rifiutato (' + inviaBad.status + ')');
 
-  /* Depositi certificati (data certa): dashboard gestore/azienda. */
-  const depPdf = envPdf;
+  /* Depositi certificati (data certa): dashboard gestore/azienda. Il
+   * documento scaricato porta il certificato unito in coda: serve un PDF
+   * reale (pdf-lib), un file finto viene servito intatto senza certificato. */
+  const { PDFDocument: PDFlDep, StandardFonts: SFD } = require('../server/node_modules/pdf-lib');
+  const docDep = await PDFlDep.create();
+  const pgDep = docDep.addPage([595.28, 841.89]);
+  pgDep.drawText('Deposito e2e', { x: 48, y: 780, size: 14, font: await docDep.embedFont(SFD.Helvetica) });
+  const depPdf = Buffer.from(await docDep.save()).toString('base64');
   const dep1 = await req('POST', '/api/app/gestione/depositi', { nome: 'contratto-firmato.pdf', pdfBase64: depPdf }, tok);
   assert(dep1.status === 200 && dep1.json().deposito.cid.startsWith('V6D-') && dep1.json().deposito.sha256.length === 64,
     'deposito: la dashboard crea il deposito con cid V6D- e impronta sha256');
   const depDoc = await req('GET', '/api/app/gestione/depositi/' + dep1.json().deposito.id + '/documento', null, tok);
-  assert(depDoc.status === 200 && depDoc.buf.toString('latin1').startsWith('%PDF-') && depDoc.buf.equals(Buffer.from(envPdf, 'base64')),
-    'deposito: il documento originale torna intatto (byte identici, non modificato)');
+  const depOrig = Buffer.from(depPdf, 'base64');
+  const depOrigPagine = PDFlDep ? (await PDFlDep.load(depOrig)).getPageCount() : 0;
+  const depCombPagine = PDFlDep && depDoc.status === 200 ? (await PDFlDep.load(depDoc.buf)).getPageCount() : -1;
+  assert(depDoc.status === 200 && depDoc.buf.subarray(0, 5).toString() === '%PDF-' && depCombPagine === depOrigPagine + 1,
+    'deposito: il documento scaricato porta il certificato unito in coda (originale + pagina certificato)');
   const depCert = await req('GET', '/api/app/gestione/depositi/' + dep1.json().deposito.id + '/certificato', null, tok);
   assert(depCert.status === 200 && depCert.hdr['content-type'] === 'application/pdf' && depCert.buf.subarray(0, 5).toString() === '%PDF-',
     'deposito: certificato PDF scaricabile dalla dashboard');
   const depNope = await req('GET', '/api/app/gestione/depositi/inventato/certificato', null, tok);
   assert(depNope.status === 404, 'deposito: certificato di deposito inesistente -> 404');
+
+  /* Verifica pubblica del certificato (pagina di arrivo del QR). */
+  const verDep = await req('GET', '/api/verifica/' + dep1.json().deposito.cid);
+  assert(verDep.status === 200 && verDep.json().ok && verDep.json().tipo === 'deposito'
+    && verDep.json().hash === dep1.json().deposito.sha256 && typeof verDep.json().tsa === 'object'
+    && !JSON.stringify(verDep.json()).includes('tsr'),
+    'verifica pubblica: il certificato di deposito mostra tipo, impronta e stato marca (senza il token TSA)');
+  const verPag = await req('GET', '/verifica/' + dep1.json().deposito.cid);
+  assert(verPag.status === 200 && verPag.hdr['content-type'].includes('text/html') && verPag.buf.toString('utf8').includes('Verifica del certificato'),
+    'verifica pubblica: la pagina /verifica/<cid> e servita con la grafica V6 Sign');
+  const verNope = await req('GET', '/api/verifica/V6D-20990101-FFFF');
+  assert(verNope.status === 404, 'verifica pubblica: certificato sconosciuto -> 404');
+  const verBad = await req('GET', '/api/verifica/' + '%20');
+  assert(verBad.status === 400 || verBad.status === 404, 'verifica pubblica: numero certificato malformato rifiutato');
 
   const bad = await req('POST', '/api/saas/v1/registrazione', { azienda: 'X', email: 'nope' });
   assert(bad.status === 400, 'registrazione non valida -> 400');
@@ -686,6 +714,184 @@ function assert(cond, msg) {
   assert(checkoutAz.status === 503, 'upgrade del tenant con Stripe spento -> 503');
   const impOp = await req('GET', '/api/app/gestione/impostazioni', null, tok);
   assert(impOp.status === 403, 'pagina impostazioni per l\u2019operatore -> 403 (usa la console classica)');
+
+  /* Campioni firma (firma con un clic): salvati dall'azienda, preservati dal
+   * POST generale delle impostazioni, serviti al firmatario SOLO con l'opt-in
+   * firmato nel token dell'invito. */
+  const pngCampione = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const campNoAuth = await req('GET', '/api/app/gestione/impostazioni/campioni');
+  assert(campNoAuth.status === 401, 'campioni senza token -> 401');
+  const campVuoti = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(campVuoti.status === 200 && campVuoti.json().ok && Object.keys(campVuoti.json().campioni || {}).length === 0,
+    'campioni di un\u2019azienda nuova: risposta vuota ma ok');
+  const campBad = await req('POST', '/api/app/gestione/impostazioni/campioni', { firma: Buffer.from('non-un-png').toString('base64') }, tokAz);
+  assert(campBad.status === 400, 'campione non PNG -> 400');
+  const campOk = await req('POST', '/api/app/gestione/impostazioni/campioni',
+    { firma: pngCampione.toString('base64'), iniziali: pngCampione.toString('base64'), timbro: pngCampione.toString('base64') }, tokAz);
+  assert(campOk.status === 200 && campOk.json().campioni.firma && campOk.json().campioni.iniziali && campOk.json().campioni.timbro,
+    'l\u2019azienda salva firma, iniziali e timbro come PNG');
+  const impRiscrivi = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: [] } }, tokAz);
+  assert(impRiscrivi.status === 200, 'POST generale delle impostazioni ok');
+  const campDopoRiscrivi = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(campDopoRiscrivi.json().campioni && campDopoRiscrivi.json().campioni.firma === campOk.json().campioni.firma
+    && campDopoRiscrivi.json().campioni.timbro === campOk.json().campioni.timbro,
+    'il POST generale delle impostazioni non cancella i campioni salvati');
+  const campDel = await req('POST', '/api/app/gestione/impostazioni/campioni', { iniziali: null }, tokAz);
+  assert(campDel.status === 200 && campDel.json().campioni.firma && !campDel.json().campioni.iniziali,
+    'la rimozione tocca solo il campione indicato');
+  const datiAz = await req('POST', '/api/app/gestione/impostazioni/campioni', {
+    timbroDati: { ragione_sociale: 'Antonio E2E S.r.l.', piva: '01234567890', citta: 'Campolongo Maggiore', intruso: 'no', lunghezza: 'x'.repeat(300) }
+  }, tokAz);
+  assert(datiAz.status === 200 && datiAz.json().timbroDati && datiAz.json().timbroDati.piva === '01234567890'
+    && !datiAz.json().timbroDati.intruso && datiAz.json().timbroDati.ragione_sociale.length === 18,
+    'i dati azienda del timbro si salvano (chiavi ignote scartate, valori limitati)');
+  const campDopoDati = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(campDopoDati.json().campioni.firma && campDopoDati.json().timbroDati && campDopoDati.json().timbroDati.citta === 'Campolongo Maggiore',
+    'i dati azienda coesistono con i campioni salvati');
+  const invito = require('../server/app-invite.js');
+  const tokCampioni = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'a'.repeat(64), name: 'contratto-campioni.pdf', to: 'firma@e2e.it',
+    fields: ['firma'], days: 1, camp: true, from: 'antonio@azienda-e2e.it'
+  }).token;
+  const campSign = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokCampioni));
+  assert(campSign.status === 200 && campSign.json().ok && campSign.json().azienda === 'Antonio srl'
+    && campSign.json().campioni.firma === campOk.json().campioni.firma,
+    'firmatario con opt-in: riceve i campioni dell\u2019azienda mittente (con il suo nome)');
+  const tokSenza = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'b'.repeat(64), name: 'contratto-senza.pdf', to: 'firma@e2e.it', fields: ['firma'], days: 1
+  }).token;
+  const campSenza = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokSenza));
+  assert(campSenza.status === 200 && campSenza.json().ok && Object.keys(campSenza.json().campioni || {}).length === 0 && !campSenza.json().azienda,
+    'firmatario senza opt-in: nessun campione e nessun nome (il link inoltrato non porta la firma dell\u2019azienda)');
+  const tokAziendaStessa = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'c'.repeat(64), name: 'autodichiarazione.pdf', to: 'antonio@azienda-e2e.it',
+    fields: ['ragione_sociale', 'piva'], days: 1, camp: true, from: 'antonio@azienda-e2e.it'
+  }).token;
+  const campAzienda = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokAziendaStessa));
+  assert(campAzienda.status === 200 && campAzienda.json().datiAzienda && campAzienda.json().datiAzienda.piva === '01234567890',
+    'firmatario = azienda mittente: la risposta porta anche i dati azienda per precompilare i campi');
+  const campEsterno = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokCampioni));
+  assert(campEsterno.status === 200 && campEsterno.json().ok && !campEsterno.json().datiAzienda,
+    'firmatario esterno: i dati azienda NON arrivano (solo i campioni allegati)');
+  /* Azienda GIA' REGISTRATA invitata a firmare il documento di un'altra
+   * azienda: con l'opt-in riceve i campioni del MITTENTE (solo i suoi, non
+   * una mistura) e mai i propri dati azienda; senza opt-in non riceve nulla. */
+  const campForma = await req('POST', '/api/app/gestione/impostazioni/campioni', { timbro: pngCampione.toString('base64') }, loginForma.json().token);
+  assert(campForma.status === 200 && campForma.json().campioni.timbro,
+    'la seconda azienda registrata salva il suo campione timbro');
+  const tokFraAziende = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'd'.repeat(64), name: 'contratto-fra-aziende.pdf', to: 'antonio@azienda-e2e.it',
+    fields: ['firma'], days: 1, camp: true, from: 'api@formanext-e2e.it'
+  }).token;
+  const campFraAziende = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraAziende));
+  assert(campFraAziende.status === 200 && campFraAziende.json().ok && campFraAziende.json().registrata === true
+    && Object.keys(campFraAziende.json().campioni || {}).length === 0 && !campFraAziende.json().datiAzienda,
+    'azienda registrata invitata da un\u2019altra azienda: il link NON porta campioni (n\u00e9 del mittente n\u00e9 propri): serve la verifica d\u2019identit\u00e0');
+  const tokFraSenza = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'e'.repeat(64), name: 'contratto-fra-senza.pdf', to: 'antonio@azienda-e2e.it',
+    fields: ['firma'], days: 1, from: 'api@formanext-e2e.it'
+  }).token;
+  const campFraSenza = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraSenza));
+  assert(campFraSenza.status === 200 && campFraSenza.json().ok && Object.keys(campFraSenza.json().campioni || {}).length === 0
+    && !campFraSenza.json().datiAzienda,
+    'azienda registrata invitata senza opt-in: nessun campione, nemmeno i propri');
+  /* Firma come azienda registrata: il link da solo NON porta i propri
+   * campioni (chi inoltra il link non puo' firmare con l'azienda); arrivano
+   * dopo la verifica d'identita' col codice email (hook e2e: codice in
+   * risposta), o con una sessione gia' attiva della stessa azienda. */
+  const arrivoNoAuth = await req('GET', '/api/app/gestione/inviti-in-arrivo');
+  assert(arrivoNoAuth.status === 401, 'inviti in arrivo senza token -> 401');
+  const arrivoVuoto = await req('GET', '/api/app/gestione/inviti-in-arrivo', null, loginForma.json().token);
+  assert(arrivoVuoto.status === 200 && arrivoVuoto.json().ok && Array.isArray(arrivoVuoto.json().inviti),
+    'inviti in arrivo per un\u2019azienda senza inviti: lista vuota ma ok');
+  const campReg = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraAziende));
+  assert(campReg.status === 200 && campReg.json().ok && campReg.json().registrata === true
+    && Object.keys(campReg.json().campioni || {}).length === 0,
+    'firmatario azienda registrata: il link NON porta i campioni (nemmeno i propri): serve la verifica d\u2019identit\u00e0');
+  const identOspite = await req('POST', '/api/app/invite/identita', { token: tokCampioni }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identOspite.status === 400, 'verifica d\u2019identit\u00e0 per un ospite non registrato -> 400');
+  const identRich = await req('POST', '/api/app/invite/identita', { token: tokFraAziende }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identRich.status === 200 && /^\d{6}$/.test(identRich.json().code || ''),
+    'azienda registrata: richiesta codice di verifica -> codice emesso (hook e2e)');
+  const identSbaglio = await req('POST', '/api/app/invite/identita/verifica', { token: tokFraAziende, code: '000000' }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identSbaglio.status === 401, 'codice di verifica sbagliato -> 401');
+  const identOk = await req('POST', '/api/app/invite/identita/verifica', { token: tokFraAziende, code: identRich.json().code }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identOk.status === 200 && identOk.json().token && identOk.json().email === 'antonio@azienda-e2e.it',
+    'codice di verifica giusto -> token d\u2019identit\u00e0 per l\u2019azienda');
+  const propriNope = await req('GET', '/api/app/invite/campioni-propri?token=' + encodeURIComponent(tokFraAziende), null, loginForma.json().token);
+  assert(propriNope.status === 401, 'campioni-propri con la sessione di UN\u2019ALTRA azienda -> 401');
+  const propriOk = await req('GET', '/api/app/invite/campioni-propri?token=' + encodeURIComponent(tokFraAziende), null, identOk.json().token);
+  assert(propriOk.status === 200 && propriOk.json().ok && propriOk.json().campioni.firma === campOk.json().campioni.firma
+    && propriOk.json().datiAzienda && propriOk.json().datiAzienda.piva === '01234567890',
+    'identit\u00e0 verificata: l\u2019azienda riceve i SUOI campioni e i SUOI dati (firma e timbro salvati)');
+  const verReg = await req('POST', '/api/app/invite/verify', { token: tokFraAziende });
+  const verOspite = await req('POST', '/api/app/invite/verify', { token: tokCampioni });
+  assert(verReg.json().registrata === true && !verOspite.json().registrata,
+    'verify distingue il destinatario azienda registrata dall\u2019ospite');
+  /* Wizard: il mittente vede subito se l'email del firmatario e' un'azienda
+   * V6 registrata (variante dashboard) e, se sbaglia indirizzo sul dominio
+   * giusto, riceve i suggerimenti. */
+  const destNoAuth = await req('GET', '/api/app/gestione/verifica-destinatario?email=antonio%40azienda-e2e.it');
+  assert(destNoAuth.status === 401, 'verifica destinatario senza token -> 401');
+  const destSi = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('antonio@azienda-e2e.it'), null, tokAz);
+  assert(destSi.status === 200 && destSi.json().registrata === true && destSi.json().nome === 'Antonio srl' && destSi.json().suggerimenti.length === 0,
+    'verifica destinatario: azienda registrata riconosciuta col suo nome');
+  const destDominio = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('pippo@azienda-e2e.it'), null, tokAz);
+  assert(destDominio.status === 200 && destDominio.json().registrata === false
+    && destDominio.json().suggerimenti.includes('antonio@azienda-e2e.it'),
+    'indirizzo sbagliato sul dominio giusto: suggerito l\u2019indirizzo registrato');
+  const destFuori = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('x@nessuno-altrove.test'), null, tokAz);
+  assert(destFuori.status === 200 && destFuori.json().registrata === false && destFuori.json().suggerimenti.length === 0,
+    'dominio senza registrazioni: nessun suggerimento');
+  /* Controllo dei dati azienda scritti nel PDF: P.IVA (checksum), coerenza
+   * con la scheda dati dell'azienda, PDF senza layer di testo. */
+  const { PDFDocument: PDFlCtrl, StandardFonts: SFCtrl } = require('../server/node_modules/pdf-lib');
+  async function pdfCtrl(piva, ragione) {
+    const doc = await PDFlCtrl.create();
+    const pagina = doc.addPage([595.28, 841.89]);
+    pagina.drawText('Ragione sociale: ' + (ragione || '') + '\nPartita IVA: ' + piva, { x: 50, y: 700, size: 12, font: await doc.embedFont(SFCtrl.Helvetica) });
+    return Buffer.from(await doc.save()).toString('base64');
+  }
+  const ctrlNoAuth = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: 'JVBERi0' });
+  assert(ctrlNoAuth.status === 401, 'controlla-pdf senza token -> 401');
+  await req('POST', '/api/app/gestione/impostazioni/campioni', { timbroDati: { ragione_sociale: 'Antonio E2E S.r.l.', piva: '00743110157', citta: 'Campolongo Maggiore' } }, tokAz);
+  const ctrlOk = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('00743110157', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlOk.status === 200 && ctrlOk.json().controlli && ctrlOk.json().controlli.esito === 'ok',
+    'controlla-pdf: P.IVA valida e coerente con la scheda dati -> ok');
+  const ctrlErr = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('12345678901', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlErr.status === 200 && ctrlErr.json().controlli.esito === 'err' && ctrlErr.json().controlli.messaggi.some((m) => /NON VALIDA/.test(m.testo)),
+    'controlla-pdf: P.IVA con checksum sbagliato -> err');
+  const ctrlDivergente = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('00743110157', 'Societa Fantasma S.p.A.') }, tokAz);
+  assert(ctrlDivergente.status === 200 && ctrlDivergente.json().controlli.esito === 'warn',
+    'controlla-pdf: ragione sociale nel documento diversa dalla scheda -> warn');
+  const ctrlScansione = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: Buffer.from('%PDF-1.4 documento scansionato senza testo').toString('base64') }, tokAz);
+  assert(ctrlScansione.status === 200 && ctrlScansione.json().controlli.esito === 'non-controllabile',
+    'controlla-pdf: PDF senza layer di testo -> non-controllabile (fail-open)');
+  const ctrlNonPdf = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: Buffer.from('non e un pdf').toString('base64') }, tokAz);
+  assert(ctrlNonPdf.status === 400, 'controlla-pdf con un file che non e un PDF -> 400');
+  /* Switch per azienda: controllo P.IVA e VIES on/off dall'impostazioni. */
+  const ctrlBad = await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: 'si' }, tokAz);
+  assert(ctrlBad.status === 400, 'controllo non valido (stringa) -> 400');
+  const ctrlOff = await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: { piva: false } }, tokAz);
+  assert(ctrlOff.status === 200 && ctrlOff.json().controllo && ctrlOff.json().controllo.piva === false && ctrlOff.json().controllo.vies === true,
+    'controllo: P.IVA off salvata, VIES resta on (default)');
+  const ctrlImp = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio E2E' }, tokAz);
+  assert(ctrlImp.status === 200, 'POST impostazioni generali ok');
+  const ctrlDopoImp = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(ctrlDopoImp.json().controllo && ctrlDopoImp.json().controllo.piva === false,
+    'il POST generale delle impostazioni non resetta gli switch dei controlli');
+  const ctrlSpento = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('12345678901', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlSpento.status === 200 && ctrlSpento.json().controlli.esito !== 'err' && !ctrlSpento.json().controlli.messaggi.some((m) => /P\.IVA/.test(m.testo)),
+    'controlla-pdf con controllo P.IVA off: nessun giudizio sulla partita IVA');
+  const ctrlRiacc = await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: { piva: true, vies: false } }, tokAz);
+  assert(ctrlRiacc.status === 200 && ctrlRiacc.json().controllo.piva === true && ctrlRiacc.json().controllo.vies === false,
+    'controllo: riattivato P.IVA, VIES spento');
+  const ctrlRiattivo = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('12345678901', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlRiattivo.status === 200 && ctrlRiattivo.json().controlli.esito === 'err',
+    'controlla-pdf con controllo P.IVA riattivato: di nuovo err sulla P.IVA sbagliata');
+  await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: { piva: true, vies: true } }, tokAz);
+  const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
+  assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);
   assert(sysGet.status === 200 && sysGet.json().configurazione.smtp.pronto === false
     && sysGet.json().configurazione.prezziRevisione.certificata.commercialista === 90,

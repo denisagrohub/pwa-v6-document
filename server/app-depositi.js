@@ -150,91 +150,53 @@ function createDepositiStore({ clock, tsaFn } = {}) {
     return true;
   }
 
-  /* Certificato PDF del deposito: una pagina A4 con i dati del sigillo. */
+  /* Dati del sigillo passati al disegno condiviso del certificato. */
+  function datiCertificato(rec) {
+    return {
+      cid: rec.cid,
+      nome: rec.nome,
+      azienda: rec.azienda,
+      tenant: rec.tenant,
+      depositatoAt: rec.depositatoAt,
+      sha256: rec.sha256,
+      dimensione: rec.bytes ? rec.bytes.length : (Number(rec.dimensione) || 0),
+      tsa: rec.tsa || null,
+      catena: rec.catena || null
+    };
+  }
+
+  /* Certificato PDF del deposito: la stessa grafica del certificato di firma
+   * (modulo condiviso certificato-pagina.js: logo, intestazione navy,
+   * sezioni numerate, impronta in riquadro, QR di verifica, nota oro). */
   async function certificato(id) {
     const rec = get(id);
     if (!rec) return null;
     const pdfLib = require('pdf-lib');
+    const pagina = require('./certificato-pagina.js');
     const doc = await pdfLib.PDFDocument.create();
-    const helv = await doc.embedFont(pdfLib.StandardFonts.Helvetica);
-    const bold = await doc.embedFont(pdfLib.StandardFonts.HelveticaBold);
-    const W = 595.28, H = 841.89, M = 48;
-    const NAVY = pdfLib.rgb(0.051, 0.137, 0.278);
-    const GOLD = pdfLib.rgb(0.788, 0.541, 0.235);
-    const INK = pdfLib.rgb(0.106, 0.122, 0.114);
-    const MUTED = pdfLib.rgb(0.42, 0.478, 0.451);
-    const page = doc.addPage([W, H]);
-    const tw = (t, s, f) => (f || helv).widthOfTextAtSize(String(t), s);
-    const pulito = (t) => String(t || '').replace(/[^\x20-\x7E]/g, '?');
-    let y = H - M;
-
-    page.drawText('V6 SIGN', { x: M, y: y - 14, size: 12, font: bold, color: NAVY });
-    page.drawText('CERTIFICATO DI DEPOSITO N. ' + rec.cid, { x: W - M - tw('CERTIFICATO DI DEPOSITO N. ' + rec.cid, 9, bold), y: y - 12, size: 9, font: bold, color: NAVY });
-    y -= 34;
-    page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 1.2, color: NAVY });
-    y -= 24;
-    page.drawText('Attestazione di esistenza, integrita\' e data certa', { x: M, y, size: 14, font: bold, color: NAVY });
-    y -= 14;
-    page.drawText('Emesso il ' + rec.depositatoAt + ' (UTC) dal sistema V6 Sign', { x: M, y, size: 8.5, color: MUTED });
-    y -= 26;
-
-    const kv = (k, v, small) => {
-      page.drawText(pulito(k), { x: M, y, size: 8, font: bold, color: INK });
-      page.drawText(pulito(v).slice(0, 110), { x: M + 130, y, size: small ? 7.4 : 8.5, color: INK });
-      y -= small ? 12 : 16;
-    };
-    kv('Documento', rec.nome);
-    kv('Depositato da', rec.azienda || rec.tenant);
-    kv('Dimensione', rec.bytes ? rec.bytes.length + ' byte' : (Number(rec.dimensione) || 0) + ' byte');
-    kv('Impronta SHA-256', rec.sha256, true);
-    y -= 6;
-
-    page.drawText('DATA CERTA', { x: M, y, size: 8, font: bold, color: NAVY });
-    y -= 14;
-    kv('Registrato il', rec.depositatoAt);
-    if (rec.tsa && rec.tsa.ok) {
-      kv('Marca temporale', 'RFC 3161 confermata da ' + (rec.tsa.tsaUrl || 'gestore TSA') + ' il ' + rec.tsa.at, true);
-    } else {
-      kv('Marca temporale', 'Non disponibile' + (rec.tsa && rec.tsa.reason ? ' (' + rec.tsa.reason + ')' : '') + ': la data resta quella del registro V6', true);
-    }
-    y -= 6;
-
-    page.drawText('CATENA DI HASH DEI DEPOSITI', { x: M, y, size: 8, font: bold, color: NAVY });
-    y -= 14;
-    kv('Ingresso precedente', rec.catena && rec.catena.prev ? rec.catena.prev : '(primo deposito della catena)', true);
-    kv('Ingresso del deposito', rec.catena ? rec.catena.entry : '-', true);
-    y -= 6;
-
-    page.drawText('COME VERIFICARE', { x: M, y, size: 8, font: bold, color: NAVY });
-    y -= 14;
-    const verifica = [
-      '1. Calcolare l\u2019hash SHA-256 del documento ricevuto.',
-      '2. Confrontarlo con l\u2019impronta riportata sopra: coincidente = il documento',
-      '   \u00e8 esattamente quello depositato, non modificato da allora.',
-      '3. Il token TSA conservato in registro e\' verificabile con',
-      '   "openssl ts -verify -data documento -in risposta.tsr -CAfile ca.pem".'
-    ];
-    for (const ln of verifica) {
-      page.drawText(pulito(ln), { x: M, y, size: 7.6, color: INK });
-      y -= 11;
-    }
-    y -= 10;
-
-    const note = [
-      'Il presente certificato attesta che il documento con l\u2019impronta indicata esisteva',
-      'in data certa presso V6 Sign e che ogni modifica successiva al contenuto e\'',
-      'rilevabile ricalcolando l\u2019hash. NON attesta l\u2019autenticita\' delle firme eventualmente',
-      'apposte a penna sul documento, ne\' la veridicita\' del contenuto.',
-      'Copie verificabili e il registro a catena di hash sono conservati da V6 Sign.'
-    ];
-    const boxH = note.length * 11 + 14;
-    page.drawRectangle({ x: M, y: y - boxH + 8, width: W - M * 2, height: boxH, borderColor: GOLD, borderWidth: 1, color: pdfLib.rgb(0.996, 0.973, 0.929) });
-    let ly = y - 4;
-    for (const ln of note) {
-      page.drawText(pulito(ln), { x: M + 8, y: ly, size: 7.4, color: INK });
-      ly -= 11;
-    }
+    await pagina.aggiungiPaginaCertificatoDeposito({ doc, pdfLib, deposito: datiCertificato(rec) });
     return Buffer.from(await doc.save());
+  }
+
+  /* Documento depositato con il certificato unito in coda (come i documenti
+   * firmati, che portano la pagina di certificato nel PDF finale): si appende
+   * al momento del download, cosi' il certificato riporta la marca temporale
+   * piu' recente. Se il file non si puo' ricomporre (criptato o formato non
+   * apribile da pdf-lib) si serve intatto: il deposito non lo altera mai. */
+  async function documentoConCertificato(id) {
+    const rec = get(id);
+    const bytes = documento(id);
+    if (!rec || !bytes) return null;
+    try {
+      const pdfLib = require('pdf-lib');
+      const pagina = require('./certificato-pagina.js');
+      const doc = await pdfLib.PDFDocument.load(bytes);
+      const pagine = doc.getPageCount();
+      await pagina.aggiungiPaginaCertificatoDeposito({ doc, pdfLib, deposito: datiCertificato(rec), pagine });
+      return Buffer.from(await doc.save());
+    } catch (_) {
+      return bytes;
+    }
   }
 
   function serialize() {
@@ -283,6 +245,7 @@ function createDepositiStore({ clock, tsaFn } = {}) {
     lista,
     get,
     documento,
+    documentoConCertificato,
     elimina,
     certificato,
     serialize,

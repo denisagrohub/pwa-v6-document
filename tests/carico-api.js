@@ -259,8 +259,15 @@ async function pollCompleta(apiKey, id, tag) {
         azienda: 'Carico API ' + i + ' S.r.l.', email, callbackUrl: 'http://127.0.0.1:' + HOOK_PORT + '/hook/' + tag
       }, null, hdr));
       if (reg.status !== 200) throw new Error('registrazione -> ' + reg.status + ' ' + JSON.stringify(reg.json()).slice(0, 140));
-      const apiKey = reg.json().apiKey;
-      const segreto = reg.json().webhookSecret;
+      /* La registrazione non emette piu' le chiavi: attivazione dalla
+       * dashboard aziendale (login via codice + le-mie-api). */
+      const codAz = await req('POST', '/api/app/login/email', { email }, null, hdr);
+      const loginAz = await req('POST', '/api/app/login', { method: 'email', email, code: codAz.json().code });
+      if (loginAz.status !== 200) throw new Error('login azienda -> ' + loginAz.status);
+      const attiva = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Carico API ' + i + ' S.r.l.' }, loginAz.json().token);
+      if (attiva.status !== 200 || !attiva.json().apiKey) throw new Error('attivazione chiavi -> ' + attiva.status);
+      const apiKey = attiva.json().apiKey;
+      const segreto = attiva.json().webhookSecret;
       const partnerId = reg.json().partnerId;
 
       /* Piani: 1-5 business (come Formanext enterprise), 6-15 starter,
@@ -333,19 +340,16 @@ async function pollCompleta(apiKey, id, tag) {
           if (!hook || !verificaFirmaWebhook(segreto, hook.corpo, hook.header)) throw new Error('webhook creata k' + k + ': mancante o firma invalida');
         }
 
-        /* Firme in ordine: parte 1 apre, parte 2 chiude (gate d'ordine). */
+        /* Firme in ordine: parte 1 apre, parte 2 chiude (gate d'ordine).
+         * L'assemblaggio finale e' asincrono: la firma risponde subito con
+         * finaleInCorso, il PDF pronto arriva nei poll qui sotto. */
         const signers = env.json().signers;
-        let finalReady = false;
         if (piano === 'business') {
           await firmaFirmatario(signers[0].url, cli1, pdfBase, { 'Ragione sociale': 'Carico ' + i + ' S.r.l.' }, firmaTag);
-          const seconda = await firmaFirmatario(signers[1].url, cli2, pdfBase, { 'Importo canone': String(1000 + k) }, firmaTag);
-          finalReady = seconda.finalReady === true;
-          if (!finalReady) throw new Error('parte 2 k' + k + ': finalReady atteso');
+          await firmaFirmatario(signers[1].url, cli2, pdfBase, { 'Importo canone': String(1000 + k) }, firmaTag);
         } else {
           const risposte = (piano === 'starter' && k % 2 === 0) ? { Importo: String(500 + k) } : {};
-          const unica = await firmaFirmatario(signers[0].url, cli1, pdfBase, risposte, firmaTag);
-          finalReady = unica.finalReady === true;
-          if (!finalReady) throw new Error('firma unica k' + k + ': finalReady atteso');
+          await firmaFirmatario(signers[0].url, cli1, pdfBase, risposte, firmaTag);
         }
 
         /* Webhook envelope.completa firmato (consegna B e C). */

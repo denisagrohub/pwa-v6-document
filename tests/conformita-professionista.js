@@ -176,9 +176,15 @@ const esadecimale = (t) => Buffer.from(t, 'latin1').toString('hex').toUpperCase(
     email: 'api@formanext-rev.it',
     callbackUrl: 'http://127.0.0.1:4151/hook/azi'
   });
-  assert(reg.status === 200 && reg.json().apiKey, '[B1] azienda registrata con chiave API');
-  const azKey = reg.json().apiKey;
-  const azSecret = reg.json().webhookSecret;
+  assert(reg.status === 200 && reg.json().partnerId && reg.json().chiavi === 'da_attivare', '[B1] azienda registrata (chiavi da attivare)');
+  const codAzRev = await req('POST', '/api/app/login/email', { email: 'api@formanext-rev.it' });
+  const loginAzRev = await req('POST', '/api/app/login', { method: 'email', email: 'api@formanext-rev.it', code: codAzRev.json().code });
+  assert(loginAzRev.status === 200 && loginAzRev.json().token, '[B1] login azienda registrata');
+  const attivaAz = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Formanext Revisioni S.r.l.' }, loginAzRev.json().token);
+  assert(attivaAz.status === 200 && attivaAz.json().apiKey.startsWith('v6sk_') && attivaAz.json().webhookSecret.startsWith('v6wh_')
+    && attivaAz.json().partnerId === reg.json().partnerId, '[B1] attivazione chiavi dalla dashboard aziendale');
+  const azKey = attivaAz.json().apiKey;
+  const azSecret = attivaAz.json().webhookSecret;
   const piano = await req('POST', '/api/app/gestione/partners/' + reg.json().partnerId + '/piano', { piano: 'business' }, tokOp);
   assert(piano.status === 200, '[B1] operatore imposta il piano business');
 
@@ -278,9 +284,14 @@ const esadecimale = (t) => Buffer.from(t, 'latin1').toString('hex').toUpperCase(
     azienda: 'Piccola Imposta S.n.c.', email: 'gratis@piccola.it'
   });
   assert(regGratis.status === 200, '[C1] seconda azienda registrata (piano gratuita di default)');
+  const codGratis = await req('POST', '/api/app/login/email', { email: 'gratis@piccola.it' });
+  const loginGratis = await req('POST', '/api/app/login', { method: 'email', email: 'gratis@piccola.it', code: codGratis.json().code });
+  assert(loginGratis.status === 200, '[C1] login seconda azienda');
+  const attivaGratis = await req('POST', '/api/app/gestione/le-mie-api', { azienda: 'Piccola Imposta S.n.c.' }, loginGratis.json().token);
+  assert(attivaGratis.status === 200 && attivaGratis.json().apiKey, '[C1] attivazione chiavi seconda azienda');
   const revGratis = await req('POST', '/api/saas/v1/revisioni', {
     pdfBase64: modelloB64, tipo: 'commercialista', pacchetto: 'giudizio'
-  }, regGratis.json().apiKey);
+  }, attivaGratis.json().apiKey);
   assert(revGratis.status === 403 && /business o enterprise/.test(revGratis.json().error || ''),
     '[C1] piano gratuita -> 403 con messaggio che indica i piani adeguati');
 

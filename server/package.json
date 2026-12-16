@@ -13,6 +13,7 @@
   "dependencies": {
     "nodemailer": "^6.9.14",
     "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^3.11.174",
     "web-push": "^3.6.7"
   }
 }

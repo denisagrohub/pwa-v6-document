@@ -27,6 +27,7 @@ const IDENTITY_SUB_MAX = 128;
 const AUTH_STATE_BYTES = 32;
 const AUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const SIGN_BASE = 'https://www.v6impresa.it/sign/#invito=';
+const DASH_BASE = 'https://www.v6impresa.it/dashboard#invito=';
 
 function constantTimeEqual(a, b) {
   const ba = Buffer.from(String(a), 'utf8');
@@ -96,6 +97,15 @@ function mintInviteToken(opts) {
   };
   const firme = normalizzaFirme(opts.firme);
   if (firme.length) payload.firme = firme;
+  /* Campioni firma dell'azienda (opt-in del mittente, invio per invio): il
+   * token porta da chi arrivano (from) e il consenso (camp): chi riceve
+   * l'invito puo' applicare firma/iniziali/timbro salvati dall'azienda SOLO
+   * se il mittente li ha allegati a questo invito. */
+  const mittente = String(opts.from || '').trim().toLowerCase();
+  if (opts.camp && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mittente)) {
+    payload.camp = true;
+    payload.from = mittente;
+  }
   if (opts.requireIdentity) payload.idauth = true;
   if (opts.neg) payload.neg = true;
   if (Number.isInteger(opts.seq) && opts.seq > 1) payload.seq = Math.min(opts.seq, SEQ_MAX);
@@ -124,8 +134,67 @@ function verifyInviteToken(token, secret, now) {
 /* Memoria dei documenti: jti -> { bytes, exp }, piu' i jti consumati. Ogni accesso
  * rimuove i record scaduti; il consumo rilascia anche i byte del PDF.
  * clock e' opzionale (default Date.now) per rendere testabili le scadenze. */
-function createInviteStore(clock) {
-  const docs = new Map();
+/* Registro "Documenti da firmare" per le aziende registrate: quando il
+ * mittente invia un invito a un'email che corrisponde a un'azienda
+ * registrata, l'invito finisce anche qui, chiave email destinataria. La
+ * dashboard lo elenca dopo l'accesso (il token d'invito resta monouso e
+ * a scadenza; voci consumate o scadute spariscono da sole). */
+function createInvitiArrivoStore(clock) {
+  const perEmail = new Map();
+  const now = typeof clock === 'function' ? clock : Date.now;
+  function sweep(email) {
+    const lista = perEmail.get(email);
+    if (!lista) return;
+    const t = now();
+    const vive = lista.filter((r) => t <= r.exp);
+    if (vive.length) perEmail.set(email, vive);
+    else perEmail.delete(email);
+  }
+  return {
+    save(email, rec) {
+      const mail = String(email || '').trim().toLowerCase();
+      if (!mail || !rec || !rec.jti || !Number.isFinite(rec.exp)) return;
+      sweep(mail);
+      const lista = perEmail.get(mail) || [];
+      const i = lista.findIndex((r) => r.jti === rec.jti);
+      const voce = {
+        jti: rec.jti, token: String(rec.token || ''), nome: String(rec.nome || ''),
+        mittente: String(rec.mittente || ''), exp: Number(rec.exp),
+        seq: Number(rec.seq) || 1, totale: Number(rec.totale) || 1
+      };
+      if (i >= 0) lista[i] = voce; else lista.push(voce);
+      perEmail.set(mail, lista);
+    },
+    lista(email, opts) {
+      const mail = String(email || '').trim().toLowerCase();
+      if (!mail) return [];
+      sweep(mail);
+      const lista = (perEmail.get(mail) || []).slice();
+      const consumato = opts && typeof opts.consumato === 'function' ? opts.consumato : null;
+      return consumato ? lista.filter((r) => !consumato(r.jti)) : lista;
+    },
+    rimuovi(jti) {
+      const id = String(jti || '');
+      if (!id) return;
+      for (const [mail, lista] of perEmail) {
+        const vive = lista.filter((r) => r.jti !== id);
+        if (vive.length) perEmail.set(mail, vive); else perEmail.delete(mail);
+      }
+    },
+    /* Aggiornamento di una voce (es. esiti del controllo dati azienda nel
+     * PDF, calcolati al primo elenco e poi cache). */
+    annota(jti, extra) {
+      const id = String(jti || '');
+      if (!id || !extra || typeof extra !== 'object') return;
+      for (const lista of perEmail.values()) {
+        const voce = lista.find((r) => r.jti === id);
+        if (voce) Object.assign(voce, extra);
+      }
+    }
+  };
+}
+
+function createInviteStore(clock) {  const docs = new Map();
   const consumed = new Map();
   const now = typeof clock === 'function' ? clock : Date.now;
   function sweep() {
@@ -361,7 +430,8 @@ function createSignedStore(clock) {
           aggiuntoIl: rec.addedAt || null,
           scadenza: rec.exp,
           firme: [...rec.byEmail.entries()].map(([email, e]) => ({ email, il: e.at || null })),
-          finale: !!rec.final
+          finale: !!rec.final,
+          tsaOk: !!(rec.final && rec.final.tsa)
         });
       }
       return out.sort((a, b) => (b.aggiuntoIl || 0) - (a.aggiuntoIl || 0));
@@ -861,6 +931,12 @@ function inviteLink(token) {
   return SIGN_BASE + encodeURIComponent(token);
 }
 
+/* Link per i destinatari aziende registrate: apre la DASHBOARD (dopo l'accesso
+ * con codice email il documento compare in "Documenti da firmare"). */
+function dashLink(token) {
+  return DASH_BASE + encodeURIComponent(token);
+}
+
 function formatDeadline(exp) {
   try {
     return new Date(exp).toLocaleString('it-IT', { timeZone: 'Europe/Rome', dateStyle: 'long', timeStyle: 'short' });
@@ -870,21 +946,30 @@ function formatDeadline(exp) {
 }
 
 function inviteEmailHtml(opts) {
-  const link = inviteLink(opts.token);
+  const dash = !!opts.dash;
+  const link = dash ? dashLink(opts.token) : inviteLink(opts.token);
   const scade = formatDeadline(opts.exp);
   const note = typeof opts.note === 'string' && opts.note.trim()
     ? '<p style="margin:16px 0;padding:12px 16px;background:#eef2ff;border-left:4px solid #4338ca;">' + escapeHtml(opts.note.trim()) + '</p>'
     : '';
+  const intro = dash
+    ? '<p>' + escapeHtml(opts.company || 'Un\u2019azienda') + ' ti ha inviato un documento da firmare: <strong>' + escapeHtml(opts.name) + '</strong>. Come azienda registrata V6 lo trovi nella tua dashboard, dove puoi firmare con la firma e il timbro salvati della tua azienda.</p>'
+    : '<p>Hai ricevuto un documento da firmare: <strong>' + escapeHtml(opts.name) + '</strong>.</p>';
+  const passi = dash
+    ? ['<li>Entra nella tua dashboard con il codice email (sei gi\u00e0 registrata).</li>',
+       '<li>Apri il documento da \u201cDocumenti da firmare\u201d: i dati della tua azienda si precompilano da soli.</li>',
+       '<li>Apponi firma, iniziali o timbro salvati e invia.</li>']
+    : ['<li>Apri il link: l\u2019app carica il documento in modo protetto.</li>',
+       '<li>Completa i campi riservati e apponi la tua firma.</li>',
+       '<li>Il documento firmato arriva a V6 Impresa.</li>'];
   return [
     '<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;background:#ffffff;color:#1f2937;">',
     '<h2 style="color:#4338ca;">Invito alla firma — ' + escapeHtml(opts.name) + '</h2>',
-    '<p>Hai ricevuto un documento da firmare: <strong>' + escapeHtml(opts.name) + '</strong>.</p>',
-    '<p style="margin:24px 0;"><a href="' + link + '" style="background:#4338ca;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;display:inline-block;">Apri e firma il documento</a></p>',
+    intro,
+    '<p style="margin:24px 0;"><a href="' + link + '" style="background:#4338ca;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;display:inline-block;">' + (dash ? 'Apri la tua dashboard V6' : 'Apri e firma il documento') + '</a></p>',
     '<p>Come funziona:</p>',
     '<ol>',
-    '<li>Apri il link: l\u2019app carica il documento in modo protetto.</li>',
-    '<li>Completa i campi riservati e apponi la tua firma.</li>',
-    '<li>Il documento firmato arriva a V6 Impresa.</li>',
+    ...passi,
     '</ol>',
     '<p><strong>Scadenza:</strong> ' + escapeHtml(scade) + '</p>',
     '<p><strong>Monouso:</strong> appena invii, l\u2019accesso si chiude.</p>',
@@ -895,18 +980,32 @@ function inviteEmailHtml(opts) {
 }
 
 function inviteEmailText(opts) {
+  const dash = !!opts.dash;
+  const link = dash ? dashLink(opts.token) : inviteLink(opts.token);
   const scade = formatDeadline(opts.exp);
-  const lines = [
-    'Invito alla firma — ' + opts.name,
-    '',
-    'Hai ricevuto un documento da firmare: ' + opts.name + '.',
-    'Apri questo link per accedere al documento protetto e firmare:',
-    inviteLink(opts.token),
-    '',
-    'Come funziona: apri il link, completa i campi riservati e firma; il documento firmato arriva a V6 Impresa.',
-    'Scadenza: ' + scade,
-    'Monouso: appena invii, l\u2019accesso si chiude.'
-  ];
+  const lines = dash
+    ? [
+        'Invito alla firma — ' + opts.name,
+        '',
+        (opts.company || 'Un\u2019azienda') + ' ti ha inviato un documento da firmare: ' + opts.name + '.',
+        'Come azienda registrata V6 lo firmi dalla tua dashboard, con la firma e il timbro salvati della tua azienda:',
+        link,
+        '',
+        'Come funziona: entra con il codice email, apri il documento da \u201cDocumenti da firmare\u201d (i dati della tua azienda si precompilano da soli), applica firma o timbro salvati e invia.',
+        'Scadenza: ' + scade,
+        'Monouso: appena invii, l\u2019accesso si chiude.'
+      ]
+    : [
+        'Invito alla firma — ' + opts.name,
+        '',
+        'Hai ricevuto un documento da firmare: ' + opts.name + '.',
+        'Apri questo link per accedere al documento protetto e firmare:',
+        link,
+        '',
+        'Come funziona: apri il link, completa i campi riservati e firma; il documento firmato arriva a V6 Impresa.',
+        'Scadenza: ' + scade,
+        'Monouso: appena invii, l\u2019accesso si chiude.'
+      ];
   if (typeof opts.note === 'string' && opts.note.trim()) lines.push('', 'Nota: ' + opts.note.trim());
   lines.push('', '— ' + (opts.company || 'V6 Impresa'));
   return lines.join('\n');
@@ -1126,6 +1225,7 @@ module.exports = {
   createEventStore,
   createIdentityStore,
   createInviteStore,
+  createInvitiArrivoStore,
   createSignedStore,
   createModelStore,
   createProfessionistiStore,
@@ -1143,6 +1243,7 @@ module.exports = {
   inviteEmailHtml,
   inviteEmailText,
   inviteLink,
+  dashLink,
   mintInviteToken,
   normalizzaFirme,
   safePdfFilename,

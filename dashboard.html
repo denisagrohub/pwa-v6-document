@@ -153,6 +153,11 @@
   .finestra { background: linear-gradient(180deg, var(--navy-700), var(--navy-800)); border: 1px solid rgba(226,194,92,.35); border-radius: 16px; max-width: 760px; width: 100%; padding: 20px 22px 26px; }
   .testata-wizard { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--linea); padding-bottom: 12px; margin-bottom: 16px; }
   .parte-box { border: 1px solid var(--linea); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: rgba(7,13,26,.5); }
+  .hint-dest { margin-top: 6px; font-size: 12px; line-height: 1.5; }
+  .hint-dest:empty { margin: 0; }
+  .hint-ok { color: #22c55e; }
+  .hint-err { color: #ef4444; }
+  .hint-dom { color: #eab308; display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .parte-box .titolo-parte { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
   .parte-box .titolo-parte strong { color: var(--oro); }
   .parte-box label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--testo-soft); }
@@ -263,6 +268,7 @@
     <button class="voce-laterale" data-vai="sec-panoramica" type="button"><span class="ico">🏠</span><span class="voce-testo">Panoramica KPI</span></button>
     <button class="voce-laterale" data-vai="sec-libreria" type="button"><span class="ico">📥</span><span class="voce-testo">Libreria modelli</span></button>
     <button class="voce-laterale" data-vai="sec-documenti" type="button"><span class="ico">✍️</span><span class="voce-testo">Documenti firmati</span></button>
+    <button class="voce-laterale" data-vai="sec-arrivo" type="button" id="voce-arrivo" style="display:none"><span class="ico">📨</span><span class="voce-testo">Da firmare in arrivo</span></button>
     <button class="voce-laterale" data-vai="sec-depositi" type="button"><span class="ico">📜</span><span class="voce-testo">Depositi certificati</span></button>
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
     <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
@@ -327,6 +333,15 @@
       <div class="intestazione"><h2>✍️ Documenti firmati</h2></div>
       <p class="vuoto" id="nota-documenti" style="display:none">I documenti in firma nascono dalla chat del tavolo (basta scegliere "firma" su un PDF) o dalle piattaforme collegate via API.</p>
       <div id="lista-documenti"></div>
+    </section>
+
+    <section class="sezione" id="sec-arrivo" style="display:none">
+      <div class="intestazione">
+        <h2>📨 Documenti da firmare in arrivo</h2>
+        <button class="btn mini" id="btn-arrivo-ricarica" type="button">🔄 Ricarica</button>
+      </div>
+      <p class="vuoto">I documenti che altre aziende ti hanno inviato in firma. Aprilo e firmalo come azienda: i dati della tua azienda si precompilano da soli e puoi usare la firma, le iniziali e il timbro salvati nelle Impostazioni.</p>
+      <div id="lista-arrivo"></div>
     </section>
 
     <section class="sezione" id="sec-depositi">
@@ -432,6 +447,7 @@
   var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [], erroreAziende = null;
   var depositiMiei = [], depositiRegistro = [];
   var mieQuota = null;
+  var invitiArrivoLista = [];
   var servizioOn = false;
   var impostazioni = null;
   var sistema = null;
@@ -512,7 +528,8 @@
     return '<div class="kpi ' + (classe || '') + '"><strong>' + esc(valore) + '</strong><span>' + esc(etichetta) + '</span></div>';
   }
   function badgeStatoDocumento(d) {
-    if (d.finale) return '<span class="badge ok">✅ Firma completa</span>';
+    if (d.finale) return '<span class="badge ok">✅ Firma completa</span>' +
+      (d.tsaOk === false ? ' <span class="badge warn">⚠️ Marca temporale assente</span>' : '');
     var ora = Date.now();
     if (d.scadenza && d.scadenza < ora) return '<span class="badge err">⏰ Scaduto</span>';
     if (d.scadenza && d.scadenza - ora < 48 * 3600000) return '<span class="badge warn">Scade tra poco</span>';
@@ -578,6 +595,48 @@
       riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
         btn.addEventListener('click', function () { azioneModello(m, btn.getAttribute('data-azione'), riga, parere, spinta); });
       });
+      wrap.appendChild(riga);
+    });
+  }
+
+  function renderInvitiArrivo() {
+    var voce = $('voce-arrivo');
+    var sec = $('sec-arrivo');
+    if (!TENANT) { if (voce) voce.style.display = 'none'; if (sec) sec.style.display = 'none'; return; }
+    if (voce) voce.style.display = '';
+    if (sec) sec.style.display = '';
+    var wrap = $('lista-arrivo');
+    if (!invitiArrivoLista.length) {
+      wrap.innerHTML = '<div class="vuoto-card"><span class="ico">📨</span><strong>Nessun documento in arrivo</strong>' +
+        '<p>Quando un\u2019altra azienda ti invia un documento da firmare, compare qui: lo apri, i dati della tua azienda si precompilano da soli e firmi con la firma e il timbro salvati.</p></div>';
+      return;
+    }
+    var ora = Date.now();
+    wrap.innerHTML = '';
+    invitiArrivoLista.slice().sort(function (a, b) { return (a.scadenza || 0) - (b.scadenza || 0); }).forEach(function (inv) {
+      var scaduto = inv.scadenza && inv.scadenza < ora;
+      var controlli = inv.controlli || null;
+      var badgeControlli = '';
+      if (controlli && controlli.esito && controlli.esito !== 'ok') {
+        var icone = { err: '❌', warn: '⚠️' };
+        var dettaglio = (controlli.messaggi || []).map(function (m) { return (icone[m.livello] || '•') + ' ' + m.testo; }).join(' — ');
+        badgeControlli = '<span class="badge ' + (controlli.esito === 'err' ? 'err' : 'warn') + '" title="' + esc(dettaglio) + '">' +
+          (icone[controlli.esito] || '•') + ' dati nel documento da controllare</span>';
+      }
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(inv.nome || 'Documento senza nome') + '</strong>' +
+        (badgeControlli ? '<div style="margin-top:4px">' + badgeControlli + (controlli && controlli.messaggi && controlli.messaggi.length && controlli.esito !== 'ok'
+          ? '<div style="margin-top:2px">' + (controlli.messaggi || []).filter(function (m) { return m.livello !== 'ok'; }).map(function (m) {
+              return '<span class="dettaglio">' + esc((icone[m.livello] || '•') + ' ' + m.testo) + '</span>';
+            }).join(' ') + '</div>' : '') + '</div>' : '') +
+        '<span class="dettaglio">Da ' + esc(inv.mittente || 'altra azienda') +
+        (inv.totale > 1 ? ' · firmatario ' + inv.seq + ' di ' + inv.totale : '') +
+        (scaduto ? ' · scaduto il ' + fmtDate(inv.scadenza) : ' · scade il ' + fmtDate(inv.scadenza)) + '</span></div>' +
+        '<div class="azioni">' + (scaduto ? '<span class="badge err">scaduto</span>' : '<button class="btn mini" type="button">✍️ Firma ora</button>') + '</div>';
+      var btn = riga.querySelector('button');
+      if (btn) btn.addEventListener('click', function () { window.open(inv.link, '_blank'); });
       wrap.appendChild(riga);
     });
   }
@@ -889,6 +948,9 @@
       '<label style="flex:2 1 240px">Codice documento / contratto (opz. \u2014 finisce sul certificato' + (wizardCodiceSuggerito ? ', letto dal PDF' : '') + ') <input id="wz-codice" type="text" maxlength="80" value="' + esc(wizardCodiceSuggerito) + '" placeholder="Es. V6-AG-2026-379"></label>' +
       '</div>' +
       '<p class="avviso-e2e">Le parti firmano in ordine: la Parte 1 apre, l\'ultima chiude. La tua azienda è preimpostata come ultima parte (firma finale).</p>' +
+      (Object.keys(campioniAzienda).length
+        ? '<label style="display:block;margin:8px 0"><input type="checkbox" id="wz-campioni" checked> 🖇 Allega i campioni firma dell\'azienda (' + ['firma', 'iniziali', 'timbro'].filter(function (t) { return campioniAzienda[t]; }).join(', ') + '): chi riceve l\'invito li applica con un clic</label>'
+        : '') +
       '<div id="wz-parti"></div>' +
       '<button class="btn mini ghost" id="wz-add" type="button">➕ Aggiungi parte</button>' +
       (wizardCampi.length
@@ -899,7 +961,7 @@
         : '<p class="avviso-e2e">Questo PDF non ha campi AcroForm compilabili: scegli la parte attiva e <strong>clicca sul documento</strong> dove deve finire la sua firma — puoi mettere pi\u00f9 aree anche per la stessa parte (es. due firme della stessa persona). Ogni area \u00e8 trascinabile, la × la rimuove.</p>' +
           '<div id="wz-chips" class="chips-parti"></div>' +
           '<div id="wz-doc" class="wz-doc"><p class="vuoto">⏳ Preparo il documento cliccabile…</p></div>') +
-      '<div style="margin-top:16px"><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
+      '<div style="margin-top:16px"><div id="wz-controlli"></div><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
       '<p class="avviso-e2e" id="wz-esito" role="status" aria-live="polite"></p>';
     partiIniziali();
     assegnaCampo = wizardCampi.map(function () { return -1; });
@@ -933,6 +995,48 @@
     ridisegnaSelettori();
   }
 
+  /* Destinatario azienda V6: mentre il mittente digita l'email, il server
+   * dice se è un'azienda registrata (riceverà l'invito nella sua dashboard,
+   * con i suoi campioni) e, se il dominio combacia ma l'indirizzo no,
+   * suggerisce gli indirizzi registrati su quel dominio. Cache per email e
+   * debounce sulla digitazione: le chiamate sono poche. */
+  var destCache = {};
+  var destTimer = {};
+  function programmaVerificaDestinatario(indice, valore) {
+    clearTimeout(destTimer[indice]);
+    destTimer[indice] = setTimeout(function () { verificaDestinatario(indice, valore); }, 400);
+  }
+  function verificaDestinatario(indice, valore) {
+    var hint = document.querySelector('[data-hint="' + indice + '"]');
+    if (!hint) return;
+    var email = String(valore || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { hint.innerHTML = ''; return; }
+    var mostra = function (r) {
+      var p = partiWizard[indice];
+      if (!p || p.email.trim().toLowerCase() !== email) return;
+      if (r.registrata) {
+        hint.innerHTML = '<span class="hint-ok">✅ ' + esc(r.nome || email) + ' è un\u2019azienda V6 registrata: riceverà l\u2019invito nella sua dashboard e firmerà con la firma e il timbro salvati.</span>';
+      } else if (r.suggerimenti && r.suggerimenti.length) {
+        hint.innerHTML = '<span class="hint-dom">💡 Azienda V6 registrata su questo dominio: ' +
+          r.suggerimenti.map(function (s) { return '<button type="button" class="btn mini" data-sugg="' + esc(s) + '">' + esc(s) + '</button>'; }).join(' ') + '</span>';
+        hint.querySelectorAll('[data-sugg]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var s = b.getAttribute('data-sugg');
+            partiWizard[indice].email = s;
+            var inp = document.querySelector('[data-email="' + indice + '"]');
+            if (inp) inp.value = s;
+            verificaDestinatario(indice, s);
+          });
+        });
+      } else hint.innerHTML = '';
+    };
+    if (destCache[email]) { mostra(destCache[email]); return; }
+    richiedi('/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent(email)).then(leggiJson).then(function (r) {
+      destCache[email] = r;
+      mostra(r);
+    }).catch(function () { /* offline: nessun suggerimento, l'invio funziona lo stesso */ });
+  }
+
   function ridisegnaParti() {
     var contenitore = $('wz-parti');
     if (!contenitore) return;
@@ -946,7 +1050,8 @@
         (partiWizard.length > 1 ? '<button class="btn mini pericolo" type="button" data-rimuovi="' + i + '">Rimuovi</button>' : '') + '</div>' +
         (p.io
           ? '<p class="avviso-e2e">La tua azienda riceverà questo invito.</p>'
-          : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">') +
+          : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">' +
+            '<div class="hint-dest" data-hint="' + i + '"></div>') +
         '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>';
       contenitore.appendChild(box);
     });
@@ -957,7 +1062,12 @@
       });
     });
     contenitore.querySelectorAll('[data-email]').forEach(function (inp) {
-      inp.addEventListener('input', function () { partiWizard[Number(inp.getAttribute('data-email'))].email = inp.value; });
+      var indiceEmail = Number(inp.getAttribute('data-email'));
+      inp.addEventListener('input', function () {
+        partiWizard[indiceEmail].email = inp.value;
+        programmaVerificaDestinatario(indiceEmail, inp.value);
+      });
+      if (partiWizard[indiceEmail].email) programmaVerificaDestinatario(indiceEmail, partiWizard[indiceEmail].email);
     });
     contenitore.querySelectorAll('[data-firma]').forEach(function (cb) {
       cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-firma'))].firma = cb.checked; });
@@ -1038,10 +1148,41 @@
         docWizardPronto = true;
         disegnaBoxCampi();
         disegnaFirme();
+        controllaDatiWizard();
       });
     }).catch(function () {
       contenitore.innerHTML = '<p class="vuoto">⚠️ Anteprima non disponibile: usa l\'elenco qui sotto per assegnare i campi.</p>';
     });
+  }
+
+  /* Controllo dei dati azienda scritti nel PDF appena caricato (P.IVA, C.F.,
+   * ragione sociale): checksum e coerenza con la scheda dati della tua
+   * azienda. Fail-open: se il controllo non gira, l'invio funziona uguale. */
+  function controllaDatiWizard() {
+    var box = $('wz-controlli');
+    if (!box || !wizardPdfBase64) return;
+    box.innerHTML = '<p class="vuoto">🔍 Controllo i dati azienda nel documento…</p>';
+    richiedi('/api/app/gestione/controlla-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdfBase64: wizardPdfBase64 })
+    }).then(leggiJson).then(function (r) {
+      disegnaControlli(box, r && r.controlli);
+    }).catch(function () { box.innerHTML = ''; });
+  }
+
+  function disegnaControlli(box, controlli) {
+    if (!box) return;
+    if (!controlli || !controlli.esito || controlli.esito === 'ok') {
+      box.innerHTML = controlli && controlli.messaggi && controlli.messaggi.length
+        ? '<p class="hint-ok" style="margin:6px 0 10px">🔍 ' + controlli.messaggi.map(function (m) { return esc(m.testo); }).join(' ') + '</p>'
+        : '';
+      return;
+    }
+    var icone = { err: '❌', warn: '⚠️' };
+    var classi = { err: 'hint-err', warn: 'hint-dom', 'non-controllabile': 'hint-dom' };
+    box.innerHTML = '<div class="' + (classi[controlli.esito] || 'hint-dom') + '" style="display:block;margin:6px 0 10px;padding:10px 12px;border-radius:8px;background:rgba(234,179,8,.08)">' +
+      controlli.messaggi.map(function (m) { return '<p style="margin:2px 0">' + (icone[m.livello] || '•') + ' ' + esc(m.testo) + '</p>'; }).join('') + '</div>';
   }
 
   function disegnaBoxCampi() {
@@ -1224,7 +1365,7 @@
     richiedi('/api/app/gestione/documenti/invia', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, codice: codice, pdfBase64: wizardPdfBase64, parti: parti, modelloId: wizardModello ? wizardModello.id : undefined })
+      body: JSON.stringify({ nome: nome, giorni: giorni, nota: nota, codice: codice, pdfBase64: wizardPdfBase64, parti: parti, campioni: !!($('wz-campioni') && $('wz-campioni').checked), modelloId: wizardModello ? wizardModello.id : undefined })
     }).then(function (res) { return leggiJson(res).then(function (data) {
       btn.disabled = false;
       if (!res.ok) { $('wz-esito').textContent = '❌ ' + (data.error || 'Invio non riuscito'); return; }
@@ -1273,6 +1414,7 @@
 
     renderModelli();
     renderDocumenti();
+    renderInvitiArrivo();
     renderRevisioni();
     renderServizio();
     renderMieApi();
@@ -1298,12 +1440,15 @@
         ? richiedi('/api/app/gestione/impostazioni').then(leggiJson).catch(function () { return null; })
         : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; }),
       richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; }),
-      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; })
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; }),
+      TENANT ? richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) { return r.inviti || []; }).catch(function () { return []; }) : Promise.resolve([])
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4]; aziende = esiti[7] || [];
-      if (TENANT) impostazioni = esiti[5]; else sistema = esiti[5];
+      if (TENANT) { impostazioni = esiti[5]; invitiArrivoLista = esiti[8] || []; }
+      else sistema = esiti[5];
       if (esiti[6]) { depositiMiei = esiti[6].miei || []; depositiRegistro = esiti[6].registro || []; }
       renderTutto();
+      if (TENANT) caricaCampioniAzienda();
       stato('');
     }).catch(function (err) {
       if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
@@ -1368,7 +1513,7 @@
         (!TENANT && d.azienda ? '<span class="dettaglio">Azienda: ' + esc(d.azienda) + '</span>' : '') +
         '</div>' +
         '<div class="azioni">' +
-        (d.tsa && d.tsa.ok ? '<span class="dettaglio">\u23f1\ufe0f Data certa (TSA)</span>' : '<span class="dettaglio">Data del registro</span>') +
+        (d.tsa && d.tsa.ok ? '<span class="dettaglio">\u23f1\ufe0f Marca temporale ottenuta · data certa</span>' : '<span class="dettaglio">\u26a0\ufe0f Marca temporale assente · data del registro</span>') +
         '<button class="btn mini ghost" type="button" data-dep="documento">\U0001f4c4 Documento</button>' +
         '<button class="btn mini" type="button" data-dep="certificato">\U0001f4dc Certificato</button>' +
         '</div>';
@@ -1561,6 +1706,14 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
       '<label style="display:block;margin-top:8px"><input type="checkbox" id="imp-consegna-pdf"' + (cs.pdfNelWebhook ? ' checked' : '') + '> Allega il PDF firmato (base64) al webhook <code>envelope.completa</code></label>' +
       '<span class="dettaglio">Se disattivato, le piattaforme collegate scaricano il PDF firmato con <code>GET /api/saas/v1/envelopes/:id/document</code>. L\u2019endpoint è sempre attivo: questa opzione aggiunge solo la copia in linea nel webhook.</span>' +
       '</div></div>' +
+      '<div class="riga"><div class="principale"><strong>🏢 Dati azienda (timbro e documenti)</strong>' +
+      '<span class="dettaglio">Ragione sociale, sede e dati fiscali/contatti dell\u2019azienda: servono al generatore del timbro, che si precompila da qui. Se manca un dato quando generi il timbro, il wizard te lo chiede e lo salva qui.</span>' +
+      '<div id="dati-azienda-slot" style="margin-top:10px"><span class="dettaglio">Verifico i dati azienda\u2026</span></div>' +
+      '</div></div>' +
+      '<div class="riga"><div class="principale"><strong>✍️ Campioni firma (firma con un clic)</strong>' +
+      '<span class="dettaglio">Salva la firma, le iniziali e il timbro dell\u2019azienda: quando invii un documento in firma puoi allegarli all\u2019invito, e chi riceve il documento li applica con un clic invece di disegnare. PNG fino a 100 KB l\u2019uno.</span>' +
+      '<div id="campioni-slot" style="margin-top:10px"><span class="dettaglio">Verifico i campioni\u2026</span></div>' +
+      '</div></div>' +
       '<div class="riga"><div class="principale"><strong>🔐 Accesso con authenticator (2FA)</strong>' +
       '<div id="totp-widget" style="margin-top:8px"><span class="dettaglio">Verifico…</span></div></div></div>' +
       '<div class="riga"><div class="principale"><strong>🔑 Sessione</strong>' +
@@ -1568,6 +1721,8 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
     $('imp-salva').addEventListener('click', salvaImpostazioni);
     $('imp-upgrade').addEventListener('click', upgradePiano);
     caricaTotp('totp-widget');
+    renderDatiAzienda();
+    renderCampioni();
   }
 
   function impConsegnaPdf() {
@@ -1603,6 +1758,715 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
       if (err.message === 'sessione scaduta') return;
       stato('💳 Pagamenti online disattivati: l’upgrade del piano è gestito da V6 Impresa. ' + err.message, true);
     });
+  }
+
+  /* ── Campioni firma (firma con un clic) ─────────────────── */
+
+  var campioniAzienda = {};
+  var campioniBozza = {};
+  var datiAziendaTimbro = null;
+  var controlloAzienda = { piva: true, vies: true };
+
+  function caricaCampioniAzienda() {
+    richiedi('/api/app/gestione/impostazioni/campioni').then(function (res) {
+      return leggiJson(res).then(function (data) {
+        if (res.ok) {
+          campioniAzienda = data.campioni || {};
+          datiAziendaTimbro = data.timbroDati || null;
+          if (data.controllo && typeof data.controllo === 'object') controlloAzienda = data.controllo;
+        }
+        if (document.getElementById('campioni-slot')) renderCampioni();
+        if (document.getElementById('dati-azienda-slot')) renderDatiAzienda();
+      });
+    }).catch(function () { });
+  }
+
+  function campionePreview(b64, altezza) {
+    return b64 ? '<img src="data:image/png;base64,' + b64 + '" alt="" style="max-height:' + (altezza || 60) + 'px;max-width:100%;background:#fff;border-radius:6px;padding:4px">' : '';
+  }
+
+  function attivaDisegnoCampione(canvas) {
+    var disegno = false, ultimo = null;
+    function pos(e) { var r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    canvas.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
+      disegno = true; ultimo = pos(e);
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      if (!disegno) return;
+      var p = pos(e);
+      var ctx = canvas.getContext('2d');
+      ctx.strokeStyle = '#1e1b4b'; ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath(); ctx.moveTo(ultimo.x, ultimo.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      ultimo = p;
+    });
+    function fine() { disegno = false; ultimo = null; }
+    canvas.addEventListener('pointerup', fine);
+    canvas.addEventListener('pointercancel', fine);
+  }
+
+  function campioneCanvasPieno(canvas) {
+    var d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (var i = 3; i < d.length; i += 4) if (d[i] > 10) return true;
+    return false;
+  }
+
+  function ritagliaCampione(canvas) {
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height;
+    var d = ctx.getImageData(0, 0, w, h).data;
+    var minX = w, minY = h, maxX = -1, maxY = -1;
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (d[(y * w + x) * 4 + 3] > 10) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return null;
+    var pad = 10;
+    minX = Math.max(minX - pad, 0); minY = Math.max(minY - pad, 0);
+    maxX = Math.min(maxX + pad, w - 1); maxY = Math.min(maxY + pad, h - 1);
+    var cw = maxX - minX + 1, ch = maxY - minY + 1;
+    var out = document.createElement('canvas');
+    out.width = cw; out.height = ch;
+    out.getContext('2d').drawImage(canvas, minX, minY, cw, ch, 0, 0, cw, ch);
+    return out.toDataURL('image/png').split(',')[1];
+  }
+
+  function renderCampioni() {
+    var el = document.getElementById('campioni-slot');
+    if (!el) return;
+    var slotDisegno = function (tipo, titolo, w, h) {
+      var salvato = campioniBozza[tipo] === 'rimuovi' ? '' : (campioniBozza[tipo] || campioniAzienda[tipo] || '');
+      return '<div style="flex:1 1 220px;min-width:220px;border:1px solid var(--linea);border-radius:10px;padding:10px">' +
+        '<strong>' + titolo + '</strong>' +
+        (salvato ? '<div style="margin-top:6px">' + campionePreview(salvato, tipo === 'iniziali' ? 44 : 60) + '</div>' : '') +
+        (tipo === 'timbro'
+          ? '<div style="margin-top:8px"><input type="file" id="campioni-file-timbro" accept="image/png" style="width:100%;color:var(--testo-soft);font-size:12px"> ' +
+            '<button class="btn mini" id="campioni-genera" type="button" style="margin-top:6px">🗻 Genera timbro in piattaforma</button></div>'
+          : '<canvas class="campione-canvas" data-tipo="' + tipo + '" width="' + w + '" height="' + h + '" style="display:block;margin-top:6px;width:100%;max-width:' + w + 'px;height:' + h + 'px;background:#fff;border-radius:8px;cursor:crosshair;touch-action:none"></canvas>') +
+        '<button class="btn mini ghost" data-campione-rimuovi="' + tipo + '" type="button" style="margin-top:6px">🗑 Rimuovi</button>' +
+        '</div>';
+    };
+    el.innerHTML =
+      '<div style="display:flex;flex-wrap:wrap;gap:10px">' +
+      slotDisegno('firma', '\u270d\uFE0F Firma (disegna qui)', 320, 110) +
+      slotDisegno('iniziali', '🔤 Iniziali (disegna qui)', 160, 90) +
+      slotDisegno('timbro', '🔖 Timbro (carica un PNG o generalo)', 0, 0) +
+      '</div>' +
+      '<button class="btn mini" id="campioni-salva" type="button" style="margin-top:10px">💾 Salva campioni</button>' +
+      '<span class="dettaglio" style="margin-left:8px">Disegna o carica, poi premi Salva: quando invii un documento potrai allegare i campioni all\u2019invito.</span>' +
+      '<div style="margin-top:14px;border-top:1px solid var(--linea);padding-top:10px"><strong>🛡️ Controlli automatici sui documenti</strong>' +
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="controllo-piva"' + (controlloAzienda.piva !== false ? ' checked' : '') + '> Controllo P.IVA nei PDF (checksum e confronto con i dati del mittente)</label>' +
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="controllo-vies"' + (controlloAzienda.vies !== false ? ' checked' : '') + '> Verifica VIES (registro IVA europeo: becca le P.IVA inesistenti o cessate)</label>' +
+      '<button class="btn mini" id="controllo-salva" type="button">💾 Salva controlli</button>' +
+      '<span class="dettaglio" style="margin-left:8px">Disattivando il controllo P.IVA i documenti non mostrano pi\u00f9 gli avvisi sulla partita IVA; VIES resta spento finch\u00e9 non lo riattivi.</span></div>';
+    el.querySelectorAll('canvas.campione-canvas').forEach(function (c) { attivaDisegnoCampione(c); });
+    el.querySelectorAll('[data-campione-rimuovi]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        campioniBozza[b.getAttribute('data-campione-rimuovi')] = 'rimuovi';
+        renderCampioni();
+      });
+    });
+    var file = el.querySelector('#campioni-file-timbro');
+    if (file) file.addEventListener('change', function () {
+      var f = file.files && file.files[0];
+      if (!f) return;
+      var leggi = new FileReader();
+      leggi.onload = function () {
+        var b64 = String(leggi.result || '').split(',')[1] || '';
+        if (b64) { campioniBozza.timbro = b64; renderCampioni(); }
+      };
+      leggi.readAsDataURL(f);
+    });
+    var genera = el.querySelector('#campioni-genera');
+    if (genera) genera.addEventListener('click', apriGeneratoreTimbro);
+    $('campioni-salva').addEventListener('click', salvaCampioni);
+    var cSalva = el.querySelector('#controllo-salva');
+    if (cSalva) cSalva.addEventListener('click', salvaControlli);
+  }
+
+  function salvaCampioni() {
+    var payload = {};
+    ['firma', 'iniziali'].forEach(function (tipo) {
+      if (campioniBozza[tipo] === 'rimuovi') { payload[tipo] = null; return; }
+      var canvas = document.querySelector('canvas.campione-canvas[data-tipo="' + tipo + '"]');
+      if (canvas && campioneCanvasPieno(canvas)) {
+        var b64 = ritagliaCampione(canvas);
+        if (b64) payload[tipo] = b64;
+      }
+    });
+    if (campioniBozza.timbro === 'rimuovi') { payload.timbro = null; payload.timbroDati = null; }
+    else if (campioniBozza.timbro) {
+      payload.timbro = campioniBozza.timbro;
+      if (campioniBozza.dati) payload.timbroDati = campioniBozza.dati;
+    }
+    if (!Object.keys(payload).length) {
+      stato('Niente da salvare: disegna o carica un campione, oppure rimuovine uno gi\u00e0 salvato.', true);
+      return;
+    }
+    stato('\u23f3 Salvo i campioni firma\u2026');
+    richiedi('/api/app/gestione/impostazioni/campioni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      campioniAzienda = data.campioni || {};
+      datiAziendaTimbro = data.timbroDati || datiAziendaTimbro;
+      campioniBozza = {};
+      stato('\u2705 Campioni firma salvati.');
+      renderCampioni();
+      if (document.getElementById('dati-azienda-slot')) renderDatiAzienda();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true); });
+  }
+
+  function salvaControlli() {
+    var piva = document.getElementById('controllo-piva');
+    var vies = document.getElementById('controllo-vies');
+    var payload = { controllo: { piva: !!(piva && piva.checked), vies: !!(vies && vies.checked) } };
+    stato('\u23f3 Salvo i controlli\u2026');
+    richiedi('/api/app/gestione/impostazioni/campioni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      if (data.controllo && typeof data.controllo === 'object') controlloAzienda = data.controllo;
+      stato('\u2705 Controlli salvati.');
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true); });
+  }
+
+  /* Dati azienda del timbro: scheda in Impostazioni, riusata dal generatore
+   * (che la precompila) e completabile dal wizard del timbro stesso. */
+  var CAMPI_DATI_AZIENDA = [
+    ['ragione_sociale', 'Ragione sociale / denominazione', 2],
+    ['forma_giuridica', 'Forma giuridica (es. S.r.l., S.S. Societ\u00e0 Agricola)', 1],
+    ['titolare', 'Titolare / legale rappresentante', 1],
+    ['indirizzo', 'Indirizzo sede', 2],
+    ['cap', 'CAP', 0],
+    ['citta', 'Citt\u00e0', 1],
+    ['provincia', 'Provincia (sigla)', 0],
+    ['piva', 'Partita IVA', 1],
+    ['cf', 'Codice fiscale azienda', 1],
+    ['cf_titolare', 'Codice fiscale del titolare', 1],
+    ['rea', 'Numero REA (es. VE-123456)', 1],
+    ['sdi', 'Codice SDI / destinatario', 0],
+    ['pec', 'PEC', 1],
+    ['email', 'Email', 1],
+    ['telefono', 'Telefono', 0]
+  ];
+
+  function renderDatiAzienda() {
+    var el = document.getElementById('dati-azienda-slot');
+    if (!el) return;
+    var d = datiAziendaTimbro || {};
+    el.innerHTML =
+      '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+      CAMPI_DATI_AZIENDA.map(function (c) {
+        return '<label style="flex:' + c[2] + ' 1 150px">' + c[1] + ' <input id="daz-' + c[0] + '" type="text" maxlength="60" value="' + esc(d[c[0]] || '') + '"></label>';
+      }).join('') +
+      '</div>' +
+      '<button class="btn mini" id="daz-salva" type="button" style="margin-top:10px">💾 Salva dati azienda</button>' +
+      '<span class="dettaglio" style="margin-left:8px">Servono al timbro: il generatore si precompila da qui, e se manca un dato il wizard del timbro lo completa e lo salva qui.</span>';
+    $('daz-salva').addEventListener('click', salvaDatiAzienda);
+  }
+
+  function salvaDatiAzienda() {
+    var d = {};
+    for (var i = 0; i < CAMPI_DATI_AZIENDA.length; i++) {
+      var inp = document.getElementById('daz-' + CAMPI_DATI_AZIENDA[i][0]);
+      var v = inp ? inp.value.trim() : '';
+      if (v) d[CAMPI_DATI_AZIENDA[i][0]] = v;
+    }
+    stato('\u23f3 Salvo i dati azienda\u2026');
+    richiedi('/api/app/gestione/impostazioni/campioni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timbroDati: d })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      datiAziendaTimbro = data.timbroDati || null;
+      stato('\u2705 Dati azienda salvati: il generatore del timbro si precompila da qui.');
+      renderDatiAzienda();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true); });
+  }
+
+  function apriGeneratoreTimbro() {
+    var vecchio = document.getElementById('campioni-timbro-overlay');
+    if (vecchio) vecchio.remove();
+    var pref = Object.assign({}, datiAziendaTimbro || {});
+    if (!pref.ragione_sociale && impostazioni && impostazioni.nome) pref.ragione_sociale = impostazioni.nome;
+    var ov = document.createElement('div');
+    ov.id = 'campioni-timbro-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,.72);z-index:90;display:flex;align-items:center;justify-content:center;padding:16px';
+    var CAMPI_TIMBRO = [
+      ['ragione_sociale', 'Ragione sociale *', 2],
+      ['forma_giuridica', 'Forma giuridica (S.r.l., S.S., ditta indiv.)', 1],
+      ['titolare', 'Titolare / legale rapp.', 1],
+      ['indirizzo', 'Indirizzo sede', 1],
+      ['cap', 'CAP', 0],
+      ['citta', 'Citt\u00e0 *', 1],
+      ['provincia', 'Provincia (VE)', 0],
+      ['piva', 'Partita IVA \u00b9', 1],
+      ['cf', 'C.F. azienda \u00b9', 1],
+      ['cf_titolare', 'C.F. titolare \u00b9', 1],
+      ['rea', 'REA (VE-123456)', 1],
+      ['sdi', 'Codice SDI', 0],
+      ['pec', 'PEC', 1],
+      ['email', 'Email', 1],
+      ['telefono', 'Telefono', 0]
+    ];
+    var form = CAMPI_TIMBRO.map(function (c) {
+      return '<label style="flex:' + c[2] + ' 1 150px">' + c[1] + ' <input id="tgen-' + c[0] + '" type="text" maxlength="60" value="' + esc(pref[c[0]] || '') + '"></label>';
+    }).join('');
+    ov.innerHTML =
+      '<div style="background:var(--navy-800,#0f1a30);border:1px solid var(--linea);border-radius:14px;padding:18px;max-width:680px;width:100%;max-height:92vh;overflow:auto">' +
+      '<strong>🗻 Generatore di timbro</strong>' +
+      '<p class="dettaglio">Timbro PNG con sfondo trasparente, come quello del generatore V6: si adatta da solo ai dati che inserisci (\u00b9 serve almeno uno tra P.IVA, C.F. azienda e C.F. titolare; gli altri campi stampati solo se presenti).</p>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' +
+      '<label style="flex:0 1 150px">Forma <select id="tgen-forma"><option value="tondo">Tondo</option><option value="rettangolare">Rettangolare</option></select></label>' +
+      '<label style="flex:0 1 130px">Colore <select id="tgen-colore"><option value="#122a8a">Blu</option><option value="#b21c26">Rosso</option><option value="#191919">Nero</option><option value="#58288c">Viola</option><option value="#146038">Verde</option></select></label>' +
+      form +
+      '</div>' +
+      '<canvas id="tgen-canvas" width="900" height="900" style="display:block;margin:12px auto;width:min(320px,100%);background:repeating-conic-gradient(#e5e7eb 0 25%,#fff 0 50%) 0 0/24px 24px;border-radius:12px"></canvas>' +
+      '<p class="dettaglio" id="tgen-errore" style="color:#f87171"></p>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center">' +
+      '<button class="btn mini ghost" id="tgen-salva-dati" type="button">💾 Salva nei dati azienda</button>' +
+      '<button class="btn mini ghost" id="tgen-annulla" type="button">Annulla</button>' +
+      '<button class="btn mini" id="tgen-usa" type="button">\u2705 Usa questo timbro</button>' +
+      '</div></div>';
+    document.body.appendChild(ov);
+    if (pref.colore) ov.querySelector('#tgen-colore').value = pref.colore;
+    if (pref.forma) ov.querySelector('#tgen-forma').value = pref.forma;
+    var canvas = ov.querySelector('#tgen-canvas');
+    var leggiDati = function () {
+      var d = { colore: ov.querySelector('#tgen-colore').value, forma: ov.querySelector('#tgen-forma').value };
+      for (var i = 0; i < CAMPI_TIMBRO.length; i++) d[CAMPI_TIMBRO[i][0]] = ov.querySelector('#tgen-' + CAMPI_TIMBRO[i][0]).value.trim();
+      return d;
+    };
+    var ridisegna = function () {
+      ov.querySelector('#tgen-errore').textContent = '';
+      var d = leggiDati();
+      var v = validaDatiTimbro(d);
+      if (v) { ov.querySelector('#tgen-errore').textContent = '\u26a0\ufe0f ' + v; return; }
+      if (d.forma === 'rettangolare') disegnaTimbroRettangolare(canvas, d, d.colore);
+      else disegnaTimbroTondo(canvas, d, d.colore);
+    };
+    ov.querySelectorAll('input,select').forEach(function (i) {
+      i.addEventListener('input', ridisegna);
+      i.addEventListener('change', ridisegna);
+    });
+    ridisegna();
+    ov.querySelector('#tgen-salva-dati').addEventListener('click', function () {
+      var d = leggiDati();
+      var td = {};
+      for (var i = 0; i < CAMPI_DATI_AZIENDA.length; i++) {
+        var v = d[CAMPI_DATI_AZIENDA[i][0]];
+        if (v) td[CAMPI_DATI_AZIENDA[i][0]] = v;
+      }
+      stato('\u23f3 Salvo i dati azienda\u2026');
+      richiedi('/api/app/gestione/impostazioni/campioni', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timbroDati: td })
+      }).then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+        datiAziendaTimbro = data.timbroDati || null;
+        stato('\u2705 Dati azienda salvati: la prossima volta il timbro si precompila da qui.');
+        if (document.getElementById('dati-azienda-slot')) renderDatiAzienda();
+      }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true); });
+    });
+    ov.querySelector('#tgen-annulla').addEventListener('click', function () { ov.remove(); });
+    ov.querySelector('#tgen-usa').addEventListener('click', function () {
+      var d = leggiDati();
+      var v = validaDatiTimbro(d);
+      if (v) { ov.querySelector('#tgen-errore').textContent = '\u26a0\ufe0f ' + v; return; }
+      if (d.forma === 'rettangolare') disegnaTimbroRettangolare(canvas, d, d.colore);
+      else disegnaTimbroTondo(canvas, d, d.colore);
+      campioniBozza.timbro = canvas.toDataURL('image/png').split(',')[1];
+      campioniBozza.dati = d;
+      ov.remove();
+      renderCampioni();
+    });
+    ov.addEventListener('click', function (e) { if (e.target === ov) ov.remove(); });
+  }
+
+  /* ── Motore del timbro (port del generatore V6 in Python) ── */
+
+  var COLORI_TIMBRO = { '#122a8a': 1, '#b21c26': 1, '#191919': 1, '#58288c': 1, '#146038': 1 };
+
+  function validaDatiTimbro(d) {
+    if (!d.ragione_sociale) return 'La ragione sociale \u00e8 obbligatoria.';
+    if (!d.citta) return 'La citt\u00e0 \u00e8 obbligatoria.';
+    if (!d.piva && !d.cf && !d.cf_titolare) return 'Serve almeno uno tra P.IVA, C.F. azienda e C.F. titolare.';
+    if (d.colore && !COLORI_TIMBRO[d.colore]) return 'Colore non valido.';
+    return '';
+  }
+
+  function normalizzaDatiTimbro(d) {
+    var out = {};
+    for (var k in d) {
+      var v = String(d[k] == null ? '' : d[k]).trim();
+      if (v) out[k] = v;
+    }
+    ['piva', 'cf', 'cf_titolare', 'sdi'].forEach(function (k) {
+      if (out[k]) out[k] = out[k].replace(/\s+/g, '').toUpperCase();
+    });
+    if (out.piva && /^IT\d{11}$/.test(out.piva)) out.piva = out.piva.slice(2);
+    if (out.provincia) out.provincia = out.provincia.toUpperCase();
+    return out;
+  }
+
+  function indirizzoCompletoTimbro(d) {
+    var parti = [];
+    if (d.indirizzo) parti.push(d.indirizzo);
+    var loc = [d.cap, d.citta].filter(Boolean).join(' ');
+    if (d.provincia && loc) loc += ' (' + d.provincia + ')';
+    if (loc) parti.push(loc);
+    return parti.join(' \u2013 ');
+  }
+
+  function fiscaliTokensTimbro(d) {
+    var t = [];
+    if (d.piva) t.push('P.IVA ' + d.piva);
+    if (d.cf && d.cf !== d.piva) t.push('C.F. ' + d.cf);
+    if (d.cf_titolare && d.cf_titolare !== d.cf && d.cf_titolare !== d.piva) t.push('C.F. titolare ' + d.cf_titolare);
+    if (d.rea) t.push('REA ' + d.rea);
+    if (d.sdi) t.push('SDI ' + d.sdi);
+    return t;
+  }
+
+  function contattiTokensTimbro(d) {
+    var t = [];
+    if (d.pec) t.push('PEC: ' + d.pec);
+    if (d.email) t.push('Email: ' + d.email);
+    if (d.telefono) t.push('Tel. ' + d.telefono);
+    return t;
+  }
+
+  function microTokensTimbro(d) {
+    var t = [];
+    if (d.ragione_sociale) t.push(d.ragione_sociale.toUpperCase());
+    if (d.forma_giuridica) t.push(d.forma_giuridica.toUpperCase());
+    if (d.piva) t.push('P.IVA ' + d.piva);
+    else if (d.cf) t.push('C.F. ' + d.cf);
+    else if (d.cf_titolare) t.push('C.F. titolare ' + d.cf_titolare);
+    return t;
+  }
+
+  function fontTimbro(bold, size) {
+    return (bold ? 'bold ' : '') + Math.max(6, size) + 'px Arial, Helvetica, sans-serif';
+  }
+
+  function larghezzaTesto(ctx, txt, bold, size) {
+    ctx.font = fontTimbro(bold, size);
+    return ctx.measureText(txt).width;
+  }
+
+  function capAltezza(ctx, bold, size) {
+    ctx.font = fontTimbro(bold, size);
+    var m = ctx.measureText('H');
+    return (m.actualBoundingBoxAscent || size * 0.72) + (m.actualBoundingBoxDescent || 0);
+  }
+
+  function adattaTestoTimbro(ctx, txt, bold, start, maxw, min) {
+    var size = start;
+    while (larghezzaTesto(ctx, txt, bold, size) > maxw && size > (min || 8)) size *= 0.96;
+    return size;
+  }
+
+  function impacchettaTimbro(ctx, tokens, bold, size, maxw) {
+    var sep = '  \u00b7  ';
+    var righe = [], cur = '';
+    for (;;) {
+      righe = []; cur = '';
+      for (var i = 0; i < tokens.length; i++) {
+        var prova = cur ? cur + sep + tokens[i] : tokens[i];
+        if (!cur || larghezzaTesto(ctx, prova, bold, size) <= maxw) cur = prova;
+        else { righe.push(cur); cur = tokens[i]; }
+      }
+      if (cur) righe.push(cur);
+      var maxLarg = 0;
+      for (var j = 0; j < righe.length; j++) maxLarg = Math.max(maxLarg, larghezzaTesto(ctx, righe[j], bold, size));
+      if (maxLarg <= maxw || size <= 8) break;
+      size *= 0.95;
+    }
+    return { size: size, righe: righe };
+  }
+
+  function spanArcoTimbro(ctx, txt, r, size, bold, spacing) {
+    var tot = larghezzaTesto(ctx, txt, bold, size) + spacing * Math.max(0, txt.length - 1);
+    return tot / r * 180 / Math.PI;
+  }
+
+  /* Testo lungo un arco: centroDeg 0 = alto, 180 = basso (gradi orari).
+   * Con basso=true le lettere hanno la cima verso il centro (si leggono da sinistra). */
+  function testoSuArcoTimbro(ctx, txt, c, r, size, bold, centroDeg, basso, spacing, colore) {
+    ctx.font = fontTimbro(bold, size);
+    ctx.fillStyle = colore;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    var widths = [], tot = 0;
+    for (var i = 0; i < txt.length; i++) {
+      widths.push(ctx.measureText(txt[i]).width);
+      tot += widths[i] + (i < txt.length - 1 ? spacing : 0);
+    }
+    var span = tot / r * 180 / Math.PI;
+    var acc = 0;
+    for (var j = 0; j < txt.length; j++) {
+      var off = (acc + widths[j] / 2) / r * 180 / Math.PI;
+      var theta = basso ? (centroDeg + span / 2 - off) : (centroDeg - span / 2 + off);
+      acc += widths[j] + spacing;
+      if (txt[j] === ' ') continue;
+      var t = theta * Math.PI / 180;
+      ctx.save();
+      ctx.translate(c + r * Math.sin(t), c - r * Math.cos(t));
+      ctx.rotate((basso ? (theta - 180) : theta) * Math.PI / 180);
+      ctx.fillText(txt[j], 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function stellaTimbro(ctx, cx, cy, r, colore) {
+    ctx.save();
+    ctx.fillStyle = colore;
+    ctx.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var ang = -Math.PI / 2 + i * Math.PI / 5;
+      var rr = i % 2 === 0 ? r : r * 0.42;
+      var x = cx + rr * Math.cos(ang), y = cy + rr * Math.sin(ang);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /* Microtesto ripetuto che chiude esattamente la circonferenza. */
+  function microtestoAnelloTimbro(ctx, txt, c, r, size, colore) {
+    var base = txt + '  \u2022  ';
+    var circ = 2 * Math.PI * r;
+    var unit = larghezzaTesto(ctx, base, true, size);
+    var n = Math.max(1, Math.floor(circ / unit));
+    var s = new Array(n + 1).join(base);
+    var larg = larghezzaTesto(ctx, s, true, size);
+    var spacing = (circ - larg) / Math.max(1, s.length - 1);
+    testoSuArcoTimbro(ctx, s, c, r, size, true, 0, false, spacing, colore);
+  }
+
+  function itemsCentroTondo(ctx, d, N, s) {
+    var maxw = 0.47 * N;
+    var gap = 0.020 * N * s;
+    var items = [];
+    function testo(txt, bold, size) {
+      var sz = adattaTestoTimbro(ctx, txt, bold, size * N * s, maxw);
+      items.push({ kind: 't', txt: txt, bold: bold, size: sz, h: capAltezza(ctx, bold, sz), g: gap });
+    }
+    function gruppo(tokens, bold, size) {
+      if (!tokens.length) return;
+      var p = impacchettaTimbro(ctx, tokens, bold, size * N * s, maxw);
+      for (var i = 0; i < p.righe.length; i++) {
+        items.push({ kind: 't', txt: p.righe[i], bold: bold, size: p.size, h: capAltezza(ctx, bold, p.size), g: gap });
+      }
+    }
+    if (d.forma_giuridica) testo(d.forma_giuridica.toUpperCase(), true, 0.046);
+    if (d.titolare) testo(d.titolare, false, 0.036);
+    var dati = fiscaliTokensTimbro(d), cont = contattiTokensTimbro(d);
+    if ((d.forma_giuridica || d.titolare) && (dati.length || cont.length)) {
+      items.push({ kind: 'sep', h: 0.040 * N * s, g: gap });
+    }
+    gruppo(dati, false, 0.040);
+    gruppo(cont, false, 0.030);
+    return items;
+  }
+
+  function sommaAltezze(items) {
+    var tot = 0;
+    for (var i = 0; i < items.length; i++) tot += items[i].h + items[i].g;
+    return tot - items[items.length - 1].g;
+  }
+
+  function layoutCentroTondo(ctx, d, N) {
+    var r_in = 0.285 * N;
+    var scale = [1.6, 1.45, 1.3, 1.15, 1.0, 0.92, 0.85, 0.78, 0.72, 0.66, 0.60, 0.55, 0.50, 0.45, 0.40];
+    var items = [];
+    for (var si = 0; si < scale.length; si++) {
+      items = itemsCentroTondo(ctx, d, N, scale[si]);
+      if (!items.length) return { items: [], tot: 0 };
+      var tot = sommaAltezze(items);
+      var ok = tot <= 0.46 * N;
+      if (ok) {
+        var y = -tot / 2;
+        for (var j = 0; j < items.length; j++) {
+          var it = items[j];
+          if (it.kind === 't') {
+            var ext = Math.max(Math.abs(y), Math.abs(y + it.h));
+            var corda = 2 * Math.sqrt(Math.max(r_in * r_in - ext * ext, 0));
+            if (larghezzaTesto(ctx, it.txt, it.bold, it.size) > corda) { ok = false; break; }
+          }
+          y += it.h + it.g;
+        }
+      }
+      if (ok) return { items: items, tot: tot };
+    }
+    return { items: items, tot: sommaAltezze(items) };
+  }
+
+  function disegnaTimbroTondo(canvas, d0, colore) {
+    var d = normalizzaDatiTimbro(d0);
+    var S = canvas.width;
+    var ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, S, S);
+    ctx.strokeStyle = colore;
+    ctx.fillStyle = colore;
+    var c = S / 2, N = S;
+    function anello(r, w) {
+      ctx.lineWidth = Math.max(1, w);
+      ctx.beginPath();
+      ctx.arc(c, c, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    anello(0.490 * N, 0.016 * N);
+    anello(0.446 * N, 0.004 * N);
+    anello(0.322 * N, 0.008 * N);
+    anello(0.306 * N, 0.003 * N);
+    var nome = (d.ragione_sociale || '').toUpperCase();
+    var indirizzo = indirizzoCompletoTimbro(d).toUpperCase();
+    microtestoAnelloTimbro(ctx, microTokensTimbro(d).join('  \u2022  '), c, 0.4625 * N, 0.0165 * N, colore);
+    var rTxt = 0.384 * N;
+    var size = 0.088 * N;
+    while (spanArcoTimbro(ctx, nome, rTxt, size, true, size * 0.08) > 150 && size > 14) size *= 0.96;
+    testoSuArcoTimbro(ctx, nome, c, rTxt, size, true, 0, false, size * 0.08, colore);
+    if (indirizzo) {
+      var s2 = 0.056 * N;
+      while (spanArcoTimbro(ctx, indirizzo, rTxt, s2, false, s2 * 0.06) > 135 && s2 > 12) s2 *= 0.96;
+      testoSuArcoTimbro(ctx, indirizzo, c, rTxt, s2, false, 180, true, s2 * 0.06, colore);
+    }
+    [90, 270].forEach(function (gradi) {
+      var t = gradi * Math.PI / 180;
+      stellaTimbro(ctx, c + rTxt * Math.sin(t), c - rTxt * Math.cos(t), 0.020 * N, colore);
+    });
+    var lay = layoutCentroTondo(ctx, d, N);
+    if (!lay.items.length) {
+      stellaTimbro(ctx, c, c, 0.12 * N, colore);
+      return;
+    }
+    var y = c - lay.tot / 2;
+    for (var i = 0; i < lay.items.length; i++) {
+      var it = lay.items[i];
+      if (it.kind === 't') {
+        ctx.font = fontTimbro(it.bold, it.size);
+        ctx.fillStyle = colore;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(it.txt, c, y + it.h);
+      } else {
+        var ym = y + it.h / 2;
+        ctx.lineWidth = Math.max(1, 0.004 * N);
+        ctx.beginPath(); ctx.moveTo(c - 0.14 * N, ym); ctx.lineTo(c - 0.035 * N, ym); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(c + 0.035 * N, ym); ctx.lineTo(c + 0.14 * N, ym); ctx.stroke();
+        stellaTimbro(ctx, c, ym, 0.020 * N, colore);
+      }
+      y += it.h + it.g;
+    }
+  }
+
+  function itemsTimbroRett(ctx, d, W, k, s) {
+    var maxw = (W - 230 * k) * s;
+    var items = [];
+    function testo(txt, bold, size, g) {
+      var sz = adattaTestoTimbro(ctx, txt, bold, size * k * s, maxw);
+      items.push({ kind: 't', txt: txt, bold: bold, size: sz, h: capAltezza(ctx, bold, sz), g: g * k * s });
+    }
+    function gruppo(tokens, bold, size, g) {
+      if (!tokens.length) return;
+      var p = impacchettaTimbro(ctx, tokens, bold, size * k * s, maxw);
+      for (var i = 0; i < p.righe.length; i++) {
+        items.push({ kind: 't', txt: p.righe[i], bold: bold, size: p.size, h: capAltezza(ctx, bold, p.size), g: g * k * s });
+      }
+    }
+    testo((d.ragione_sociale || '').toUpperCase(), true, 128, 26);
+    items.push({ kind: 'sep', h: 22 * k * s, g: 26 * k * s });
+    if (d.forma_giuridica) testo(d.forma_giuridica.toUpperCase(), true, 62, 22);
+    if (d.titolare) testo('Titolare: ' + d.titolare, false, 44, 18);
+    var ind = indirizzoCompletoTimbro(d);
+    if (ind) testo(ind.toUpperCase(), false, 48, 18);
+    gruppo(fiscaliTokensTimbro(d), true, 48, 16);
+    gruppo(contattiTokensTimbro(d), false, 42, 14);
+    return items;
+  }
+
+  function disegnaTimbroRettangolare(canvas, d0, colore) {
+    var d = normalizzaDatiTimbro(d0);
+    var W = canvas.width;
+    var k = W / 1600;
+    var ctx = canvas.getContext('2d');
+    var items0 = itemsTimbroRett(ctx, d, W, k, 1.0);
+    var H = Math.round(Math.min(Math.max(sommaAltezze(items0) + 190 * k, 460 * k), 780 * k));
+    canvas.height = H;
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = colore;
+    ctx.fillStyle = colore;
+    var items = items0;
+    var avail = H - 150 * k;
+    var s = 1.0;
+    while (sommaAltezze(items) > avail && s > 0.4) {
+      s -= 0.05;
+      items = itemsTimbroRett(ctx, d, W, k, s);
+    }
+    var tot = sommaAltezze(items);
+    ctx.lineWidth = 16 * k;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(10 * k, 10 * k, W - 20 * k, H - 20 * k, 38 * k);
+    else ctx.rect(10 * k, 10 * k, W - 20 * k, H - 20 * k);
+    ctx.stroke();
+    ctx.lineWidth = 4 * k;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(56 * k, 56 * k, W - 112 * k, H - 112 * k, 20 * k);
+    else ctx.rect(56 * k, 56 * k, W - 112 * k, H - 112 * k);
+    ctx.stroke();
+    var micro = microTokensTimbro(d).join('  \u2022  ') + '  \u2022  ';
+    var fm = 15 * k;
+    var larg = (W - 150 * k);
+    var unit = larghezzaTesto(ctx, micro, true, fm);
+    var sm = micro.repeat(Math.max(1, Math.floor(larg / unit)));
+    var sp = (larg - larghezzaTesto(ctx, sm, true, fm)) / Math.max(1, sm.length - 1);
+    ctx.font = fontTimbro(true, fm);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    [41 * k, H - 41 * k].forEach(function (yc) {
+      var x = 75 * k;
+      for (var i = 0; i < sm.length; i++) {
+        ctx.fillText(sm[i], x, yc);
+        x += ctx.measureText(sm[i]).width + sp;
+      }
+    });
+    var cx = W / 2;
+    var meta = Math.min(560, (W - 260)) / 2 * k;
+    var y = H / 2 - tot / 2;
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (it.kind === 't') {
+        ctx.font = fontTimbro(it.bold, it.size);
+        ctx.fillStyle = colore;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(it.txt, cx, y + it.h);
+      } else {
+        var ym = y + it.h / 2;
+        ctx.lineWidth = 4 * k;
+        ctx.beginPath(); ctx.moveTo(cx - meta, ym); ctx.lineTo(cx - 40 * k, ym); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx + 40 * k, ym); ctx.lineTo(cx + meta, ym); ctx.stroke();
+        stellaTimbro(ctx, cx, ym, 17 * k * s, colore);
+      }
+      y += it.h + it.g;
+    }
   }
 
   function renderSistema() {
@@ -1900,6 +2764,12 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
     });
   });
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
+  $('btn-arrivo-ricarica').addEventListener('click', function () {
+    richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) {
+      invitiArrivoLista = r.inviti || [];
+      renderInvitiArrivo();
+    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+  });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
   $('onboard-chiudi').addEventListener('click', function () {
     try { localStorage.setItem('v6-sign-onboard-chiuso', '1'); } catch (_) { /* ignora */ }
@@ -1934,7 +2804,7 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
   var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-depositi', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-aziende', 'sec-sistema', 'sec-sviluppatore'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
-    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-depositi', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
+    PAGINE = ['sec-panoramica', 'sec-arrivo', 'sec-documenti', 'sec-depositi', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
     var voceImp = $('voce-impostazioni');
     if (voceImp) voceImp.style.display = '';
     ['sec-libreria', 'sec-revisioni', 'sec-aziende'].forEach(function (id) {
