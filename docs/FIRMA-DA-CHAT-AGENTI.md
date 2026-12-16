@@ -133,6 +133,10 @@ Applicazione:
 - `GET /api/chat/firma/stato` (nuovo, token sessione chat): `{abilitato, azienda,
   piano, quotaResidua}` — la PWA chat mostra/nasconde i pulsanti **leggendo dal
   server, mai decidendoli da sola**.
+- `POST /api/chat/firma/azienda-verifica` (nuovo, token sessione chat): data
+  l'azienda scritta nel registro risponde `{match: true/false, azienda?}` col
+  nome canonico della registrazione attiva — **solo vero/falso, mai un elenco
+  di aziende**; la PWA chat lo usa come aiuto sulla grafia mentre si scrive.
 
 **Eccezione al fail-open**: il fail-open protegge l'integrità della firma in
 corso (certificato, loghi, QR, OTS, eventi, identità) — non l'accesso al

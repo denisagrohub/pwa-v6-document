@@ -1062,6 +1062,24 @@ function createAgentiStore(clock) {
  * sottoscrizione (il fail-open protegge l'integrita' della firma in corso,
  * non l'accesso al servizio). Factory con dipendenze iniettate: testabile
  * senza rete. */
+/* Verifica della grafia di un'azienda scritta nel registro chat contro le
+ * registrazioni V6 Sign attive: la normalizzazione e' la stessa del gate
+ * (trim + minuscolo, cap 120) cosi' "match" qui significa "autorizzera'".
+ * Risponde solo vero/falso col nome canonico: nessun elenco di aziende. */
+function createAziendaVerifica(opts) {
+  const registrazioni = opts.registrazioni;
+  return {
+    verifica(raw) {
+      const az = String(raw || '').trim().toLowerCase().slice(0, AZIENDA_MAX);
+      if (az.length < 2) return { match: false };
+      const trovata = registrazioni().find(
+        (r) => r.stato === 'attiva' && String(r.azienda || '').trim().toLowerCase().slice(0, AZIENDA_MAX) === az,
+      );
+      return trovata ? { match: true, azienda: trovata.azienda } : { match: false };
+    },
+  };
+}
+
 function createGateFirmaChat(opts) {
   const leggiRegistro = opts.leggiRegistro;
   const registrazioni = opts.registrazioni;
@@ -1136,6 +1154,7 @@ module.exports = {
   WEBHOOK_SECRET_PREFIX,
   WEBHOOK_TOLERANCE_MS,
   createEnvelopeStore,
+  createAziendaVerifica,
   createMappaPartiStore,
   createPartnerAuth,
   createWebhookQueue,

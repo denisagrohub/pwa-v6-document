@@ -4317,6 +4317,13 @@ const gateFirmaChat = saas.createGateFirmaChat({
   partnerIdDi: partnerIdAzienda
 });
 
+/* Verifica della grafia di un'azienda (per chi scrive il registro chat):
+ * stessa normalizzazione del gate, risposta solo vero/falso col nome
+ * canonico della registrazione — mai un elenco di aziende. */
+const aziendaVerifica = saas.createAziendaVerifica({
+  registrazioni: () => saasRegistrazioni.list()
+});
+
 const MOTIVI_GATE_FIRMA = {
   senza_azienda: 'Azienda di appartenenza non impostata: l\u2019amministrazione la assegna dal pannello Organizzazione di V6 Chat.',
   azienda_non_abilitata: 'La tua azienda non ha V6 Sign attivo per la firma da chat.',
@@ -5698,6 +5705,27 @@ async function handleChatFirmaStato(req, res) {
   });
 }
 
+/* L'azienda scritta nel registro chat corrisponde a una registrazione V6
+ * Sign attiva? Token sessione chat richiesto; risposta solo vero/falso
+ * col nome canonico: nessun elenco di aziende a chi non deve vederlo. */
+async function handleChatFirmaAziendaVerifica(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'V6 Sign non e\u2019 configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const esito = aziendaVerifica.verifica(payload && payload.azienda);
+  return sendJson(res, 200, Object.assign({ ok: true }, esito));
+}
+
 /* Firma di un allegato del tavolo con V6 Sign: stesso circuito del debrief
  * (gate, invito senza email, quota azienda), il PDF viene scaricato da
  * Synapse col token di chi chiede (nella room, quindi autorizzato). */
@@ -6379,6 +6407,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/documenti/firma') {
     return handleChatDocumentoFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/firma/azienda-verifica') {
+    return handleChatFirmaAziendaVerifica(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/guidato') {
     return handleDebriefGuidato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
