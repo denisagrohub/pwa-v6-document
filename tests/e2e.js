@@ -839,6 +839,32 @@ function assert(cond, msg) {
   const destFuori = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('x@nessuno-altrove.test'), null, tokAz);
   assert(destFuori.status === 200 && destFuori.json().registrata === false && destFuori.json().suggerimenti.length === 0,
     'dominio senza registrazioni: nessun suggerimento');
+  /* Controllo dei dati azienda scritti nel PDF: P.IVA (checksum), coerenza
+   * con la scheda dati dell'azienda, PDF senza layer di testo. */
+  const { PDFDocument: PDFlCtrl, StandardFonts: SFCtrl } = require('../server/node_modules/pdf-lib');
+  async function pdfCtrl(piva, ragione) {
+    const doc = await PDFlCtrl.create();
+    const pagina = doc.addPage([595.28, 841.89]);
+    pagina.drawText('Ragione sociale: ' + (ragione || '') + '\nPartita IVA: ' + piva, { x: 50, y: 700, size: 12, font: await doc.embedFont(SFCtrl.Helvetica) });
+    return Buffer.from(await doc.save()).toString('base64');
+  }
+  const ctrlNoAuth = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: 'JVBERi0' });
+  assert(ctrlNoAuth.status === 401, 'controlla-pdf senza token -> 401');
+  await req('POST', '/api/app/gestione/impostazioni/campioni', { timbroDati: { ragione_sociale: 'Antonio E2E S.r.l.', piva: '00743110157', citta: 'Campolongo Maggiore' } }, tokAz);
+  const ctrlOk = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('00743110157', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlOk.status === 200 && ctrlOk.json().controlli && ctrlOk.json().controlli.esito === 'ok',
+    'controlla-pdf: P.IVA valida e coerente con la scheda dati -> ok');
+  const ctrlErr = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('12345678901', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlErr.status === 200 && ctrlErr.json().controlli.esito === 'err' && ctrlErr.json().controlli.messaggi.some((m) => /NON VALIDA/.test(m.testo)),
+    'controlla-pdf: P.IVA con checksum sbagliato -> err');
+  const ctrlDivergente = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('00743110157', 'Societa Fantasma S.p.A.') }, tokAz);
+  assert(ctrlDivergente.status === 200 && ctrlDivergente.json().controlli.esito === 'warn',
+    'controlla-pdf: ragione sociale nel documento diversa dalla scheda -> warn');
+  const ctrlScansione = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: Buffer.from('%PDF-1.4 documento scansionato senza testo').toString('base64') }, tokAz);
+  assert(ctrlScansione.status === 200 && ctrlScansione.json().controlli.esito === 'non-controllabile',
+    'controlla-pdf: PDF senza layer di testo -> non-controllabile (fail-open)');
+  const ctrlNonPdf = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: Buffer.from('non e un pdf').toString('base64') }, tokAz);
+  assert(ctrlNonPdf.status === 400, 'controlla-pdf con un file che non e un PDF -> 400');
   const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
   assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);

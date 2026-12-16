@@ -156,6 +156,7 @@
   .hint-dest { margin-top: 6px; font-size: 12px; line-height: 1.5; }
   .hint-dest:empty { margin: 0; }
   .hint-ok { color: #22c55e; }
+  .hint-err { color: #ef4444; }
   .hint-dom { color: #eab308; display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .parte-box .titolo-parte { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
   .parte-box .titolo-parte strong { color: var(--oro); }
@@ -614,10 +615,22 @@
     wrap.innerHTML = '';
     invitiArrivoLista.slice().sort(function (a, b) { return (a.scadenza || 0) - (b.scadenza || 0); }).forEach(function (inv) {
       var scaduto = inv.scadenza && inv.scadenza < ora;
+      var controlli = inv.controlli || null;
+      var badgeControlli = '';
+      if (controlli && controlli.esito && controlli.esito !== 'ok') {
+        var icone = { err: '❌', warn: '⚠️' };
+        var dettaglio = (controlli.messaggi || []).map(function (m) { return (icone[m.livello] || '•') + ' ' + m.testo; }).join(' — ');
+        badgeControlli = '<span class="badge ' + (controlli.esito === 'err' ? 'err' : 'warn') + '" title="' + esc(dettaglio) + '">' +
+          (icone[controlli.esito] || '•') + ' dati nel documento da controllare</span>';
+      }
       var riga = document.createElement('div');
       riga.className = 'riga';
       riga.innerHTML =
         '<div class="principale"><strong>' + esc(inv.nome || 'Documento senza nome') + '</strong>' +
+        (badgeControlli ? '<div style="margin-top:4px">' + badgeControlli + (controlli && controlli.messaggi && controlli.messaggi.length && controlli.esito !== 'ok'
+          ? '<div style="margin-top:2px">' + (controlli.messaggi || []).filter(function (m) { return m.livello !== 'ok'; }).map(function (m) {
+              return '<span class="dettaglio">' + esc((icone[m.livello] || '•') + ' ' + m.testo) + '</span>';
+            }).join(' ') + '</div>' : '') + '</div>' : '') +
         '<span class="dettaglio">Da ' + esc(inv.mittente || 'altra azienda') +
         (inv.totale > 1 ? ' · firmatario ' + inv.seq + ' di ' + inv.totale : '') +
         (scaduto ? ' · scaduto il ' + fmtDate(inv.scadenza) : ' · scade il ' + fmtDate(inv.scadenza)) + '</span></div>' +
@@ -948,7 +961,7 @@
         : '<p class="avviso-e2e">Questo PDF non ha campi AcroForm compilabili: scegli la parte attiva e <strong>clicca sul documento</strong> dove deve finire la sua firma — puoi mettere pi\u00f9 aree anche per la stessa parte (es. due firme della stessa persona). Ogni area \u00e8 trascinabile, la × la rimuove.</p>' +
           '<div id="wz-chips" class="chips-parti"></div>' +
           '<div id="wz-doc" class="wz-doc"><p class="vuoto">⏳ Preparo il documento cliccabile…</p></div>') +
-      '<div style="margin-top:16px"><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
+      '<div style="margin-top:16px"><div id="wz-controlli"></div><button class="btn" id="wz-invia" type="button">✉️ Invia agli inviti</button></div>' +
       '<p class="avviso-e2e" id="wz-esito" role="status" aria-live="polite"></p>';
     partiIniziali();
     assegnaCampo = wizardCampi.map(function () { return -1; });
@@ -1135,10 +1148,41 @@
         docWizardPronto = true;
         disegnaBoxCampi();
         disegnaFirme();
+        controllaDatiWizard();
       });
     }).catch(function () {
       contenitore.innerHTML = '<p class="vuoto">⚠️ Anteprima non disponibile: usa l\'elenco qui sotto per assegnare i campi.</p>';
     });
+  }
+
+  /* Controllo dei dati azienda scritti nel PDF appena caricato (P.IVA, C.F.,
+   * ragione sociale): checksum e coerenza con la scheda dati della tua
+   * azienda. Fail-open: se il controllo non gira, l'invio funziona uguale. */
+  function controllaDatiWizard() {
+    var box = $('wz-controlli');
+    if (!box || !wizardPdfBase64) return;
+    box.innerHTML = '<p class="vuoto">🔍 Controllo i dati azienda nel documento…</p>';
+    richiedi('/api/app/gestione/controlla-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdfBase64: wizardPdfBase64 })
+    }).then(leggiJson).then(function (r) {
+      disegnaControlli(box, r && r.controlli);
+    }).catch(function () { box.innerHTML = ''; });
+  }
+
+  function disegnaControlli(box, controlli) {
+    if (!box) return;
+    if (!controlli || !controlli.esito || controlli.esito === 'ok') {
+      box.innerHTML = controlli && controlli.messaggi && controlli.messaggi.length
+        ? '<p class="hint-ok" style="margin:6px 0 10px">🔍 ' + controlli.messaggi.map(function (m) { return esc(m.testo); }).join(' ') + '</p>'
+        : '';
+      return;
+    }
+    var icone = { err: '❌', warn: '⚠️' };
+    var classi = { err: 'hint-err', warn: 'hint-dom', 'non-controllabile': 'hint-dom' };
+    box.innerHTML = '<div class="' + (classi[controlli.esito] || 'hint-dom') + '" style="display:block;margin:6px 0 10px;padding:10px 12px;border-radius:8px;background:rgba(234,179,8,.08)">' +
+      controlli.messaggi.map(function (m) { return '<p style="margin:2px 0">' + (icone[m.livello] || '•') + ' ' + esc(m.testo) + '</p>'; }).join('') + '</div>';
   }
 
   function disegnaBoxCampi() {

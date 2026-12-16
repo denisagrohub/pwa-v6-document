@@ -180,6 +180,16 @@ function createInvitiArrivoStore(clock) {
         const vive = lista.filter((r) => r.jti !== id);
         if (vive.length) perEmail.set(mail, vive); else perEmail.delete(mail);
       }
+    },
+    /* Aggiornamento di una voce (es. esiti del controllo dati azienda nel
+     * PDF, calcolati al primo elenco e poi cache). */
+    annota(jti, extra) {
+      const id = String(jti || '');
+      if (!id || !extra || typeof extra !== 'object') return;
+      for (const lista of perEmail.values()) {
+        const voce = lista.find((r) => r.jti === id);
+        if (voce) Object.assign(voce, extra);
+      }
     }
   };
 }

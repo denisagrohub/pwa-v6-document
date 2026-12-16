@@ -11,6 +11,7 @@ const path = require('path');
 const nodemailer = require('nodemailer');
 const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
+const controlliPdf = require('./app-dati-pdf.js');
 const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
 const sendMod = require('./app-send.js');
@@ -1023,16 +1024,69 @@ async function handleGestioneInvitiArrivo(req, res) {
   if (!email) {
     return sendJson(res, 403, { ok: false, error: 'Pagina riservata alle aziende registrate' });
   }
-  const lista = invitiArrivo.lista(email, { consumato: (jti) => inviteStore.isConsumed(jti) }).map((r) => ({
-    nome: r.nome,
-    mittente: r.mittente,
-    scadenza: r.exp,
-    seq: r.seq,
-    totale: r.totale,
-    token: r.token,
-    link: invite.inviteLink(r.token)
-  }));
+  const voci = invitiArrivo.lista(email, { consumato: (jti) => inviteStore.isConsumed(jti) });
+  /* Controllo dei dati azienda scritti nel PDF (P.IVA, C.F., ragione sociale):
+   * calcolato al primo elenco e poi cache sulla voce. Il confronto e' con i
+   * dati registrati dal MITTENTE nella sua scheda (se mittente e' un'azienda
+   * V6 e li ha compilati); i PDF senza layer di testo escono "non
+   * controllabile". Fail-open: mai un errore per il firmatario. */
+  const lista = [];
+  for (const r of voci) {
+    if (!r.controlli) {
+      const doc = inviteStore.get(r.jti);
+      if (doc && doc.bytes) {
+        try {
+          r.controlli = await controlliPdf.controllaDocumento(doc.bytes, r.mittente ? timbroDatiDi(r.mittente) : null);
+        } catch (_) { /* mai bloccare l'elenco */ }
+      }
+    }
+    lista.push({
+      nome: r.nome,
+      mittente: r.mittente,
+      scadenza: r.exp,
+      seq: r.seq,
+      totale: r.totale,
+      token: r.token,
+      link: invite.inviteLink(r.token),
+      controlli: r.controlli || null
+    });
+  }
   return sendJson(res, 200, { ok: true, inviti: lista });
+}
+
+/* Controllo dati azienda su richiesta (wizard: appena caricato il PDF, prima
+ * dell'invio): estrazione testo + P.IVA/C.F./ragione sociale + confronto con
+ * la scheda dati di CHI CARICA (il mittente). Fail-open. */
+async function handleGestioneControllaPdf(req, res) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const base64 = String((payload && payload.pdfBase64) || '');
+  if (!base64) {
+    return sendJson(res, 400, { ok: false, error: 'Serve pdfBase64' });
+  }
+  let bytes;
+  try {
+    bytes = Buffer.from(base64, 'base64');
+  } catch (_) {
+    return sendJson(res, 400, { ok: false, error: 'pdfBase64 non valido' });
+  }
+  if (!bytes.subarray(0, 5).toString('latin1').startsWith('%PDF-')) {
+    return sendJson(res, 400, { ok: false, error: 'Il file non \u00e8 un PDF' });
+  }
+  if (bytes.length > 15 * 1024 * 1024) {
+    return sendJson(res, 400, { ok: false, error: 'PDF troppo grande per il controllo (limite 15 MB)' });
+  }
+  try {
+    const controlli = await controlliPdf.controllaDocumento(bytes, timbroDatiDi(emailAzienda(req)));
+    return sendJson(res, 200, { ok: true, controlli });
+  } catch (err) {
+    return sendJson(res, 200, { ok: true, controlli: { esito: 'non-controllabile', messaggi: [{ livello: 'warn', testo: 'Lettura del PDF non riuscita: controllo automatico saltato. Verifica a mano.' }] } });
+  }
 }
 
 async function handleGestioneDocumenti(req, res) {
@@ -5809,6 +5863,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/verifica-destinatario') {
     return handleGestioneVerificaDestinatario(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/controlla-pdf') {
+    return handleGestioneControllaPdf(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

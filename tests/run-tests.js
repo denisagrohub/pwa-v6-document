@@ -581,6 +581,45 @@ orologioArrivo = T0 + 3000;
 ok(arrivo.lista('azienda@esempio.it').length === 0, 'registro: le voci scadute spariscono da sole');
 arrivo.save('azienda@esempio.it', { jti: 'jti3' });
 ok(arrivo.lista('azienda@esempio.it').length === 0, 'registro: voce senza scadenza valida scartata');
+
+/* Controllo dei dati azienda nel PDF (app-dati-pdf.js): checksum P.IVA e C.F.,
+ * riconoscimento nel testo e confronto con i dati registrati del mittente. */
+const datiPdf = require('../server/app-dati-pdf.js');
+ok(datiPdf.pivaValida('00743110157') === true, 'controllo dati: P.IVA italiana valida (checksum corretto)');
+ok(datiPdf.pivaValida('00743110158') === false, 'controllo dati: P.IVA con checksum errato rifiutata');
+ok(datiPdf.pivaValida('0074311015') === false && datiPdf.pivaValida('abc') === false, 'controllo dati: P.IVA malformata rifiutata');
+ok(datiPdf.cfValido('RSSMRA85M01H501Q') === true, 'controllo dati: codice fiscale con carattere di controllo giusto');
+ok(datiPdf.cfValido('RSSMRA85M01H501Z') === false, 'controllo dati: codice fiscale con carattere di controllo sbagliato rifiutato');
+const datiTrovati = datiPdf.trovaDatiAzienda('Ragione sociale: Fattoria Test S.r.l.\nPartita IVA: 00743110157\nP.IVA IT00743110157\nC.F. RSSMRA85M01H501Q');
+ok(datiTrovati.piva.length === 1 && datiTrovati.piva[0] === '00743110157', 'controllo dati: P.IVA trovata per etichetta e prefisso IT (distinta)');
+ok(datiTrovati.cf.includes('RSSMRA85M01H501Q') && datiTrovati.ragione_sociale === 'Fattoria Test S.r.l.', 'controllo dati: codice fiscale e ragione sociale riconosciuti');
+const valutaOk = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+ok(valutaOk.esito === 'ok', 'controllo dati: tutto coerente -> esito ok');
+const valutaErr = datiPdf.valutaDati({ piva: ['12345678901'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+ok(valutaErr.esito === 'err' && valutaErr.messaggi.some((m) => /DIVERSA/.test(m.testo)), 'controllo dati: P.IVA nel documento diversa da quella del mittente registrato -> err');
+const valutaWarn = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: 'Societa Fantasma S.p.A.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+ok(valutaWarn.esito === 'warn' && valutaWarn.messaggi.some((m) => /non corrisponde/.test(m.testo)), 'controllo dati: ragione sociale diversa da quella del mittente -> warn');
+
+const controlliAsync = (async () => {
+  try {
+    const PDFDocument = require('../server/node_modules/pdf-lib').PDFDocument;
+    const StandardFonts = require('../server/node_modules/pdf-lib').StandardFonts;
+    async function pdfConDati(piva) {
+      const doc = await PDFDocument.create();
+      const pagina = doc.addPage([595.28, 841.89]);
+      pagina.drawText('Fattoria Test S.r.l.\nRagione sociale: Fattoria Test S.r.l.\nPartita IVA: ' + piva, { x: 50, y: 700, size: 12, font: await doc.embedFont(StandardFonts.Helvetica) });
+      return Buffer.from(await doc.save());
+    }
+    const buon = await datiPdf.controllaDocumento(await pdfConDati('00743110157'), { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
+    ok(buon.esito === 'ok', 'controllo dati su PDF reale: dati coerenti e P.IVA valida -> ok');
+    const brutto = await datiPdf.controllaDocumento(await pdfConDati('12345678901'), null);
+    ok(brutto.esito === 'err' && brutto.messaggi.some((m) => /NON VALIDA/.test(m.testo)), 'controllo dati su PDF reale: P.IVA con checksum sbagliato -> err');
+    const scansione = await datiPdf.controllaDocumento(Buffer.from('%PDF-1.4 finto senza testo'), null);
+    ok(scansione.esito === 'non-controllabile', 'controllo dati: PDF illeggibile o senza layer di testo -> non-controllabile (fail-open)');
+  } catch (err) {
+    ok(false, 'controllo dati su PDF reale: errore inatteso \u2014 ' + (err && err.message));
+  }
+})();
 const pdfBytes = Buffer.from('%PDF-finto');
 store.save('jti1', pdfBytes, T0 + 86400000);
 ok(Buffer.compare(store.get('jti1').bytes, pdfBytes) === 0, 'memoria: documento salvato e rilegto identico');
@@ -2740,7 +2779,7 @@ const certificatoAsync = (async () => {
   }
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);
