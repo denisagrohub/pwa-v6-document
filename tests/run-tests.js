@@ -600,6 +600,37 @@ ok(valutaErr.esito === 'err' && valutaErr.messaggi.some((m) => /DIVERSA/.test(m.
 const valutaWarn = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: 'Societa Fantasma S.p.A.' }, { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' });
 ok(valutaWarn.esito === 'warn' && valutaWarn.messaggi.some((m) => /non corrisponde/.test(m.testo)), 'controllo dati: ragione sociale diversa da quella del mittente -> warn');
 
+/* VIES (registro IVA UE): una P.IVA con checksum giusto ma inesistente viene
+ * beccata; rete giu' o servizio spento -> non-disponibile e nessun giudizio. */
+const viesAsync = (async () => {
+  const vOk = await datiPdf.verificaVies('00743110157', { fetchImpl: async () => ({ ok: true, json: async () => ({ isValid: true }) }) });
+  ok(vOk.stato === 'valida', 'VIES: P.IVA presente nel registro UE -> valida');
+  const vKo = await datiPdf.verificaVies('00743110157', { fetchImpl: async () => ({ ok: true, json: async () => ({ isValid: false }) }) });
+  ok(vKo.stato === 'non-valida', 'VIES: P.IVA assente dal registro UE -> non-valida');
+  const vRete = await datiPdf.verificaVies('00743110157', { fetchImpl: async () => { throw new Error('rete giu'); } });
+  ok(vRete.stato === 'non-disponibile', 'VIES: rete giu\u2019 -> non-disponibile, nessun giudizio (fail-open)');
+  const esitoVies = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: '' }, null, { vies: { '00743110157': { stato: 'non-valida' } } });
+  ok(esitoVies.esito === 'err' && esitoVies.messaggi.some((m) => /VIES/.test(m.testo)), 'VIES: P.IVA non attiva nel registro UE -> err');
+  const esitoMuto = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: '' }, null, { vies: { '00743110157': { stato: 'non-disponibile' } } });
+  ok(esitoMuto.esito === 'ok' && !esitoMuto.messaggi.some((m) => /VIES/.test(m.testo)), 'VIES: servizio non disponibile -> nessun messaggio, solo checksum');
+})();
+
+process.env.V6_VIES_OFF = '1';
+/* Switch per azienda: controllo.piva=false spegne tutto il blocco P.IVA
+ * (checksum, confronto col mittente), il resto (C.F., ragione sociale) resta
+ * acceso; controllo.vies=false ignora anche i risultati VIES gia' calcolati. */
+const switchAsync = (async () => {
+  const mitt = { piva: '00743110157', ragione_sociale: 'Fattoria Test S.r.l.' };
+  const sOff = datiPdf.valutaDati({ piva: ['12345678901'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, mitt, { controllo: { piva: false } });
+  ok(sOff.esito === 'ok' && !sOff.messaggi.some((m) => /P\.IVA/.test(m.testo)), 'switch: controllo P.IVA disattivato -> nessun messaggio P.IVA nonostante quella diversa');
+  const sOn = datiPdf.valutaDati({ piva: ['12345678901'], cf: [], ragione_sociale: 'Fattoria Test S.r.l.' }, mitt, {});
+  ok(sOn.esito === 'err' && sOn.messaggi.some((m) => /DIVERSA/.test(m.testo)), 'switch: controllo P.IVA attivo (default) -> err sulla P.IVA diversa');
+  const sCf = datiPdf.valutaDati({ piva: ['12345678901'], cf: ['RSSMRA85M01H501'], ragione_sociale: '' }, null, { controllo: { piva: false } });
+  ok(sCf.messaggi.some((m) => /Codice fiscale/.test(m.testo)), 'switch: con il controllo P.IVA spento il controllo C.F. resta acceso');
+  const sVies = datiPdf.valutaDati({ piva: ['00743110157'], cf: [], ragione_sociale: '' }, null, { controllo: { vies: false }, vies: { '00743110157': { stato: 'non-valida' } } });
+  ok(sVies.esito === 'ok' && !sVies.messaggi.some((m) => /VIES/.test(m.testo)), 'switch: VIES disattivato -> nessun giudizio VIES');
+})();
+
 const controlliAsync = (async () => {
   try {
     const PDFDocument = require('../server/node_modules/pdf-lib').PDFDocument;
@@ -2779,7 +2810,7 @@ const certificatoAsync = (async () => {
   }
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

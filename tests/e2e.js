@@ -11,6 +11,8 @@ process.env.APP_LOGIN_EMAIL = 'denis@e2e.it';
 /* Hook test-only: senza SMTP, il codice di accesso torna nella risposta
  * (nella produzione vera il codice esce solo via email). */
 process.env.APP_EMAIL_CODE_ECHO = '1';
+/* Hook test-only: niente chiamate reali a VIES (il registro IVA UE) nei test. */
+process.env.V6_VIES_OFF = '1';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -865,6 +867,27 @@ function assert(cond, msg) {
     'controlla-pdf: PDF senza layer di testo -> non-controllabile (fail-open)');
   const ctrlNonPdf = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: Buffer.from('non e un pdf').toString('base64') }, tokAz);
   assert(ctrlNonPdf.status === 400, 'controlla-pdf con un file che non e un PDF -> 400');
+  /* Switch per azienda: controllo P.IVA e VIES on/off dall'impostazioni. */
+  const ctrlBad = await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: 'si' }, tokAz);
+  assert(ctrlBad.status === 400, 'controllo non valido (stringa) -> 400');
+  const ctrlOff = await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: { piva: false } }, tokAz);
+  assert(ctrlOff.status === 200 && ctrlOff.json().controllo && ctrlOff.json().controllo.piva === false && ctrlOff.json().controllo.vies === true,
+    'controllo: P.IVA off salvata, VIES resta on (default)');
+  const ctrlImp = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio E2E' }, tokAz);
+  assert(ctrlImp.status === 200, 'POST impostazioni generali ok');
+  const ctrlDopoImp = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(ctrlDopoImp.json().controllo && ctrlDopoImp.json().controllo.piva === false,
+    'il POST generale delle impostazioni non resetta gli switch dei controlli');
+  const ctrlSpento = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('12345678901', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlSpento.status === 200 && ctrlSpento.json().controlli.esito !== 'err' && !ctrlSpento.json().controlli.messaggi.some((m) => /P\.IVA/.test(m.testo)),
+    'controlla-pdf con controllo P.IVA off: nessun giudizio sulla partita IVA');
+  const ctrlRiacc = await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: { piva: true, vies: false } }, tokAz);
+  assert(ctrlRiacc.status === 200 && ctrlRiacc.json().controllo.piva === true && ctrlRiacc.json().controllo.vies === false,
+    'controllo: riattivato P.IVA, VIES spento');
+  const ctrlRiattivo = await req('POST', '/api/app/gestione/controlla-pdf', { pdfBase64: await pdfCtrl('12345678901', 'Antonio E2E S.r.l.') }, tokAz);
+  assert(ctrlRiattivo.status === 200 && ctrlRiattivo.json().controlli.esito === 'err',
+    'controlla-pdf con controllo P.IVA riattivato: di nuovo err sulla P.IVA sbagliata');
+  await req('POST', '/api/app/gestione/impostazioni/campioni', { controllo: { piva: true, vies: true } }, tokAz);
   const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
   assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);

@@ -1765,6 +1765,7 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
   var campioniAzienda = {};
   var campioniBozza = {};
   var datiAziendaTimbro = null;
+  var controlloAzienda = { piva: true, vies: true };
 
   function caricaCampioniAzienda() {
     richiedi('/api/app/gestione/impostazioni/campioni').then(function (res) {
@@ -1772,6 +1773,7 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
         if (res.ok) {
           campioniAzienda = data.campioni || {};
           datiAziendaTimbro = data.timbroDati || null;
+          if (data.controllo && typeof data.controllo === 'object') controlloAzienda = data.controllo;
         }
         if (document.getElementById('campioni-slot')) renderCampioni();
         if (document.getElementById('dati-azienda-slot')) renderDatiAzienda();
@@ -1858,7 +1860,12 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
       slotDisegno('timbro', '🔖 Timbro (carica un PNG o generalo)', 0, 0) +
       '</div>' +
       '<button class="btn mini" id="campioni-salva" type="button" style="margin-top:10px">💾 Salva campioni</button>' +
-      '<span class="dettaglio" style="margin-left:8px">Disegna o carica, poi premi Salva: quando invii un documento potrai allegare i campioni all\u2019invito.</span>';
+      '<span class="dettaglio" style="margin-left:8px">Disegna o carica, poi premi Salva: quando invii un documento potrai allegare i campioni all\u2019invito.</span>' +
+      '<div style="margin-top:14px;border-top:1px solid var(--linea);padding-top:10px"><strong>🛡️ Controlli automatici sui documenti</strong>' +
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="controllo-piva"' + (controlloAzienda.piva !== false ? ' checked' : '') + '> Controllo P.IVA nei PDF (checksum e confronto con i dati del mittente)</label>' +
+      '<label style="display:block;margin:6px 0"><input type="checkbox" id="controllo-vies"' + (controlloAzienda.vies !== false ? ' checked' : '') + '> Verifica VIES (registro IVA europeo: becca le P.IVA inesistenti o cessate)</label>' +
+      '<button class="btn mini" id="controllo-salva" type="button">💾 Salva controlli</button>' +
+      '<span class="dettaglio" style="margin-left:8px">Disattivando il controllo P.IVA i documenti non mostrano pi\u00f9 gli avvisi sulla partita IVA; VIES resta spento finch\u00e9 non lo riattivi.</span></div>';
     el.querySelectorAll('canvas.campione-canvas').forEach(function (c) { attivaDisegnoCampione(c); });
     el.querySelectorAll('[data-campione-rimuovi]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -1880,6 +1887,8 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
     var genera = el.querySelector('#campioni-genera');
     if (genera) genera.addEventListener('click', apriGeneratoreTimbro);
     $('campioni-salva').addEventListener('click', salvaCampioni);
+    var cSalva = el.querySelector('#controllo-salva');
+    if (cSalva) cSalva.addEventListener('click', salvaControlli);
   }
 
   function salvaCampioni() {
@@ -1914,6 +1923,22 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
       stato('\u2705 Campioni firma salvati.');
       renderCampioni();
       if (document.getElementById('dati-azienda-slot')) renderDatiAzienda();
+    }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true); });
+  }
+
+  function salvaControlli() {
+    var piva = document.getElementById('controllo-piva');
+    var vies = document.getElementById('controllo-vies');
+    var payload = { controllo: { piva: !!(piva && piva.checked), vies: !!(vies && vies.checked) } };
+    stato('\u23f3 Salvo i controlli\u2026');
+    richiedi('/api/app/gestione/impostazioni/campioni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Salvataggio non riuscito');
+      if (data.controllo && typeof data.controllo === 'object') controlloAzienda = data.controllo;
+      stato('\u2705 Controlli salvati.');
     }); }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true); });
   }
 

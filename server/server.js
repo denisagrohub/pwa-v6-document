@@ -1036,7 +1036,7 @@ async function handleGestioneInvitiArrivo(req, res) {
       const doc = inviteStore.get(r.jti);
       if (doc && doc.bytes) {
         try {
-          r.controlli = await controlliPdf.controllaDocumento(doc.bytes, r.mittente ? timbroDatiDi(r.mittente) : null);
+          r.controlli = await controlliPdf.controllaDocumento(doc.bytes, r.mittente ? timbroDatiDi(r.mittente) : null, { controllo: controlloDi(email) });
         } catch (_) { /* mai bloccare l'elenco */ }
       }
     }
@@ -1082,7 +1082,7 @@ async function handleGestioneControllaPdf(req, res) {
     return sendJson(res, 400, { ok: false, error: 'PDF troppo grande per il controllo (limite 15 MB)' });
   }
   try {
-    const controlli = await controlliPdf.controllaDocumento(bytes, timbroDatiDi(emailAzienda(req)));
+    const controlli = await controlliPdf.controllaDocumento(bytes, timbroDatiDi(emailAzienda(req)), { controllo: controlloDi(emailAzienda(req)) });
     return sendJson(res, 200, { ok: true, controlli });
   } catch (err) {
     return sendJson(res, 200, { ok: true, controlli: { esito: 'non-controllabile', messaggi: [{ livello: 'warn', testo: 'Lettura del PDF non riuscita: controllo automatico saltato. Verifica a mano.' }] } });
@@ -1256,6 +1256,7 @@ async function handleGestioneImpostazioni(req, res) {
   const daTenere = {};
   if (precedenti.campioni) daTenere.campioni = precedenti.campioni;
   if (precedenti.timbroDati) daTenere.timbroDati = precedenti.timbroDati;
+  if (precedenti.controllo) daTenere.controllo = precedenti.controllo;
   impostazioniAziende[mailAzienda] = Object.assign(
     daTenere,
     { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() }
@@ -1275,7 +1276,7 @@ async function handleGestioneCampioni(req, res) {
     return sendJson(res, 403, { ok: false, error: 'Pagina riservata alle aziende registrate: l\u2019amministrazione V6 usa la console classica' });
   }
   if (req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), timbroDati: timbroDatiDi(mailAzienda), limite: CAMPIONI_MAX_BYTES });
+    return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), timbroDati: timbroDatiDi(mailAzienda), controllo: controlloDi(mailAzienda), limite: CAMPIONI_MAX_BYTES });
   }
   let payload;
   try {
@@ -1314,10 +1315,23 @@ async function handleGestioneCampioni(req, res) {
       return sendJson(res, 400, { ok: false, error: 'timbroDati non valido: serve un oggetto di testo o null' });
     }
   }
+  if (payload && 'controllo' in payload) {
+    const c = payload.controllo;
+    if (c === null) {
+      aggiorna.controllo = null;
+    } else if (c && typeof c === 'object' && !Array.isArray(c)) {
+      const puliti = {};
+      if (typeof c.piva === 'boolean') puliti.piva = c.piva;
+      if (typeof c.vies === 'boolean') puliti.vies = c.vies;
+      aggiorna.controllo = puliti;
+    } else {
+      return sendJson(res, 400, { ok: false, error: 'controllo non valido: serve un oggetto con piva/vies booleani o null' });
+    }
+  }
   impostazioniAziende[mailAzienda] = Object.assign({}, rec, aggiorna);
   salvaImpostazioni();
   console.log('Campioni firma azienda aggiornati per ' + mailAzienda + ': ' + (Object.keys(nuovi).join(', ') || 'nessuno'));
-  return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), timbroDati: timbroDatiDi(mailAzienda) });
+  return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), timbroDati: timbroDatiDi(mailAzienda), controllo: controlloDi(mailAzienda) });
 }
 
 /* Upgrade di piano dalla dashboard azienda: l'azienda sceglie il piano, il
@@ -3905,6 +3919,15 @@ function campioniDi(email) {
     if (v) out[t] = v;
   }
   return out;
+}
+
+/* Switch dei controlli automatici sui documenti (per azienda, default ON):
+ * controllo.piva = controllo checksum/confronto della P.IVA nei PDF,
+ * controllo.vies = query al registro IVA europeo VIES. */
+function controlloDi(email) {
+  const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
+  const src = (rec.controllo && typeof rec.controllo === 'object' && !Array.isArray(rec.controllo)) ? rec.controllo : {};
+  return { piva: src.piva !== false, vies: src.vies !== false };
 }
 
 /* Dati azienda del generatore di timbro (ragione sociale, P.IVA, sede...):

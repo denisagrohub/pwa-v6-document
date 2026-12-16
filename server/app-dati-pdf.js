@@ -74,6 +74,32 @@ function distinte(valori) {
   return Array.from(new Set(valori.map((v) => String(v || '').trim()).filter(Boolean)));
 }
 
+/* VIES (VAT Information Exchange System, UE): dice se una P.IVA ESISTE ed e'
+ * attiva nel registro IVA europeo. Gratis e senza chiave, ma non restituisce
+ * la ragione sociale (tolta nel 2020 per privacy): colma il buio del checksum,
+ * che una P.IVA inventata puo' superare. Fail-open completo: rete lenta o
+ * servizio giu' -> 'non-disponibile' e nessun giudizio. Disattivabile con
+ * V6_VIES_OFF=1 (test). */
+async function verificaVies(piva, opzioni) {
+  const f = (opzioni && opzioni.fetchImpl) || (typeof fetch === 'function' ? fetch : null);
+  if (!f) return { stato: 'non-disponibile' };
+  if (!opzioni || !opzioni.fetchImpl) {
+    if (process.env.V6_VIES_OFF === '1') return { stato: 'non-disponibile' };
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    const r = await f('https://ec.europa.eu/taxation_customs/vies/rest-api/ms/IT/vat/' + encodeURIComponent(piva), { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!r.ok) return { stato: 'non-disponibile' };
+    const dati = await r.json();
+    if (dati && typeof dati.isValid === 'boolean') return { stato: dati.isValid ? 'valida' : 'non-valida' };
+    return { stato: 'non-disponibile' };
+  } catch (_) {
+    return { stato: 'non-disponibile' };
+  }
+}
+
 /* Riconoscimento dei dati azienda nel testo: P.IVA (per etichetta o prefisso
  * IT), codici fiscali, ragione sociale per etichetta. Ritorna anche la
  * validita' formale di cio' che trova. */
@@ -118,20 +144,34 @@ function nomiCompatibili(a, b) {
 /* Verifica completa: esiti formali (checksum) + coerenza con i dati registrati
  * del mittente (se la scheda "Dati azienda" e' compilata). Ritorna
  * { esito: 'ok'|'warn'|'err'|'non-controllabile', messaggi: [{livello, testo}] }. */
-function valutaDati(trovati, datiMittente) {
+function valutaDati(trovati, datiMittente, opzioni) {
   const messaggi = [];
   let livello = 'ok';
   const alza = (l) => {
     if (l === 'err' || (l === 'warn' && livello === 'ok')) livello = l;
   };
-  if (!trovati.piva.length && !trovati.cf.length && !trovati.ragione_sociale) {
+  /* Switch per azienda: controllo.piva=false spegne tutto il blocco P.IVA
+   * (checksum, confronto col mittente), controllo.vies=false le query VIES. */
+  const ctrl = (opzioni && opzioni.controllo && typeof opzioni.controllo === 'object') ? opzioni.controllo : {};
+  const pivaOn = ctrl.piva !== false;
+  const pivaEffettive = pivaOn ? trovati.piva : [];
+  if (!pivaEffettive.length && !trovati.cf.length && !trovati.ragione_sociale) {
     messaggi.push({ livello: 'warn', testo: 'Nel documento non sono stati trovati dati azienda riconoscibili (P.IVA, codice fiscale o ragione sociale): controlla a mano.' });
     alza('warn');
     return { esito: livello, messaggi };
   }
+  const vies = (opzioni && opzioni.vies && ctrl.vies !== false && typeof opzioni.vies === 'object') ? opzioni.vies : {};
+  if (pivaOn) {
   for (const p of trovati.piva) {
     if (pivaValida(p)) {
       messaggi.push({ livello: 'ok', testo: 'P.IVA ' + p + ': formalmente valida (checksum corretto).' });
+      const v = vies[p];
+      if (v && v.stato === 'valida') {
+        messaggi.push({ livello: 'ok', testo: 'P.IVA ' + p + ': risulta attiva a VIES, il registro IVA europeo.' });
+      } else if (v && v.stato === 'non-valida') {
+        messaggi.push({ livello: 'err', testo: 'P.IVA ' + p + ': NON risulta attiva a VIES (registro IVA europeo): potrebbe essere inesistente o cessata.' });
+        alza('err');
+      }
     } else {
       messaggi.push({ livello: 'err', testo: 'P.IVA ' + p + ': FORMALMENTE NON VALIDA (checksum errato): e\u2019 un segnale classico di documento contraffatto.' });
       alza('err');
@@ -141,6 +181,7 @@ function valutaDati(trovati, datiMittente) {
     messaggi.push({ livello: 'warn', testo: 'Nel documento compaiono P.IVA diverse (' + trovati.piva.join(', ') + '): verifica quale sia quella giusta.' });
     alza('warn');
   }
+  }
   for (const c of trovati.cf) {
     if (!cfValido(c)) {
       messaggi.push({ livello: 'warn', testo: 'Codice fiscale ' + c + ': formalmente non valido (checksum errato).' });
@@ -148,10 +189,10 @@ function valutaDati(trovati, datiMittente) {
     }
   }
   const mitt = datiMittente && typeof datiMittente === 'object' ? datiMittente : {};
-  if (mitt.piva && trovati.piva.length && !trovati.piva.includes(String(mitt.piva).trim())) {
+  if (pivaOn && mitt.piva && trovati.piva.length && !trovati.piva.includes(String(mitt.piva).trim())) {
     messaggi.push({ livello: 'err', testo: 'La P.IVA nel documento (' + trovati.piva.join(', ') + ') \u00e8 DIVERSA da quella registrata dall\u2019azienda mittente (' + String(mitt.piva).trim() + ').' });
     alza('err');
-  } else if (mitt.piva && trovati.piva.includes(String(mitt.piva).trim())) {
+  } else if (pivaOn && mitt.piva && trovati.piva.includes(String(mitt.piva).trim())) {
     messaggi.push({ livello: 'ok', testo: 'P.IVA coerente con i dati registrati dall\u2019azienda mittente.' });
   }
   if (mitt.ragione_sociale && trovati.ragione_sociale && !nomiCompatibili(trovati.ragione_sociale, mitt.ragione_sociale)) {
@@ -168,14 +209,23 @@ function valutaDati(trovati, datiMittente) {
   return { esito: livello, messaggi };
 }
 
-/* Orchestrazione: estrazione + riconoscimento + verifica. Mai un throw. */
-async function controllaDocumento(bytes, datiMittente) {
+/* Orchestrazione: estrazione + riconoscimento + verifica, con query VIES per
+ * le P.IVA formalmente valide (max 2, in serie, 4s l'una). Mai un throw. */
+async function controllaDocumento(bytes, datiMittente, opzioni) {
   try {
     const testo = await estraiTestoPdf(bytes, { pagine: 3 });
     if (!String(testo).trim()) {
       return { esito: 'non-controllabile', messaggi: [{ livello: 'warn', testo: 'Il PDF non ha un layer di testo (probabile scansione): il controllo automatico non puo\u2019 leggere i dati. Verifica a mano.' }] };
     }
-    return valutaDati(trovaDatiAzienda(testo), datiMittente);
+    const trovati = trovaDatiAzienda(testo);
+    const ctrl = (opzioni && opzioni.controllo && typeof opzioni.controllo === 'object') ? opzioni.controllo : {};
+    const vies = {};
+    if (ctrl.piva !== false && ctrl.vies !== false && process.env.V6_VIES_OFF !== '1') {
+      for (const p of trovati.piva.filter((x) => pivaValida(x)).slice(0, 2)) {
+        vies[p] = await verificaVies(p, opzioni);
+      }
+    }
+    return valutaDati(trovati, datiMittente, { vies, controllo: ctrl });
   } catch (err) {
     return { esito: 'non-controllabile', messaggi: [{ livello: 'warn', testo: 'Lettura del PDF non riuscita: controllo automatico saltato. Verifica a mano.' }] };
   }
@@ -184,6 +234,7 @@ async function controllaDocumento(bytes, datiMittente) {
 module.exports = {
   pivaValida,
   cfValido,
+  verificaVies,
   estraiTestoPdf,
   trovaDatiAzienda,
   valutaDati,
