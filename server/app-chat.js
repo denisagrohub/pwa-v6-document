@@ -1007,6 +1007,30 @@ async function preparaComunicazioni(env, utente, ruolo) {
   return stanza.id;
 }
 
+/* Room-avvisi personale: messaggi del bot a UN solo utente (potere di firma
+ * e altri avvisi riservati). Alias per localpart: una room per persona,
+ * creata al primo avviso, invito idempotente. Mai bloccante: chi chiama
+ * decide il fail-open. */
+const PREFISSO_AVVISI = 'v6chat-avvisi-';
+async function avvisaAgente(env, utente, testo) {
+  if (!env.V6CHAT_BOT_TOKEN) return { ok: false, motivo: 'bot' };
+  const mxid = normalizzaUtente(utente);
+  if (!mxid.startsWith('@') || !mxid.includes(':')) return { ok: false, motivo: 'utente' };
+  const stanza = await trovaOraCreaStanza(env, PREFISSO_AVVISI + localpartDi(mxid), {
+    name: 'Avvisi da V6 Chat',
+    topic: 'Messaggi riservati del bot per te',
+    preset: 'private_chat',
+    visibility: 'private',
+    power_level_content_override: { users_default: 0, events_default: 0, state_default: 50, invite: 50 }
+  });
+  if (!stanza || !stanza.id) return { ok: false, motivo: 'stanza' };
+  if (!(await utenteMembro(env, stanza.id, mxid))) {
+    await invitaEEntra(env, stanza.id, mxid).catch(() => null);
+  }
+  const inviato = await inviaMessaggio(env, stanza.id, testo);
+  return { ok: !!inviato, stanza: stanza.id };
+}
+
 /* ------------------------------------------------------------------ */
 /* Sicurezza: audit di sicurezza e nuovi dispositivi                   */
 /* ------------------------------------------------------------------ */
@@ -1444,6 +1468,7 @@ module.exports = {
   rispostaAiutoTesto,
   rispondiAiuto,
   preparaComunicazioni,
+  avvisaAgente,
   ALIAS_COMUNICAZIONI,
   TIPO_EVENTO_AUDIT,
   scriviAudit,

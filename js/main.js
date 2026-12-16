@@ -19,6 +19,7 @@ function bind() {
   $('gest-login-btn').addEventListener('click', loginGestione);
   $('gest-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') loginGestione(); });
   $('gest-tab-dashboard').addEventListener('click', () => setGestTab('dashboard'));
+  $('gest-tab-agenti').addEventListener('click', () => setGestTab('agenti'));
   $('gest-tab-modelli').addEventListener('click', () => setGestTab('modelli'));
   $('gest-tab-documenti').addEventListener('click', () => setGestTab('documenti'));
   $('gest-tab-osservabilita').addEventListener('click', () => setGestTab('osservabilita'));
@@ -30,6 +31,7 @@ function bind() {
     uploadModello(f);
   });
   $('gest-refresh').addEventListener('click', refreshGestione);
+  $('gest-refresh-agenti').addEventListener('click', refreshGestione);
   $('gest-refresh2').addEventListener('click', refreshGestione);
   $('gest-refresh3').addEventListener('click', refreshGestione);
   $('gest-logout').addEventListener('click', logoutGestione);

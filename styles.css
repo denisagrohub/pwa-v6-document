@@ -1143,3 +1143,21 @@ input[type="color"] {
 }
 
 .gest-badge-err { background: #fee2e2; color: #b91c1c; }
+
+/* Agenti con potere di firma (firma da V6 Chat): righe di verifica email. */
+.gest-agenti-verifica {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.gest-agenti-verifica input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+  border-radius: 8px;
+  font: inherit;
+}
