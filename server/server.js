@@ -37,6 +37,7 @@ const VERSIONE_SERVIZIO = require('./package.json').version;
 const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 const mirror = require('./store-mirror.js');
+const backupMod = require('./store-backup.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -5605,7 +5606,8 @@ const server = http.createServer((req, res) => {
       emaillogin: !!(APP_LOGIN_EMAIL && EMAIL_READY),
       chat: !!process.env.V6CHAT_BOT_TOKEN,
       google: chatMod.googleConfigurato(process.env),
-      ai: !!(process.env.GROQ_API_KEY || process.env.MISTRAL_API_KEY)
+      ai: !!(process.env.GROQ_API_KEY || process.env.MISTRAL_API_KEY),
+      mirror: mirror.riepilogo()
     });
   }
   if (req.method === 'POST' && pathname === '/api/send') {
@@ -6035,6 +6037,15 @@ function ricaricaDatiDopoMirror() {
    * file: dopo l'idratazione vanno ricaricati, altrimenti su Render i dati
    * del bucket resterebbero nei file senza mai entrare nei negozi. */
   ricaricaDatiDopoMirror();
+  /* Snapshot giornaliero di backup (se il mirror e' configurato): uno al
+   * boot se l'ultimo e' vecchio, poi un controllo ogni ora. Fire-and-forget:
+   * uno snapshot lento non ritarda l'avvio. */
+  if (mirror.attivo()) {
+    void backupMod.snapshotSeNecessario().then((e) => {
+      if (e && e.ok) console.log('Snapshot di backup: ' + e.nome + ' (' + e.file + ' file, ' + Math.round(e.byte / 1024) + ' KB gzip)');
+    }).catch((err) => console.error('Snapshot di backup fallito:', err && err.message ? err.message : err));
+    setInterval(() => { void backupMod.snapshotSeNecessario().catch(() => {}); }, 60 * 60 * 1000).unref();
+  }
   server.listen(PORT, () => {
     console.log(`PDF Compilatore server attivo su http://localhost:${PORT}`);
   });

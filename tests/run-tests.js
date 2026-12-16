@@ -2678,6 +2678,56 @@ const mirrorAsync = (async () => {
   ok(esitoMorto.errori === 1 && esitoMorto.motivi.length >= 1, 'mirror: idratazione su bucket irraggiungibile conta 1 errore con motivo');
   process.env.V6_MIRROR_URL = urlBuona;
 
+  /* ---------- Versioni anti-corruzione, snapshot, integrita' ---------- */
+  const backupMod = require('../server/store-backup.js');
+  const zlibMod = require('zlib');
+  const maxPre = process.env.V6_MIRROR_VERSIONI_MAX;
+  process.env.V6_MIRROR_VERSIONI_MAX = '3';
+  for (let i = 0; i < 4; i++) {
+    persist.salvaJsonAtomico('v6-test-versioni.json', { giro: i });
+    await mirror.attesa();
+  }
+  const sweepV = await mirror.sweepVersioni();
+  const versioniRimaste = [...oggetti.keys()].filter((n) => n.startsWith('v6ver-v6-test-versioni.json.'));
+  ok(sweepV && sweepV.cancellati >= 1 && versioniRimaste.length === 3, 'backup: retention versioni tiene le ultime 3 su 4 scritture dello store');
+
+  const snap = await backupMod.creaSnapshot();
+  const nomeSnap = [...oggetti.keys()].find((n) => n.startsWith('v6snap-'));
+  ok(snap.ok && !!nomeSnap, 'backup: snapshot giornaliero caricato sul bucket');
+  const manifest = JSON.parse(zlibMod.gunzipSync(oggetti.get(nomeSnap)).toString('utf8'));
+  const entry = manifest.file.find((f) => f.nome === 'v6-test-versioni.json');
+  const shaVero = require('crypto').createHash('sha256').update(oggetti.get('v6-test-versioni.json')).digest('hex');
+  ok(manifest.servizio === 'v6-sign' && !!entry && entry.sha256 === shaVero, 'backup: lo snapshot porta il manifest con gli hash giusti');
+
+  const maxSnapPre = process.env.V6_SNAPSHOT_MAX;
+  process.env.V6_SNAPSHOT_MAX = '2';
+  await new Promise((r) => setTimeout(r, 5));
+  await backupMod.creaSnapshot();
+  await new Promise((r) => setTimeout(r, 5));
+  await backupMod.creaSnapshot();
+  const snapRimasti = [...oggetti.keys()].filter((n) => n.startsWith('v6snap-')).length;
+  ok(snapRimasti <= 2, 'backup: retention snapshot tiene al massimo V6_SNAPSHOT_MAX (' + snapRimasti + ')');
+
+  /* Integrita' all'idratazione (Fase 2): un file corrotto nel bucket viene
+   * scartato con motivo invece di entrare nel server vivo. */
+  oggetti.set('v6-corrotto.json', Buffer.from('{ questo non e json'));
+  oggetti.set('v6-cifrato-rotto.json', Buffer.concat([Buffer.from('V6ENC1'), Buffer.from('iv-finto-12byte!!'), Buffer.from('tag-finto-16byte!!!'), Buffer.from('body')]));
+  const dirRipristino = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-ripristino-test-'));
+  const esitoRip = await mirror.idrata(dirRipristino);
+  ok(esitoRip.motivi.some((m) => /v6-corrotto\.json/.test(m)) && !fs.existsSync(path.join(dirRipristino, 'v6-corrotto.json')),
+    'backup: un JSON corrotto nel bucket viene scartato con motivo');
+  ok(!fs.existsSync(path.join(dirRipristino, 'v6-cifrato-rotto.json')),
+    'backup: un blob cifrato illeggibile viene scartato');
+  ok(esitoRip.scartati === 2, 'backup: l\u2019idratazione conta i file scartati');
+  fs.rmSync(dirRipristino, { recursive: true, force: true });
+
+  const rp = mirror.riepilogo();
+  ok(rp.attivo === true && typeof rp.uploadOk === 'number' && rp.versioni === true && 'erroriUltimaOra' in rp,
+    'backup: riepilogo mirror pronto per /api/health');
+
+  if (maxPre === undefined) delete process.env.V6_MIRROR_VERSIONI_MAX; else process.env.V6_MIRROR_VERSIONI_MAX = maxPre;
+  if (maxSnapPre === undefined) delete process.env.V6_SNAPSHOT_MAX; else process.env.V6_SNAPSHOT_MAX = maxSnapPre;
+
   /* Env rimosse: il mirror torna inattivo (nessuna chiamata al finto bucket). */
   if (encPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encPre;
   if (dirPre === undefined) delete process.env.V6_DATA_DIR; else process.env.V6_DATA_DIR = dirPre;

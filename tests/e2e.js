@@ -85,6 +85,8 @@ function assert(cond, msg) {
   /* [A] Server su */
   const health = await req('GET', '/api/health');
   assert(health.status === 200 && health.json().ok, 'server su e health ok');
+  assert(health.json().mirror && typeof health.json().mirror.attivo === 'boolean' && 'erroriUltimaOra' in health.json().mirror,
+    'health espone il riepilogo del mirror (durabilita osservabile)');
 
   /* [A2] Sicurezza P1: header su tutte le risposte. */
   const home = await req('GET', '/');
