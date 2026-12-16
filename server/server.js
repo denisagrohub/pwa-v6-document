@@ -3409,12 +3409,41 @@ async function handleInviteEvent(req, res) {
     signed_at: san.signed_at || invite.utcTimestamp(Date.now()),
     signed_sha256: san.signed_sha256
   };
+  /* Firma aperta da V6 Chat: il certificato riporta il canale, l'identita'
+   * chat e l'azienda per cui si firma. I campi entrano nell'hash di catena
+   * (JSON dell'evento) e restano retrocompatibili. */
+  if (p.chat) {
+    ev.via = 'v6chat';
+    if (p.chat.mxid) ev.mxid = p.chat.mxid;
+    if (p.chat.azienda) ev.azienda = p.chat.azienda;
+  }
   if (attestation) ev.auth = attestation;
   const n = eventStore.append(p.doc, ev, p.exp);
   if (n === null) {
     return sendJson(res, 429, { ok: false, error: 'Troppi eventi per questo documento (max ' + invite.EVENTS_MAX_PER_DOC + ')' });
   }
   console.log(`Evento di firma #${n} registrato su ${p.name} (${ip})`);
+  /* Stato firma in chat: il bot annuncia nella room di origine e l'azienda
+   * riceve l'email. Fail-open: la notifica non tocca la firma. */
+  if (p.chat && p.chat.room) {
+    const nomeFirmatario = p.chat.mxid ? chatMod.nomePersonaDaMxid(p.chat.mxid) : p.to;
+    debriefMod.inviaMessaggioBot(process.env, CHAT_HOMESERVER, p.chat.room, {
+      msgtype: 'm.text',
+      body: '\u2705 ' + (p.name || 'Documento') + ' firmato da ' + nomeFirmatario + ' (' + (p.chat.azienda ? 'per ' + p.chat.azienda : 'via V6 Chat') + ').'
+    }).catch(() => null);
+    if (EMAIL_READY && p.chat.azienda) {
+      const regAzienda = saasRegistrazioni.list().find((r) => r.stato === 'attiva'
+        && String(r.azienda || '').trim().toLowerCase() === String(p.chat.azienda).trim().toLowerCase());
+      if (regAzienda && regAzienda.email) {
+        sendEmail({
+          from: SMTP_FROM,
+          to: regAzienda.email,
+          subject: 'Documento firmato: ' + (p.name || 'documento') + ' \u2014 V6 Sign',
+          text: nomeFirmatario + ' ha firmato "' + (p.name || 'documento') + '"' + (p.chat.azienda ? ' per ' + p.chat.azienda : '') + '.\n\nV6 Sign'
+        }).catch(() => null);
+      }
+    }
+  }
   return sendJson(res, 200, { ok: true, n, events: eventStore.list(p.doc) });
 }
 
@@ -5595,7 +5624,8 @@ async function handleDebriefFirma(req, res) {
       fields: ['firma'],
       days: 5,
       seq: i + 1,
-      signers: firmatari.length
+      signers: firmatari.length,
+      chat: { room: payload.roomId, mxid: f.utente, azienda: gate.azienda }
     })
   );
   for (const m of mintati) {
