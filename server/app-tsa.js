@@ -75,15 +75,34 @@ function leggiStatus(resp) {
   }
 }
 
-function urlTsa() {
-  return String(process.env.V6_TSA_URL || '').trim();
+/* Config effettiva: env di prima (canale primario, idratata all'avvio con i
+ * valori salvati dal pannello del gestore), poi l'override passato dal
+ * chiamante — serve ai worker, che nascono con una COPIA delle env e non
+ * vedrebbero un cambiamento fatto a runtime dal pannello. */
+function urlTsa(cfg) {
+  const env = String(process.env.V6_TSA_URL || '').trim();
+  if (env) return env;
+  const c = cfg && String(cfg.url || '').trim();
+  return c || '';
+}
+
+/* TSA qualificata: l'env V6_TSA_QUALIFICATA dichiara che l'URL configurato
+ * appartiene a un prestatore di servizi fiduciari qualificato (QTST, elenco
+ * eIDAS Trust List). Con il flag il certificato di firma riporta "data certa
+ * legale" (art. 41 eIDAS) invece del piu' cauto "ancoraggio verificabile":
+ * e' una dichiarazione del gestore del servizio, il token resta quello che
+ * la TSA ha emesso. */
+function qualificata(cfg) {
+  const env = String(process.env.V6_TSA_QUALIFICATA || '').trim().toLowerCase();
+  if (env) return env === '1' || env === 'true' || env === 'si' || env === 's\u00ec';
+  return !!(cfg && cfg.qualificata);
 }
 
 /* Richiesta best-effort: ritorna { ok, tsr, tsaUrl } oppure { ok:false,
  * reason }. Host locale via http (test), resto https; host bloccati come per
  * i webhook: nessun indirizzo privato fuori dal loopback di test. */
-function richiediTimestamp(dataBytes, fetchMod) {
-  const url = urlTsa();
+function richiediTimestamp(dataBytes, fetchMod, cfg) {
+  const url = urlTsa(cfg);
   if (!url) return Promise.resolve({ ok: false, reason: 'non-configurato' });
   let target;
   try { target = new URL(url); } catch (_) { return Promise.resolve({ ok: false, reason: 'url' }); }
@@ -153,4 +172,4 @@ function verificaTsr(tsr, dataBytes) {
   }
 }
 
-module.exports = { costruisciRichiesta, leggiStatus, richiediTimestamp, verificaTsr, urlTsa, SHA256_OID };
+module.exports = { costruisciRichiesta, leggiStatus, richiediTimestamp, verificaTsr, urlTsa, qualificata, SHA256_OID };

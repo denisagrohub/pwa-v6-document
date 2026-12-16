@@ -2784,6 +2784,74 @@ const certificatoAsync = (async () => {
   });
   ok(doc2.getPageCount() === 2 && /^V6S-/.test(esito2.cid), 'certificato finale: con revisione e timestamp TSA');
 
+  /* TSA qualificata: il flag (env V6_TSA_QUALIFICATA) arriva al certificato
+   * che cambia pill e qualificazione; senza flag resta la dicitura cauta. */
+  const tsaQ = require('../server/app-tsa.js');
+  const qPrec = process.env.V6_TSA_QUALIFICATA;
+  /* Il testo del PDF vive nei content stream Flate: la ricerca va fatta sui
+   * stream gonfiati, non sui byte grezzi. */
+  const zlibCert = require('zlib');
+  function testoCertificato(bytesPdf) {
+    const raw = bytesPdf.toString('latin1');
+    let testo = '';
+    for (const m of raw.matchAll(/stream\r?\n/g)) {
+      const start = m.index + m[0].length;
+      const end = raw.indexOf('endstream', start);
+      if (end < 0) continue;
+      try {
+        const stream = zlibCert.inflateSync(Buffer.from(raw.slice(start, end), 'latin1')).toString('latin1');
+        testo += stream;
+        /* pdf-lib incita le stringhe testo in esadecimale (<4D41...> Tj). */
+        for (const h of stream.matchAll(/<([0-9A-Fa-f]+)>\s*Tj/g)) {
+          testo += Buffer.from(h[1], 'hex').toString('latin1');
+        }
+      } catch (_) { /* stream binario non-deflate */ }
+    }
+    return testo;
+  }
+  process.env.V6_TSA_QUALIFICATA = '1';
+  ok(tsaQ.qualificata() === true, 'tsa: qualificata() true con V6_TSA_QUALIFICATA=1');
+  const docQ = await pdfLib.PDFDocument.create();
+  docQ.addPage([595.28, 841.89]);
+  const esitoQ = await certificato.aggiungiPaginaCertificato({
+    doc: docQ, pdfLib, docName: 'tsa-qualificata.pdf', codice: '',
+    signedSha: sha, eventi: [], tsaInfo: { tsaUrl: 'https://tsa-qualificata.example' },
+    tsaNota: { tipo: 'ottenuto', tsaUrl: 'https://tsa-qualificata.example', qualificata: true }
+  });
+  const rawQ = testoCertificato(Buffer.from(await docQ.save()));
+  ok(/^V6S-/.test(esitoQ.cid) && rawQ.includes('QUALIFICATA') && rawQ.includes('ART. 41 EIDAS'), 'certificato: pill "MARCA TEMPORALE QUALIFICATA - ART. 41 EIDAS" con tsaNota.qualificata');
+  ok(rawQ.includes('data certa legale (art. 41 eIDAS)'), 'certificato: sezione ancoraggio con qualificazione QTST');
+  process.env.V6_TSA_QUALIFICATA = '';
+  ok(tsaQ.qualificata() === false, 'tsa: qualificata() false senza flag');
+  const docQ2 = await pdfLib.PDFDocument.create();
+  docQ2.addPage([595.28, 841.89]);
+  await certificato.aggiungiPaginaCertificato({
+    doc: docQ2, pdfLib, docName: 'tsa-semplice.pdf', codice: '',
+    signedSha: sha, eventi: [], tsaInfo: { tsaUrl: 'https://freetsa.org/tsr' },
+    tsaNota: { tipo: 'ottenuto', tsaUrl: 'https://freetsa.org/tsr', qualificata: false }
+  });
+  const rawQ2 = testoCertificato(Buffer.from(await docQ2.save()));
+  ok(rawQ2.includes('MARCA TEMPORALE OTTENUTA') && !rawQ2.includes('ART. 41 EIDAS'), 'certificato: pill normale senza il flag');
+  if (qPrec === undefined) delete process.env.V6_TSA_QUALIFICATA; else process.env.V6_TSA_QUALIFICATA = qPrec;
+
+  /* TSA via config runtime: il pannello del gestore scrive le env del processo
+   * ma i worker nascono con una copia — per loro il valore viaggia nel job
+   * (cfg). L'env resta primaria: senza cfg si usa quella, con cfg solo se
+   * l'env non c'e'. */
+  const uPrec = process.env.V6_TSA_URL;
+  const qPrec2 = process.env.V6_TSA_QUALIFICATA;
+  delete process.env.V6_TSA_URL;
+  delete process.env.V6_TSA_QUALIFICATA;
+  ok(tsaQ.urlTsa() === '', 'tsa: urlTsa() vuota senza env e senza cfg');
+  ok(tsaQ.urlTsa({ url: 'https://tsa-pannello.example' }) === 'https://tsa-pannello.example', 'tsa: urlTsa() usa la cfg del pannello senza env');
+  ok(tsaQ.qualificata() === false && tsaQ.qualificata({ qualificata: true }) === true, 'tsa: qualificata() segue il flag della cfg senza env');
+  process.env.V6_TSA_URL = 'https://env-primaria.example';
+  process.env.V6_TSA_QUALIFICATA = '1';
+  ok(tsaQ.urlTsa({ url: 'https://tsa-pannello.example' }) === 'https://env-primaria.example', 'tsa: l\'env V6_TSA_URL resta primaria sulla cfg');
+  ok(tsaQ.qualificata({ qualificata: false }) === true, 'tsa: l\'env V6_TSA_QUALIFICATA resta primaria sulla cfg');
+  if (uPrec === undefined) delete process.env.V6_TSA_URL; else process.env.V6_TSA_URL = uPrec;
+  if (qPrec2 === undefined) delete process.env.V6_TSA_QUALIFICATA; else process.env.V6_TSA_QUALIFICATA = qPrec2;
+
   /* QR vero: la matrice disegnata nel PDF deve essere ESATTAMENTE la codifica
    * del payload (cid + radice del certificato), rigenerata qui con l'encoder
    * e confrontata rettangolo per rettangolo col contenuto decompresso del

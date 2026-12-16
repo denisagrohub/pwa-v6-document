@@ -78,12 +78,12 @@ const certificatoPagina = require('./certificato-pagina.js');
       parentPort.postMessage({ id: job.id, ok: true, esito: { outBytes: outBytesFes, fes: true } });
       return;
     }
-    if (tsa.urlTsa()) {
+    if (tsa.urlTsa(job.tsaCfg)) {
       try {
-        const t = await tsa.richiediTimestamp(finalBytes);
+        const t = await tsa.richiediTimestamp(finalBytes, null, job.tsaCfg);
         if (t.ok) {
           tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
-          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl };
+          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata(job.tsaCfg) };
         } else {
           tsaNota = { tipo: 'rifiutato', motivo: t.reason };
         }

@@ -874,6 +874,7 @@
     wizardCampi = [];
     wizardCodiceSuggerito = '';
     $('wizard').classList.remove('nascosto');
+    void caricaIdentitaAttiva();
     var corpo = $('wizard-corpo');
     corpo.innerHTML = '<p class="vuoto">⏳ ' + (modello ? 'Carico "' + esc(modello.name) + '" e leggo i campi del PDF…' : 'Scegli o trascina un PDF…') + '</p>';
     var prepara = function (bytes, nome) {
@@ -979,6 +980,17 @@
   var assegnaCampo = [];
   var wizardFirme = [];
 
+  /* Disponibilità della verifica d'identità (SPID/CIE) sul server: una sola
+   * chiamata per apertura wizard; se il connettore non è configurato le
+   * checkbox spariscono e resta solo l'avviso. */
+  var identitaAttiva = false;
+  function caricaIdentitaAttiva() {
+    return richiedi('/api/app/gestione/identita').then(leggiJson).then(function (r) {
+      identitaAttiva = !!r.attiva;
+      ridisegnaParti();
+    }).catch(function () { identitaAttiva = false; });
+  }
+
   function numeroParti() { return partiWizard.length; }
 
   function partiIniziali() {
@@ -1044,6 +1056,9 @@
     partiWizard.forEach(function (p, i) {
       var box = document.createElement('div');
       box.className = 'parte-box';
+      var rigaIdentita = identitaAttiva
+        ? '<label style="margin-top:6px"><input type="checkbox" data-identita="' + i + '"' + (p.identita ? ' checked' : '') + '> 🪪 Verifica identità SPID/CIE (la parte deve autenticarsi con SPID o CIE prima di firmare: firma avanzata)</label>'
+        : '<p class="avviso-e2e" style="margin-top:6px">🪪 Verifica identità SPID/CIE non attiva sul server: chiedi a V6 Impresa di configurarla (env SPID_OIDC_*).</p>';
       box.innerHTML =
         '<div class="titolo-parte"><strong>Parte ' + (i + 1) + (i === 0 ? ' — apre la firma' : (i === partiWizard.length - 1 ? ' — chiude la firma' : '')) + '</strong>' +
         '<label><input type="checkbox" data-io="' + i + '"' + (p.io ? ' checked' : '') + '> Sono io (email aziendale)</label>' +
@@ -1052,7 +1067,8 @@
           ? '<p class="avviso-e2e">La tua azienda riceverà questo invito.</p>'
           : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">' +
             '<div class="hint-dest" data-hint="' + i + '"></div>') +
-        '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>';
+        '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>' +
+        rigaIdentita;
       contenitore.appendChild(box);
     });
     contenitore.querySelectorAll('[data-io]').forEach(function (cb) {
@@ -1071,6 +1087,9 @@
     });
     contenitore.querySelectorAll('[data-firma]').forEach(function (cb) {
       cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-firma'))].firma = cb.checked; });
+    });
+    contenitore.querySelectorAll('[data-identita]').forEach(function (cb) {
+      cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-identita'))].identita = cb.checked; });
     });
     contenitore.querySelectorAll('[data-rimuovi]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -1347,7 +1366,7 @@
       wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c.nome); });
       var firme = wizardFirme.filter(function (f) { return f.parte === i; })
         .map(function (f) { return { p: f.pag, x: f.x, y: f.y, w: f.w, h: f.h }; });
-      return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi, firme: firme };
+      return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi, firme: firme, identita: identitaAttiva ? !!p.identita : false };
     });
     var problema = '';
     if (!wizardPdfBase64) problema = 'PDF non caricato';
@@ -2508,6 +2527,9 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
       '<button class="btn mini" id="sys-salva" type="button" style="margin-top:10px">💾 Salva preferenze</button></div></div>' +
       '<div class="riga"><div class="principale"><strong>🧱 Configurazione strutturale (sola lettura)</strong>' + righeConf +
       '<span class="dettaglio"><strong>Piani:</strong> ' + pianiTxt + '</span></div></div>' +
+      '<div class="riga"><div class="principale"><strong>🪪 Connettore identità (SPID/CIE) e TSA</strong>' +
+      '<span class="dettaglio">Configurazione runtime senza redeploy: le variabili d\u2019ambiente su Render vincono quando presenti; qui puoi impostarle o sostituirle. Il client secret e la CA PEM sono write-only: si scrivono, non vengono mai mostrati. Ogni modifica richiede il codice dell\u2019autenticatore e finisce nell\u2019audit.</span>' +
+      '<div id="box-connettore" style="margin-top:10px"><span class="dettaglio">Carico…</span></div></div></div>' +
       '<div class="riga"><div class="principale"><strong>🛡️ Audit di sistema</strong>' +
       '<span class="dettaglio" id="audit-stato" role="status" aria-live="polite">Verifico la catena…</span>' +
       '<span class="dettaglio" id="audit-ultime" style="display:block;margin-top:6px"></span></div></div>' +
@@ -2520,6 +2542,76 @@ v6Conferma('Rimuovere il modello?', '"' + (m.name || 'modello') + '" verr\u00e0 
     $('sys-revoca').addEventListener('click', revocaSessioni);
     caricaTotp('totp-widget');
     caricaAudit();
+    caricaConnettore();
+  }
+
+  /* Pannello del connettore identità (SPID/CIE) e TSA: i valori effettivi
+   * arrivano dal GET (fonte env o pannello), il secret e la CA PEM restano
+   * write-only. Il salvataggio è gated dal TOTP del gestore quando attivo. */
+  function caricaConnettore() {
+    var box = $('box-connettore');
+    if (!box) return;
+    richiedi('/api/app/gestione/connettore').then(leggiJson).then(function (r) {
+      if (!r.ok) { box.innerHTML = '<span class="dettaglio">Configurazione non disponibile.</span>'; return; }
+      var ck = r.connettore || {}, tk = r.tsa || {};
+      function campo(id, etichetta, c, segreto) {
+        var font = c && c.fonte ? ' <span class="dettaglio">[' + (c.fonte === 'env' ? 'da Render' : 'dal pannello') + ']</span>' : '';
+        var inp = segreto
+          ? '<input id="' + id + '" type="password" placeholder="' + (c && c.configurato ? '●●● configurato (lascia vuoto per non cambiarlo)' : 'non configurato') + '" style="width:100%;max-width:520px">'
+          : '<input id="' + id + '" type="text" value="' + esc((c && c.valore) || '') + '" style="width:100%;max-width:520px">';
+        return '<label style="display:block;margin-top:6px">' + etichetta + font + '<br>' + inp + '</label>';
+      }
+      box.innerHTML =
+        '<span class="dettaglio"><strong>Stato:</strong> identità ' + (r.attiva ? '✅ attiva' : '⛔ non attiva') +
+        ' · TSA ' + (r.tsaAttiva ? '✅ configurata' : '⛔ non configurata') +
+        (r.tsaAttiva && r.tsaQualificata ? ' · 🟢 QUALIFICATA' : '') + '</span>' +
+        campo('cn-issuer', 'Issuer OIDC (SPID/CIE Id)', ck.issuer) +
+        campo('cn-client-id', 'Client ID', ck.clientId) +
+        campo('cn-client-secret', 'Client secret', ck.clientSecret, true) +
+        campo('cn-redirect', 'Redirect URI (come registrato presso l\u2019IdP)', ck.redirectUri) +
+        campo('cn-jwks', 'JWKS URI (vuoto = issuer/jwks)', ck.jwksUri) +
+        campo('cn-acr', 'acr_values (vuoto per CIE Id)', ck.acrValues) +
+        '<label style="display:block;margin-top:6px">Schema inciso nel certificato<br>' +
+        '<select id="cn-schema" style="padding:6px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo)">' +
+        '<option value="SPID"' + ((ck.schema && ck.schema.valore) === 'SPID' ? ' selected' : '') + '>SPID</option>' +
+        '<option value="CIE"' + ((ck.schema && ck.schema.valore) === 'CIE' ? ' selected' : '') + '>CIE</option></select></label>' +
+        campo('cn-tsa-url', 'URL TSA (RFC 3161)', tk.url) +
+        campo('cn-tsa-ca', 'CA della TSA (PEM, per la verifica del token)', tk.caPem, true) +
+        '<label style="display:block;margin-top:6px"><input type="checkbox" id="cn-tsa-q"' + (r.tsaQualificata ? ' checked' : '') + '> TSA qualificata (QTST): il certificato riporterà "DATA CERTA (ART. 41 eIDAS)"</label>' +
+        (r.totp ? '<label style="display:block;margin-top:6px">Codice authenticator (TOTP)<br><input id="cn-totp" type="text" inputmode="numeric" autocomplete="one-time-code" style="width:140px"></label>' : '') +
+        '<button class="btn mini" id="cn-salva" type="button" style="margin-top:10px">💾 Salva connettore</button> <span class="dettaglio" id="cn-esito" role="status"></span>';
+      $('cn-salva').addEventListener('click', salvaConnettore);
+    }).catch(function (err) {
+      if (box) box.innerHTML = '<span class="dettaglio">Configurazione non disponibile (' + esc(err.message) + ').</span>';
+    });
+  }
+
+  function salvaConnettore() {
+    var esito = $('cn-esito');
+    esito.textContent = '⏳ Salvo…';
+    richiedi('/api/app/gestione/connettore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        issuer: $('cn-issuer').value.trim(),
+        clientId: $('cn-client-id').value.trim(),
+        clientSecret: $('cn-client-secret').value,
+        redirectUri: $('cn-redirect').value.trim(),
+        jwksUri: $('cn-jwks').value.trim(),
+        acrValues: $('cn-acr').value,
+        schema: $('cn-schema').value,
+        tsaUrl: $('cn-tsa-url').value.trim(),
+        tsaCaPem: $('cn-tsa-ca').value,
+        tsaQualificata: $('cn-tsa-q').checked,
+        totp: $('cn-totp') ? $('cn-totp').value.trim() : undefined
+      })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) { esito.textContent = '❌ ' + (data.error || 'Salvataggio non riuscito'); return; }
+      esito.textContent = '✅ Salvato e attivo subito' + (data.attiva ? ' — identità attiva' : ' — identità ancora incompleta');
+      caricaConnettore();
+    }); }).catch(function (err) {
+      esito.textContent = '❌ ' + msgUmano(err.message);
+    });
   }
 
   function caricaAudit() {
