@@ -153,6 +153,10 @@
   .finestra { background: linear-gradient(180deg, var(--navy-700), var(--navy-800)); border: 1px solid rgba(226,194,92,.35); border-radius: 16px; max-width: 760px; width: 100%; padding: 20px 22px 26px; }
   .testata-wizard { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--linea); padding-bottom: 12px; margin-bottom: 16px; }
   .parte-box { border: 1px solid var(--linea); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: rgba(7,13,26,.5); }
+  .hint-dest { margin-top: 6px; font-size: 12px; line-height: 1.5; }
+  .hint-dest:empty { margin: 0; }
+  .hint-ok { color: #22c55e; }
+  .hint-dom { color: #eab308; display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .parte-box .titolo-parte { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
   .parte-box .titolo-parte strong { color: var(--oro); }
   .parte-box label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--testo-soft); }
@@ -978,6 +982,48 @@
     ridisegnaSelettori();
   }
 
+  /* Destinatario azienda V6: mentre il mittente digita l'email, il server
+   * dice se è un'azienda registrata (riceverà l'invito nella sua dashboard,
+   * con i suoi campioni) e, se il dominio combacia ma l'indirizzo no,
+   * suggerisce gli indirizzi registrati su quel dominio. Cache per email e
+   * debounce sulla digitazione: le chiamate sono poche. */
+  var destCache = {};
+  var destTimer = {};
+  function programmaVerificaDestinatario(indice, valore) {
+    clearTimeout(destTimer[indice]);
+    destTimer[indice] = setTimeout(function () { verificaDestinatario(indice, valore); }, 400);
+  }
+  function verificaDestinatario(indice, valore) {
+    var hint = document.querySelector('[data-hint="' + indice + '"]');
+    if (!hint) return;
+    var email = String(valore || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { hint.innerHTML = ''; return; }
+    var mostra = function (r) {
+      var p = partiWizard[indice];
+      if (!p || p.email.trim().toLowerCase() !== email) return;
+      if (r.registrata) {
+        hint.innerHTML = '<span class="hint-ok">✅ ' + esc(r.nome || email) + ' è un\u2019azienda V6 registrata: riceverà l\u2019invito nella sua dashboard e firmerà con la firma e il timbro salvati.</span>';
+      } else if (r.suggerimenti && r.suggerimenti.length) {
+        hint.innerHTML = '<span class="hint-dom">💡 Azienda V6 registrata su questo dominio: ' +
+          r.suggerimenti.map(function (s) { return '<button type="button" class="btn mini" data-sugg="' + esc(s) + '">' + esc(s) + '</button>'; }).join(' ') + '</span>';
+        hint.querySelectorAll('[data-sugg]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var s = b.getAttribute('data-sugg');
+            partiWizard[indice].email = s;
+            var inp = document.querySelector('[data-email="' + indice + '"]');
+            if (inp) inp.value = s;
+            verificaDestinatario(indice, s);
+          });
+        });
+      } else hint.innerHTML = '';
+    };
+    if (destCache[email]) { mostra(destCache[email]); return; }
+    richiedi('/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent(email)).then(leggiJson).then(function (r) {
+      destCache[email] = r;
+      mostra(r);
+    }).catch(function () { /* offline: nessun suggerimento, l'invio funziona lo stesso */ });
+  }
+
   function ridisegnaParti() {
     var contenitore = $('wz-parti');
     if (!contenitore) return;
@@ -991,7 +1037,8 @@
         (partiWizard.length > 1 ? '<button class="btn mini pericolo" type="button" data-rimuovi="' + i + '">Rimuovi</button>' : '') + '</div>' +
         (p.io
           ? '<p class="avviso-e2e">La tua azienda riceverà questo invito.</p>'
-          : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">') +
+          : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">' +
+            '<div class="hint-dest" data-hint="' + i + '"></div>') +
         '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>';
       contenitore.appendChild(box);
     });
@@ -1002,7 +1049,12 @@
       });
     });
     contenitore.querySelectorAll('[data-email]').forEach(function (inp) {
-      inp.addEventListener('input', function () { partiWizard[Number(inp.getAttribute('data-email'))].email = inp.value; });
+      var indiceEmail = Number(inp.getAttribute('data-email'));
+      inp.addEventListener('input', function () {
+        partiWizard[indiceEmail].email = inp.value;
+        programmaVerificaDestinatario(indiceEmail, inp.value);
+      });
+      if (partiWizard[indiceEmail].email) programmaVerificaDestinatario(indiceEmail, partiWizard[indiceEmail].email);
     });
     contenitore.querySelectorAll('[data-firma]').forEach(function (cb) {
       cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-firma'))].firma = cb.checked; });

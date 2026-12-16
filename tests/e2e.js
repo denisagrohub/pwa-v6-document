@@ -824,6 +824,21 @@ function assert(cond, msg) {
   const verOspite = await req('POST', '/api/app/invite/verify', { token: tokCampioni });
   assert(verReg.json().registrata === true && !verOspite.json().registrata,
     'verify distingue il destinatario azienda registrata dall\u2019ospite');
+  /* Wizard: il mittente vede subito se l'email del firmatario e' un'azienda
+   * V6 registrata (variante dashboard) e, se sbaglia indirizzo sul dominio
+   * giusto, riceve i suggerimenti. */
+  const destNoAuth = await req('GET', '/api/app/gestione/verifica-destinatario?email=antonio%40azienda-e2e.it');
+  assert(destNoAuth.status === 401, 'verifica destinatario senza token -> 401');
+  const destSi = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('antonio@azienda-e2e.it'), null, tokAz);
+  assert(destSi.status === 200 && destSi.json().registrata === true && destSi.json().nome === 'Antonio srl' && destSi.json().suggerimenti.length === 0,
+    'verifica destinatario: azienda registrata riconosciuta col suo nome');
+  const destDominio = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('pippo@azienda-e2e.it'), null, tokAz);
+  assert(destDominio.status === 200 && destDominio.json().registrata === false
+    && destDominio.json().suggerimenti.includes('antonio@azienda-e2e.it'),
+    'indirizzo sbagliato sul dominio giusto: suggerito l\u2019indirizzo registrato');
+  const destFuori = await req('GET', '/api/app/gestione/verifica-destinatario?email=' + encodeURIComponent('x@nessuno-altrove.test'), null, tokAz);
+  assert(destFuori.status === 200 && destFuori.json().registrata === false && destFuori.json().suggerimenti.length === 0,
+    'dominio senza registrazioni: nessun suggerimento');
   const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
   assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);

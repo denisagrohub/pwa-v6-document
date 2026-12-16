@@ -985,6 +985,34 @@ function partnerIdsTenant(email) {
   return ids;
 }
 
+/* Il mittente digita l'email del firmatario nella wizard: questo endpoint
+ * (autenticato) dice se quella email e' un'azienda V6 registrata e, se il
+ * dominio combacia ma l'indirizzo no, suggerisce gli indirizzi registrati
+ * su quel dominio (max 5). Informazioni volute: il mittente sta gia'
+ * scrivendo quell'email e le alternative suggerite sono dello stesso dominio. */
+async function handleGestioneVerificaDestinatario(req, res) {
+  if (!accessOk(req, res)) return;
+  const q = new URL(req.url, 'http://x').searchParams;
+  const email = String(q.get('email') || '').trim().toLowerCase();
+  const dominio = email.split('@')[1] || '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !dominio) {
+    return sendJson(res, 200, { ok: true, registrata: false, nome: '', suggerimenti: [] });
+  }
+  const suggerimenti = [];
+  if (!emailRegistrata(email)) {
+    for (const r of saasRegistrazioni.list()) {
+      if (r.stato !== 'attiva') continue;
+      const mail = String(r.email || '').trim().toLowerCase();
+      if (!mail || mail === email) continue;
+      if (String(mail.split('@')[1] || '') === dominio && !suggerimenti.includes(mail)) {
+        suggerimenti.push(mail);
+        if (suggerimenti.length >= 5) break;
+      }
+    }
+  }
+  return sendJson(res, 200, { ok: true, registrata: !!emailRegistrata(email), nome: nomeAziendaDi(email), suggerimenti });
+}
+
 /* "Documenti da firmare in arrivo": gli inviti mandati a QUESTA azienda da
  * altri mittenti (l'azienda e' registrata, quindi li firma dalla dashboard
  * con i suoi campioni). Voci consumate o scadute spariscono; il token serve
@@ -5778,6 +5806,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/inviti-in-arrivo') {
     return handleGestioneInvitiArrivo(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/verifica-destinatario') {
+    return handleGestioneVerificaDestinatario(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/documenti') {
     return handleGestioneDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
