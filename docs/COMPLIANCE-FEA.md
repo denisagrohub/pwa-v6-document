@@ -67,3 +67,31 @@ della FEA). Aggiornato a dicembre 2026.
 3. Il certificato PDF è **prova**, non firma PAdES/CAdES qualificata:
    l'integrità si dimostra ricalcolando impronte e catena, non con un
    lettore PDF-CMS.
+
+## 6. Firma elettronica semplice (FES)
+
+La scala completa del prodotto è a tre livelli, la scelta del livello resta
+sempre a chi firma (o a chi invia, quando richiede l'identità):
+
+| Livello | Verifica identità | Pagina certificato | TSA | Peso probatorio |
+| --- | --- | --- | --- | --- |
+| FES (firma semplice) | no | no | no | minimo (art. 24 CAD, art. 25 eIDAS) |
+| FEA (predefinita) | opt-in | sì | sì (se configurata) | avanzato |
+| FEQ | SPID/CIE | sì | TSA qualificata (QTST) | avanzato con data certa (art. 41) |
+
+Regole della FES:
+
+- **Opt-in per azienda**: si attiva in Impostazioni → "Firma elettronica
+  semplice"; spenta di default. Solo le aziende registrate possono usarla:
+  un ospite che invia `modo: 'FES'` riceve 403.
+- **Scelta per documento**: la pagina firma mostra la casella solo se
+  l'azienda del firmatario l'ha attivata (`verify.firmaSemplice`); il server
+  riverifica l'eleggibilità al salvataggio del firmato, senza fidarsi del client.
+- **Nel documento**: niente pagina di certificato e niente timestamp; l'ultima
+  pagina porta la nota `FIRMA ELETTRONICA SEMPLICE (FES)` con l'impronta
+  SHA-256 e la data UTC, così il PDF dichiara da solo il suo livello.
+- **Fail-safe**: basta UN firmatario in modalità normale (o un requisito di
+  identità) perché il documento torni al percorso completo con certificato.
+- **Traccia sempre**: il registro eventi del server (chi, quando, impronte)
+  non si disattiva mai, nemmeno in FES: è l'unica prova che dopo non si può
+  ricostruire.
