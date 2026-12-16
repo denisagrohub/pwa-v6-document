@@ -547,6 +547,15 @@ ok(!invite.verifyInviteToken(minted.token.split('.')[0] + '.' + minted2.token.sp
 ok(!invite.verifyInviteToken(auth.signToken('segreto-di-test', 30, T0), 'segreto-di-test', T0 + 1).ok, 'token di accesso (typ v6-app) non valido come invito');
 ok(!auth.verifyToken(minted.token, 'segreto-di-test', T0 + 1).ok, 'token invito (typ v6-invite) non valido come accesso');
 
+/* Campioni firma nel token (opt-in del mittente, invito per invito). */
+const tokCamp = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, camp: true, from: '  AZIenda@Esempio.IT ' });
+const chkCamp = invite.verifyInviteToken(tokCamp.token, 'segreto-di-test');
+ok(chkCamp.ok && chkCamp.payload.camp === true && chkCamp.payload.from === 'azienda@esempio.it', 'opt-in campioni: camp+from (email normalizzata) viaggiano nel token');
+const tokNoFrom = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, camp: true });
+ok(!('camp' in invite.verifyInviteToken(tokNoFrom.token, 'segreto-di-test').payload), 'opt-in campioni senza mittente valido: nessun flag nel token');
+const tokNoCamp = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, from: 'azienda@esempio.it' });
+ok(!('camp' in invite.verifyInviteToken(tokNoCamp.token, 'segreto-di-test').payload), 'from senza opt-in: nessun flag camp nel token');
+
 let clockT = T0;
 const store = invite.createInviteStore(() => clockT);
 const pdfBytes = Buffer.from('%PDF-finto');

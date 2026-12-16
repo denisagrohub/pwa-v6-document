@@ -385,6 +385,8 @@ async function handleAppInvite(req, res) {
     return sendJson(res, 400, { ok: false, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) non attiva sul server' });
   }
   const pdfName = payload.pdfName.trim();
+  const mailMittente = soggettoEmail(req) || '';
+  const conCampioni = payload.campioni === true && mailMittente && Object.keys(campioniDi(mailMittente)).length > 0;
   const minted = invite.mintInviteToken({
     secret: APP_TOKEN_SECRET,
     doc: payload.pdfSha256.toLowerCase(),
@@ -392,6 +394,8 @@ async function handleAppInvite(req, res) {
     to: payload.email,
     fields: payload.fields,
     days: v.days,
+    camp: conCampioni ? true : undefined,
+    from: conCampioni ? mailMittente : undefined,
     requireIdentity: v.requireIdentity,
     neg: !v.negoziazione ? false : undefined,
     seq: v.seq,
@@ -525,13 +529,16 @@ async function handleChatDocumentiInvia(req, res) {
 /* Cuore condiviso dell'invio a piu' parti (chat del tavolo e dashboard
  * aziendale): un invito per parte in ordine di firma, email con avviso di
  * sequenza, archivio firmati collegato per il gate d'ordine. Parti[0] apre,
- * l'ultima chiude; con una sola parte e' il classico invito singolo. */
-async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, codice, parti, revisione }) {
+ * l'ultima chiude; con una sola parte e' il classico invito singolo.
+ * Con campioni+mittente il token porta l'opt-in dei campioni firma
+ * dell'azienda: chi riceve l'invito puo' applicarli con un clic. */
+async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: giorniRichiesti, nota, codice, parti, revisione, campioni, mittente }) {
   const nome = invite.safePdfFilename(String(nomeRichiesto || 'documento.pdf'));
   const giorni = Math.min(Math.max(Number(giorniRichiesti) || invite.INVITE_DAYS_DEFAULT, invite.INVITE_DAYS_MIN), invite.INVITE_DAYS_MAX);
   const notaSicura = String(nota || '').slice(0, invite.NOTE_MAX);
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
-  const base = { secret: APP_TOKEN_SECRET, doc: sha, name: nome, days: giorni };
+  const mailMittente = String(mittente || '').trim().toLowerCase();
+  const base = { secret: APP_TOKEN_SECRET, doc: sha, name: nome, days: giorni, camp: campioni ? true : undefined, from: mailMittente || undefined };
   const totale = parti.length;
   const inviti = parti.map((p, i) => {
     const seq = i + 1;
@@ -1125,10 +1132,55 @@ async function handleGestioneImpostazioni(req, res) {
   }
   const cons = (payload && payload.consegna) || {};
   const pdfNelWebhook = typeof cons.pdfNelWebhook === 'boolean' ? cons.pdfNelWebhook : imp.consegna.pdfNelWebhook;
-  impostazioniAziende[mailAzienda] = { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() };
+  /* Il POST riscrive il record: i campioni firma (se salvati) restano al loro
+   * posto, si cambiano solo dall'endpoint dedicato /impostazioni/campioni. */
+  const campioni = impostazioniAziende[mailAzienda] && impostazioniAziende[mailAzienda].campioni;
+  impostazioniAziende[mailAzienda] = Object.assign(
+    campioni ? { campioni } : {},
+    { nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook }, aggiornatoIl: Date.now() }
+  );
   salvaImpostazioni();
   console.log('Impostazioni azienda aggiornate per ' + mailAzienda);
   return sendJson(res, 200, { ok: true, nome, notifiche: { pdfCompletato, copie }, consegna: { pdfNelWebhook } });
+}
+
+/* Campioni firma dell'azienda (firma con un clic): firma disegnata, iniziali
+ * e timbro come PNG in base64 nelle impostazioni del tenant. GET per la
+ * dashboard (anteprime), POST per salvare o rimuovere (valore null/vuoto). */
+async function handleGestioneCampioni(req, res) {
+  if (!accessOk(req, res)) return;
+  const mailAzienda = emailAzienda(req);
+  if (!isTenant(req) || !mailAzienda) {
+    return sendJson(res, 403, { ok: false, error: 'Pagina riservata alle aziende registrate: l\u2019amministrazione V6 usa la console classica' });
+  }
+  if (req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda), limite: CAMPIONI_MAX_BYTES });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const nuovi = campioniDi(mailAzienda);
+  for (const t of CAMPIONI_TIPI) {
+    if (!payload || !(t in payload)) continue;
+    const v = payload[t];
+    if (v === null || v === '') {
+      delete nuovi[t];
+      continue;
+    }
+    const png = pngBase64Valido(v);
+    if (!png) {
+      return sendJson(res, 400, { ok: false, error: 'Immagine "' + t + '" non valida: serve un PNG fino a ' + Math.round(CAMPIONI_MAX_BYTES / 1024) + ' KB' });
+    }
+    nuovi[t] = png;
+  }
+  const rec = impostazioniAziende[mailAzienda] || {};
+  impostazioniAziende[mailAzienda] = Object.assign({}, rec, { campioni: nuovi, aggiornatoIl: Date.now() });
+  salvaImpostazioni();
+  console.log('Campioni firma azienda aggiornati per ' + mailAzienda + ': ' + (Object.keys(nuovi).join(', ') || 'nessuno'));
+  return sendJson(res, 200, { ok: true, campioni: campioniDi(mailAzienda) });
 }
 
 /* Upgrade di piano dalla dashboard azienda: l'azienda sceglie il piano, il
@@ -2398,7 +2450,8 @@ async function handleGestioneDocumentiInvia(req, res) {
       revisione = mod.revisione;
     }
   }
-  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, codice: payload && payload.codice, parti, revisione });
+  const conCampioni = payload && payload.campioni === true && Object.keys(campioniDi(miaEmail)).length > 0;
+  const esito = await inviaDocumentoPerParti({ bytes, nome: payload && payload.nome, giorni: payload && payload.giorni, nota: payload && payload.nota, codice: payload && payload.codice, parti, revisione, campioni: conCampioni, mittente: miaEmail });
   if (!esito.ok) return sendJson(res, esito.stato, { ok: false, error: esito.error });
   /* Le firme dal menu entrano nel registro SaaS con partnerId sintetico
    * dell'azienda: cosi' consumano la stessa quota delle chiavi API. */
@@ -2521,7 +2574,37 @@ async function handleInviteVerify(req, res) {
     stato: (praticaStore.resolve(p.doc) || {}).stato || '',
     negoziazione: !!p.neg,
     seq: Number(p.seq) || 1,
-    signers: Number(p.signers) || 1
+    signers: Number(p.signers) || 1,
+    /* Campioni firma allegati dal mittente (opt-in firmato nel token). */
+    campioni: !!(p.camp && p.from)
+  });
+}
+
+/* Campioni firma dell'azienda mittente, per il firmatario: il token d'invito
+ * vale da autorizzazione SOLO se il mittente ha allegato i campioni a questo
+ * invito (camp+from nel token). Senza opt-in la risposta non rivela nulla. */
+async function handleSignCampioni(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'Inviti di firma non configurati sul server' });
+  }
+  const ip = clientIp(req);
+  if (loginBlocked(ip)) {
+    return sendJson(res, 429, { ok: false, error: 'Troppi tentativi, riprova pi\u00f9 tardi' });
+  }
+  const token = new URL(req.url, 'http://x').searchParams.get('token');
+  const check = checkInviteToken({ token });
+  if (check.status !== 200) {
+    if (check.status === 401) recordLoginFailure(ip);
+    return sendJson(res, check.status, check.body);
+  }
+  const p = check.payload;
+  if (!p.camp || !p.from) {
+    return sendJson(res, 200, { ok: true, azienda: '', campioni: {} });
+  }
+  return sendJson(res, 200, {
+    ok: true,
+    azienda: impostazioniDi(p.from).nome || '',
+    campioni: campioniDi(p.from)
   });
 }
 
@@ -3491,6 +3574,36 @@ function impostazioniDi(email) {
     notifiche: { pdfCompletato: !(rec.notifiche && rec.notifiche.pdfCompletato === false), copie },
     consegna: { pdfNelWebhook: !!(rec.consegna && rec.consegna.pdfNelWebhook) }
   };
+}
+
+/* Campioni firma dell'azienda (firma con un clic): PNG in base64 salvati
+ * nelle impostazioni (firma, iniziali, timbro). Chi invia sceglie invito per
+ * invito se allegarli (opt-in nel token): il link d'invito resta un bearer
+ * token e la firma ufficiale dell'azienda non deve viaggiare con qualsiasi
+ * link inoltrato. Limiti: PNG valido, 100 KB l'uno. */
+const CAMPIONI_MAX_BYTES = 100 * 1024;
+const CAMPIONI_TIPI = ['firma', 'iniziali', 'timbro'];
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+function pngBase64Valido(valore) {
+  const s = String(valore || '').trim();
+  if (!s) return null;
+  const dati = /^data:image\/png;base64,(.+)$/s.exec(s);
+  const b64 = dati ? dati[1] : s;
+  if (!b64 || b64.length > Math.ceil(CAMPIONI_MAX_BYTES / 3) * 4 + 8 || !/^[A-Za-z0-9+/=\r\n]+$/.test(b64)) return null;
+  let buf;
+  try { buf = Buffer.from(b64, 'base64'); } catch (_) { return null; }
+  if (!buf.length || buf.length > CAMPIONI_MAX_BYTES || !buf.subarray(0, 8).equals(PNG_MAGIC)) return null;
+  return buf.toString('base64');
+}
+function campioniDi(email) {
+  const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
+  const src = (rec.campioni && typeof rec.campioni === 'object' && !Array.isArray(rec.campioni)) ? rec.campioni : {};
+  const out = {};
+  for (const t of CAMPIONI_TIPI) {
+    const v = typeof src[t] === 'string' ? src[t].trim() : '';
+    if (v) out[t] = v;
+  }
+  return out;
 }
 
 /* Billing Stripe (Checkout + webhook): senza env resta spento e l'API
@@ -5162,6 +5275,9 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && pathname === '/api/app/invite') {
     return handleAppInvite(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  if (req.method === 'GET' && pathname === '/api/app/invite/campioni') {
+    return handleSignCampioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (req.method === 'GET' && pathname === '/api/app/invite/document') {
     return handleInviteDocument(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -5340,6 +5456,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/impostazioni' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneImpostazioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/impostazioni/campioni' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneCampioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/impostazioni/checkout' && req.method === 'POST') {
     return handleGestioneImpostazioniCheckout(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

@@ -96,6 +96,15 @@ function mintInviteToken(opts) {
   };
   const firme = normalizzaFirme(opts.firme);
   if (firme.length) payload.firme = firme;
+  /* Campioni firma dell'azienda (opt-in del mittente, invio per invio): il
+   * token porta da chi arrivano (from) e il consenso (camp): chi riceve
+   * l'invito puo' applicare firma/iniziali/timbro salvati dall'azienda SOLO
+   * se il mittente li ha allegati a questo invito. */
+  const mittente = String(opts.from || '').trim().toLowerCase();
+  if (opts.camp && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mittente)) {
+    payload.camp = true;
+    payload.from = mittente;
+  }
   if (opts.requireIdentity) payload.idauth = true;
   if (opts.neg) payload.neg = true;
   if (Number.isInteger(opts.seq) && opts.seq > 1) payload.seq = Math.min(opts.seq, SEQ_MAX);

@@ -710,6 +710,48 @@ function assert(cond, msg) {
   assert(checkoutAz.status === 503, 'upgrade del tenant con Stripe spento -> 503');
   const impOp = await req('GET', '/api/app/gestione/impostazioni', null, tok);
   assert(impOp.status === 403, 'pagina impostazioni per l\u2019operatore -> 403 (usa la console classica)');
+
+  /* Campioni firma (firma con un clic): salvati dall'azienda, preservati dal
+   * POST generale delle impostazioni, serviti al firmatario SOLO con l'opt-in
+   * firmato nel token dell'invito. */
+  const pngCampione = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const campNoAuth = await req('GET', '/api/app/gestione/impostazioni/campioni');
+  assert(campNoAuth.status === 401, 'campioni senza token -> 401');
+  const campVuoti = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(campVuoti.status === 200 && campVuoti.json().ok && Object.keys(campVuoti.json().campioni || {}).length === 0,
+    'campioni di un\u2019azienda nuova: risposta vuota ma ok');
+  const campBad = await req('POST', '/api/app/gestione/impostazioni/campioni', { firma: Buffer.from('non-un-png').toString('base64') }, tokAz);
+  assert(campBad.status === 400, 'campione non PNG -> 400');
+  const campOk = await req('POST', '/api/app/gestione/impostazioni/campioni',
+    { firma: pngCampione.toString('base64'), iniziali: pngCampione.toString('base64'), timbro: pngCampione.toString('base64') }, tokAz);
+  assert(campOk.status === 200 && campOk.json().campioni.firma && campOk.json().campioni.iniziali && campOk.json().campioni.timbro,
+    'l\u2019azienda salva firma, iniziali e timbro come PNG');
+  const impRiscrivi = await req('POST', '/api/app/gestione/impostazioni', { nome: 'Antonio srl', notifiche: { pdfCompletato: true, copie: [] } }, tokAz);
+  assert(impRiscrivi.status === 200, 'POST generale delle impostazioni ok');
+  const campDopoRiscrivi = await req('GET', '/api/app/gestione/impostazioni/campioni', null, tokAz);
+  assert(campDopoRiscrivi.json().campioni && campDopoRiscrivi.json().campioni.firma === campOk.json().campioni.firma
+    && campDopoRiscrivi.json().campioni.timbro === campOk.json().campioni.timbro,
+    'il POST generale delle impostazioni non cancella i campioni salvati');
+  const campDel = await req('POST', '/api/app/gestione/impostazioni/campioni', { iniziali: null }, tokAz);
+  assert(campDel.status === 200 && campDel.json().campioni.firma && !campDel.json().campioni.iniziali,
+    'la rimozione tocca solo il campione indicato');
+  const invito = require('../server/app-invite.js');
+  const tokCampioni = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'a'.repeat(64), name: 'contratto-campioni.pdf', to: 'firma@e2e.it',
+    fields: ['firma'], days: 1, camp: true, from: 'antonio@azienda-e2e.it'
+  }).token;
+  const campSign = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokCampioni));
+  assert(campSign.status === 200 && campSign.json().ok && campSign.json().azienda === 'Antonio srl'
+    && campSign.json().campioni.firma === campOk.json().campioni.firma,
+    'firmatario con opt-in: riceve i campioni dell\u2019azienda mittente (con il suo nome)');
+  const tokSenza = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'b'.repeat(64), name: 'contratto-senza.pdf', to: 'firma@e2e.it', fields: ['firma'], days: 1
+  }).token;
+  const campSenza = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokSenza));
+  assert(campSenza.status === 200 && campSenza.json().ok && Object.keys(campSenza.json().campioni || {}).length === 0 && !campSenza.json().azienda,
+    'firmatario senza opt-in: nessun campione e nessun nome (il link inoltrato non porta la firma dell\u2019azienda)');
+  const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
+  assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);
   assert(sysGet.status === 200 && sysGet.json().configurazione.smtp.pronto === false
     && sysGet.json().configurazione.prezziRevisione.certificata.commercialista === 90,
