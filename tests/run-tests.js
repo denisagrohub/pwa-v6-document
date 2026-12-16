@@ -1780,6 +1780,10 @@ ok(chatMod.registroDaEventi([]).size === 0, 'registro: nessun evento = mappa vuo
  * valide (aziende: ''). */
 ok(chatMod.normalizzaAzienda('  Rossi & Figli S.r.l. ') === 'rossi & figli s.r.l.', 'registro: azienda normalizzata (trim + lowercase)');
 ok(chatMod.normalizzaAzienda('') === '' && chatMod.normalizzaAzienda(undefined) === '', 'registro: azienda assente = stringa vuota');
+
+/* Allegati da firmare: parsing dell'URI media (puro). */
+ok(chatMod.parseMxc('mxc://v6chat-synapse.onrender.com/AbCd123') && chatMod.parseMxc('mxc://v6chat-synapse.onrender.com/AbCd123').mediaId === 'AbCd123', 'media: mxc valido parsato');
+ok(chatMod.parseMxc('https://evil.example/x') === null && chatMod.parseMxc('mxc://server/../segreto') === null && chatMod.parseMxc('data:text/html,x') === null && chatMod.parseMxc('') === null, 'media: URI non mxc o pericolosi rifiutati');
 const registroAzienda = chatMod.registroDaEventi([
   { type: 'it.v6.chat.ruolo', state_key: '@v6bot:server', content: { utenti: {
     '@mario:server': { ruolo: 'agente', reparto: '', azienda: 'Rossi & Figli', da: 'v6bot' },

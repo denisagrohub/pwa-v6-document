@@ -5698,6 +5698,71 @@ async function handleChatFirmaStato(req, res) {
   });
 }
 
+/* Firma di un allegato del tavolo con V6 Sign: stesso circuito del debrief
+ * (gate, invito senza email, quota azienda), il PDF viene scaricato da
+ * Synapse col token di chi chiede (nella room, quindi autorizzato). */
+async function handleChatDocumentoFirma(req, res) {
+  if (!APP_TOKEN_SECRET) {
+    return sendJson(res, 503, { ok: false, error: 'V6 Sign non e\u2019 configurato sul server' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const chk = await chatMod.verificaTokenMatrix(CHAT_HOMESERVER, payload && payload.token);
+  if (!chk.ok) {
+    return sendJson(res, 401, { ok: false, error: 'Sessione chat non valida (' + chk.motivo + ')' });
+  }
+  const roomId = payload && typeof payload.roomId === 'string' ? payload.roomId : '';
+  if (!roomId || roomId[0] !== '!') {
+    return sendJson(res, 400, { ok: false, error: 'Chat non valida' });
+  }
+  const gate = await gateFirmaChat.autorizza(chk.utente);
+  if (!gate.ok) {
+    return rispostaGateFirma(res, gate);
+  }
+  if (!(await debriefMod.verificaPartecipante(process.env, CHAT_HOMESERVER, payload.token, roomId))) {
+    return sendJson(res, 403, { ok: false, motivo: 'fuori_dalla_chat', error: 'Non fai parte di questa chat' });
+  }
+  const media = await chatMod.scaricaMedia(process.env, payload.token, payload && payload.url, invite.PDF_MAX_BYTES);
+  if (!media.ok) {
+    const motivi = { url: 400, troppo_grande: 413 };
+    return sendJson(res, motivi[media.motivo] || 502, { ok: false, motivo: media.motivo, error: 'Allegato non scaricabile: ' + media.motivo });
+  }
+  if (media.bytes.slice(0, 5).toString('latin1') !== '%PDF-') {
+    return sendJson(res, 400, { ok: false, motivo: 'non_pdf', error: 'Solo i PDF vanno in firma' });
+  }
+  const sha = crypto.createHash('sha256').update(media.bytes).digest('hex');
+  const nome = String((payload && payload.nome) || 'documento.pdf').slice(0, 120) || 'documento.pdf';
+  const minted = invite.mintInviteToken({
+    secret: APP_TOKEN_SECRET,
+    doc: sha,
+    name: nome,
+    to: chk.utente,
+    fields: ['firma'],
+    days: 15,
+    chat: { room: roomId, mxid: chk.utente, azienda: gate.azienda }
+  });
+  inviteStore.save(minted.jti, media.bytes, minted.exp);
+  persist.salvaBufferAtomicoCifrato(inviteFileName(minted.jti), media.bytes);
+  signedStore.putBase(sha, media.bytes, minted.exp, { name: nome, totale: 1 });
+  salvaDocFirmato(sha);
+  try {
+    gateFirmaChat.registraUso({ mailAzienda: gate.mailAzienda, nome, docSha256: sha, giorni: 15, signers: [chk.utente] });
+  } catch (_) { /* il conteggio non blocca mai la firma in corso */ }
+  chatMod.scriviAudit(process.env, 'firmachatallegato', chk.utente, nome + ' (' + roomId + ') per ' + gate.azienda).catch(() => null);
+  try {
+    await debriefMod.inviaMessaggioBot(process.env, CHAT_HOMESERVER, roomId, {
+      msgtype: 'm.text',
+      body: '\ud83d\udcc4 ' + nome + ' pronto per la firma su V6 Sign: ' + invite.inviteLink(minted.token)
+    });
+  } catch (_) { /* fail-open: il link resta nella risposta */ }
+  console.log('Allegato -> V6 Sign: ' + nome + ' da ' + chk.utente + ' (' + gate.azienda + ')');
+  return sendJson(res, 200, { ok: true, link: invite.inviteLink(minted.token), scadenza: minted.exp });
+}
+
 /* Export della conversazione in PDF (transcript con debrief evidenziati). */
 async function handleChatExport(req, res) {
   let payload;
@@ -6311,6 +6376,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/chat/firma/stato') {
     return handleChatFirmaStato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/chat/documenti/firma') {
+    return handleChatDocumentoFirma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/chat/debrief/guidato') {
     return handleDebriefGuidato(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
