@@ -1455,6 +1455,41 @@ const tAziendaVerifica = (() => {
   ok(verifica(lungo).match === false, 'azienda-verifica: oltre il cap di 120 -> nessun match (nessuna registrazione cosi\u2019 lunga)');
 })();
 
+/* Azienda con piu' registrazioni attive: il partner di riferimento e'
+ * deterministico (piano migliore, poi piu' recente, poi partnerId minore). */
+const tPartnerRiferimento = (async () => {
+  const MX = '@paolo.bianchi:v6chat-synapse.onrender.com';
+  const base = { partnerId: 'rossi', azienda: 'Rossi & Figli', email: 'titolo@rossi.it', stato: 'attiva' };
+  function creaGate(registrazioniFinte) {
+    return saas.createGateFirmaChat({
+      leggiRegistro: async () => new Map([[MX, { ruolo: 'agente', reparto: '', azienda: 'Rossi & Figli' }]]),
+      registrazioni: () => registrazioniFinte,
+      agenti: { get: () => ({ abilitato: true, email: 'paolo@rossi.it' }) },
+      envelopes: { conteggioPeriodo: () => 0, create: (input) => ({ ok: true, name: input.name }) },
+      partnerIdDi: (mail) => 'azienda:' + mail
+    });
+  }
+  const gratuitaVecchia = Object.assign({}, base, { partnerId: 'rossi-v', piano: 'gratuita', createdAt: T0 - 365 * 86400000 });
+  const enterpriseRecente = Object.assign({}, base, { partnerId: 'rossi-e', piano: 'enterprise', createdAt: T0 });
+  let gate = creaGate([gratuitaVecchia, enterpriseRecente]);
+  let esito = await gate.autorizza(MX);
+  ok(esito.ok === true && esito.partner.partnerId === 'rossi-e' && esito.piano === 'enterprise', 'gate: piu\u2019 registrazioni attive -> vince il piano migliore');
+  const businessRecente = Object.assign({}, base, { partnerId: 'rossi-b', piano: 'business', createdAt: T0 });
+  const businessVecchia = Object.assign({}, base, { partnerId: 'rossi-b2', piano: 'business', createdAt: T0 - 86400000 });
+  gate = creaGate([businessVecchia, businessRecente]);
+  esito = await gate.autorizza(MX);
+  ok(esito.partner.partnerId === 'rossi-b', 'gate: a pari piano vince la registrazione piu\u2019 recente');
+  const parivecchia = Object.assign({}, base, { partnerId: 'rossi-z', piano: 'starter', createdAt: T0 });
+  const parinuova = Object.assign({}, base, { partnerId: 'rossi-a', piano: 'starter', createdAt: T0 });
+  gate = creaGate([parivecchia, parinuova]);
+  esito = await gate.autorizza(MX);
+  ok(esito.partner.partnerId === 'rossi-a', 'gate: a pari piano e createdAt vince il partnerId minore (stesso risultato sempre)');
+  const verificaMultipla = saas.createAziendaVerifica({
+    registrazioni: () => [gratuitaVecchia, enterpriseRecente]
+  }).verifica;
+  ok(verificaMultipla('rossi & figli').azienda === 'Rossi & Figli', 'azienda-verifica: il nome canonico resta quello del partner di riferimento');
+})();
+
 /* Piani: quota gratuita 2/settimana e cambio piano */
 ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
 ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
