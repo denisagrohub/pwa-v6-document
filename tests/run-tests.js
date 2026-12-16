@@ -556,8 +556,31 @@ ok(!('camp' in invite.verifyInviteToken(tokNoFrom.token, 'segreto-di-test').payl
 const tokNoCamp = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, from: 'azienda@esempio.it' });
 ok(!('camp' in invite.verifyInviteToken(tokNoCamp.token, 'segreto-di-test').payload), 'from senza opt-in: nessun flag camp nel token');
 
+/* Email d'invito per le aziende registrate: variante dashboard. */
+const emailOspite = invite.inviteEmailText({ name: 'Contratto.pdf', token: 'abc.def', exp: T0 });
+ok(emailOspite.includes('https://www.v6impresa.it/sign/#invito=abc.def') && !emailOspite.includes('/dashboard'), 'email ospite: link diretto alla pagina firma');
+const emailDash = invite.inviteEmailText({ name: 'Contratto.pdf', token: 'abc.def', exp: T0, dash: true, company: 'Fattoria S.r.l.' });
+ok(emailDash.includes('https://www.v6impresa.it/dashboard#invito=abc.def') && !emailDash.includes('/sign/'), 'email azienda registrata: link alla dashboard, non alla pagina firma');
+ok(emailDash.includes('Fattoria S.r.l.') && emailDash.includes('dashboard'), 'email azienda registrata: mittente e istruzioni dashboard');
+const emailDashHtml = invite.inviteEmailHtml({ name: 'Contratto.pdf', token: 'abc.def', exp: T0, dash: true, company: 'Fattoria S.r.l.' });
+ok(emailDashHtml.includes('https://www.v6impresa.it/dashboard#invito=abc.def') && emailDashHtml.includes('Apri la tua dashboard V6'), 'email html azienda registrata: bottone verso la dashboard');
+
 let clockT = T0;
 const store = invite.createInviteStore(() => clockT);
+
+/* Registro "Documenti da firmare in arrivo" (aziende registrate). */
+let orologioArrivo = T0;
+const arrivo = invite.createInvitiArrivoStore(() => orologioArrivo);
+arrivo.save('  AZIenda@Esempio.IT ', { jti: 'jti1', token: 't1', nome: 'Contratto.pdf', mittente: 'fattoria@esempio.it', exp: T0 + 1000, seq: 1, totale: 2 });
+arrivo.save('azienda@esempio.it', { jti: 'jti2', token: 't2', nome: 'Altro.pdf', mittente: 'fattoria@esempio.it', exp: T0 + 2000, seq: 2, totale: 2 });
+ok(arrivo.lista('azienda@esempio.it').length === 2 && arrivo.lista('azienda@esempio.it')[0].token === 't1', 'registro: due inviti in arrivo per la stessa azienda (email normalizzata)');
+ok(arrivo.lista('altri@esempio.it').length === 0, 'registro: lista vuota per email senza inviti');
+arrivo.rimuovi('jti1');
+ok(arrivo.lista('azienda@esempio.it').length === 1 && arrivo.lista('azienda@esempio.it')[0].jti === 'jti2', 'registro: rimozione per jti (invito consumato)');
+orologioArrivo = T0 + 3000;
+ok(arrivo.lista('azienda@esempio.it').length === 0, 'registro: le voci scadute spariscono da sole');
+arrivo.save('azienda@esempio.it', { jti: 'jti3' });
+ok(arrivo.lista('azienda@esempio.it').length === 0, 'registro: voce senza scadenza valida scartata');
 const pdfBytes = Buffer.from('%PDF-finto');
 store.save('jti1', pdfBytes, T0 + 86400000);
 ok(Buffer.compare(store.get('jti1').bytes, pdfBytes) === 0, 'memoria: documento salvato e rilegto identico');

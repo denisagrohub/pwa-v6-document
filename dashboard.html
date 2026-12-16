@@ -263,6 +263,7 @@
     <button class="voce-laterale" data-vai="sec-panoramica" type="button"><span class="ico">🏠</span><span class="voce-testo">Panoramica KPI</span></button>
     <button class="voce-laterale" data-vai="sec-libreria" type="button"><span class="ico">📥</span><span class="voce-testo">Libreria modelli</span></button>
     <button class="voce-laterale" data-vai="sec-documenti" type="button"><span class="ico">✍️</span><span class="voce-testo">Documenti firmati</span></button>
+    <button class="voce-laterale" data-vai="sec-arrivo" type="button" id="voce-arrivo" style="display:none"><span class="ico">📨</span><span class="voce-testo">Da firmare in arrivo</span></button>
     <button class="voce-laterale" data-vai="sec-depositi" type="button"><span class="ico">📜</span><span class="voce-testo">Depositi certificati</span></button>
     <button class="voce-laterale" data-vai="sec-revisioni" type="button"><span class="ico">⚖️</span><span class="voce-testo">Revisioni</span></button>
     <button class="voce-laterale" data-vai="sec-servizio" type="button"><span class="ico">💼</span><span class="voce-testo">Servizio revisione</span></button>
@@ -327,6 +328,15 @@
       <div class="intestazione"><h2>✍️ Documenti firmati</h2></div>
       <p class="vuoto" id="nota-documenti" style="display:none">I documenti in firma nascono dalla chat del tavolo (basta scegliere "firma" su un PDF) o dalle piattaforme collegate via API.</p>
       <div id="lista-documenti"></div>
+    </section>
+
+    <section class="sezione" id="sec-arrivo" style="display:none">
+      <div class="intestazione">
+        <h2>📨 Documenti da firmare in arrivo</h2>
+        <button class="btn mini" id="btn-arrivo-ricarica" type="button">🔄 Ricarica</button>
+      </div>
+      <p class="vuoto">I documenti che altre aziende ti hanno inviato in firma. Aprilo e firmalo come azienda: i dati della tua azienda si precompilano da soli e puoi usare la firma, le iniziali e il timbro salvati nelle Impostazioni.</p>
+      <div id="lista-arrivo"></div>
     </section>
 
     <section class="sezione" id="sec-depositi">
@@ -432,6 +442,7 @@
   var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [], erroreAziende = null;
   var depositiMiei = [], depositiRegistro = [];
   var mieQuota = null;
+  var invitiArrivoLista = [];
   var servizioOn = false;
   var impostazioni = null;
   var sistema = null;
@@ -579,6 +590,36 @@
       riga.querySelectorAll('button[data-azione]').forEach(function (btn) {
         btn.addEventListener('click', function () { azioneModello(m, btn.getAttribute('data-azione'), riga, parere, spinta); });
       });
+      wrap.appendChild(riga);
+    });
+  }
+
+  function renderInvitiArrivo() {
+    var voce = $('voce-arrivo');
+    var sec = $('sec-arrivo');
+    if (!TENANT) { if (voce) voce.style.display = 'none'; if (sec) sec.style.display = 'none'; return; }
+    if (voce) voce.style.display = '';
+    if (sec) sec.style.display = '';
+    var wrap = $('lista-arrivo');
+    if (!invitiArrivoLista.length) {
+      wrap.innerHTML = '<div class="vuoto-card"><span class="ico">📨</span><strong>Nessun documento in arrivo</strong>' +
+        '<p>Quando un\u2019altra azienda ti invia un documento da firmare, compare qui: lo apri, i dati della tua azienda si precompilano da soli e firmi con la firma e il timbro salvati.</p></div>';
+      return;
+    }
+    var ora = Date.now();
+    wrap.innerHTML = '';
+    invitiArrivoLista.slice().sort(function (a, b) { return (a.scadenza || 0) - (b.scadenza || 0); }).forEach(function (inv) {
+      var scaduto = inv.scadenza && inv.scadenza < ora;
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>' + esc(inv.nome || 'Documento senza nome') + '</strong>' +
+        '<span class="dettaglio">Da ' + esc(inv.mittente || 'altra azienda') +
+        (inv.totale > 1 ? ' · firmatario ' + inv.seq + ' di ' + inv.totale : '') +
+        (scaduto ? ' · scaduto il ' + fmtDate(inv.scadenza) : ' · scade il ' + fmtDate(inv.scadenza)) + '</span></div>' +
+        '<div class="azioni">' + (scaduto ? '<span class="badge err">scaduto</span>' : '<button class="btn mini" type="button">✍️ Firma ora</button>') + '</div>';
+      var btn = riga.querySelector('button');
+      if (btn) btn.addEventListener('click', function () { window.open(inv.link, '_blank'); });
       wrap.appendChild(riga);
     });
   }
@@ -1277,6 +1318,7 @@
 
     renderModelli();
     renderDocumenti();
+    renderInvitiArrivo();
     renderRevisioni();
     renderServizio();
     renderMieApi();
@@ -1302,10 +1344,12 @@
         ? richiedi('/api/app/gestione/impostazioni').then(leggiJson).catch(function () { return null; })
         : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; }),
       richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; }),
-      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; })
+      TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; }),
+      TENANT ? richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) { return r.inviti || []; }).catch(function () { return []; }) : Promise.resolve([])
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4]; aziende = esiti[7] || [];
-      if (TENANT) impostazioni = esiti[5]; else sistema = esiti[5];
+      if (TENANT) { impostazioni = esiti[5]; invitiArrivoLista = esiti[8] || []; }
+      else sistema = esiti[5];
       if (esiti[6]) { depositiMiei = esiti[6].miei || []; depositiRegistro = esiti[6].registro || []; }
       renderTutto();
       if (TENANT) caricaCampioniAzienda();
@@ -2599,6 +2643,12 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
     });
   });
   $('btn-invia-doc').addEventListener('click', function () { apriWizard(null); });
+  $('btn-arrivo-ricarica').addEventListener('click', function () {
+    richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) {
+      invitiArrivoLista = r.inviti || [];
+      renderInvitiArrivo();
+    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true); });
+  });
   $('wizard-chiudi').addEventListener('click', function () { $('wizard').classList.add('nascosto'); });
   $('onboard-chiudi').addEventListener('click', function () {
     try { localStorage.setItem('v6-sign-onboard-chiuso', '1'); } catch (_) { /* ignora */ }
@@ -2633,7 +2683,7 @@ v6Conferma('Revocare tutte le sessioni?', 'Nessun dispositivo (tuo o delle azien
   var PAGINE = ['sec-panoramica', 'sec-libreria', 'sec-documenti', 'sec-depositi', 'sec-revisioni', 'sec-servizio', 'sec-api', 'sec-aziende', 'sec-sistema', 'sec-sviluppatore'];
   if (TENANT) {
     /* L'azienda vede le sue pagine: senza libreria ne revisioni (operator-only). */
-    PAGINE = ['sec-panoramica', 'sec-documenti', 'sec-depositi', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
+    PAGINE = ['sec-panoramica', 'sec-arrivo', 'sec-documenti', 'sec-depositi', 'sec-servizio', 'sec-api', 'sec-impostazioni'];
     var voceImp = $('voce-impostazioni');
     if (voceImp) voceImp.style.display = '';
     ['sec-libreria', 'sec-revisioni', 'sec-aziende'].forEach(function (id) {

@@ -780,9 +780,9 @@ function assert(cond, msg) {
     fields: ['firma'], days: 1, camp: true, from: 'api@formanext-e2e.it'
   }).token;
   const campFraAziende = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraAziende));
-  assert(campFraAziende.status === 200 && campFraAziende.json().ok
-    && campFraAziende.json().campioni.timbro && !campFraAziende.json().campioni.firma && !campFraAziende.json().datiAzienda,
-    'azienda registrata invitata da un\u2019altra azienda: riceve SOLO i campioni del mittente, mai i suoi dati azienda');
+  assert(campFraAziende.status === 200 && campFraAziende.json().ok && campFraAziende.json().registrata === true
+    && Object.keys(campFraAziende.json().campioni || {}).length === 0 && !campFraAziende.json().datiAzienda,
+    'azienda registrata invitata da un\u2019altra azienda: il link NON porta campioni (n\u00e9 del mittente n\u00e9 propri): serve la verifica d\u2019identit\u00e0');
   const tokFraSenza = invito.mintInviteToken({
     secret: 'segreto-e2e', doc: 'e'.repeat(64), name: 'contratto-fra-senza.pdf', to: 'antonio@azienda-e2e.it',
     fields: ['firma'], days: 1, from: 'api@formanext-e2e.it'
@@ -791,6 +791,39 @@ function assert(cond, msg) {
   assert(campFraSenza.status === 200 && campFraSenza.json().ok && Object.keys(campFraSenza.json().campioni || {}).length === 0
     && !campFraSenza.json().datiAzienda,
     'azienda registrata invitata senza opt-in: nessun campione, nemmeno i propri');
+  /* Firma come azienda registrata: il link da solo NON porta i propri
+   * campioni (chi inoltra il link non puo' firmare con l'azienda); arrivano
+   * dopo la verifica d'identita' col codice email (hook e2e: codice in
+   * risposta), o con una sessione gia' attiva della stessa azienda. */
+  const arrivoNoAuth = await req('GET', '/api/app/gestione/inviti-in-arrivo');
+  assert(arrivoNoAuth.status === 401, 'inviti in arrivo senza token -> 401');
+  const arrivoVuoto = await req('GET', '/api/app/gestione/inviti-in-arrivo', null, loginForma.json().token);
+  assert(arrivoVuoto.status === 200 && arrivoVuoto.json().ok && Array.isArray(arrivoVuoto.json().inviti),
+    'inviti in arrivo per un\u2019azienda senza inviti: lista vuota ma ok');
+  const campReg = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraAziende));
+  assert(campReg.status === 200 && campReg.json().ok && campReg.json().registrata === true
+    && Object.keys(campReg.json().campioni || {}).length === 0,
+    'firmatario azienda registrata: il link NON porta i campioni (nemmeno i propri): serve la verifica d\u2019identit\u00e0');
+  const identOspite = await req('POST', '/api/app/invite/identita', { token: tokCampioni }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identOspite.status === 400, 'verifica d\u2019identit\u00e0 per un ospite non registrato -> 400');
+  const identRich = await req('POST', '/api/app/invite/identita', { token: tokFraAziende }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identRich.status === 200 && /^\d{6}$/.test(identRich.json().code || ''),
+    'azienda registrata: richiesta codice di verifica -> codice emesso (hook e2e)');
+  const identSbaglio = await req('POST', '/api/app/invite/identita/verifica', { token: tokFraAziende, code: '000000' }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identSbaglio.status === 401, 'codice di verifica sbagliato -> 401');
+  const identOk = await req('POST', '/api/app/invite/identita/verifica', { token: tokFraAziende, code: identRich.json().code }, null, { 'x-forwarded-for': '10.9.0.11' });
+  assert(identOk.status === 200 && identOk.json().token && identOk.json().email === 'antonio@azienda-e2e.it',
+    'codice di verifica giusto -> token d\u2019identit\u00e0 per l\u2019azienda');
+  const propriNope = await req('GET', '/api/app/invite/campioni-propri?token=' + encodeURIComponent(tokFraAziende), null, loginForma.json().token);
+  assert(propriNope.status === 401, 'campioni-propri con la sessione di UN\u2019ALTRA azienda -> 401');
+  const propriOk = await req('GET', '/api/app/invite/campioni-propri?token=' + encodeURIComponent(tokFraAziende), null, identOk.json().token);
+  assert(propriOk.status === 200 && propriOk.json().ok && propriOk.json().campioni.firma === campOk.json().campioni.firma
+    && propriOk.json().datiAzienda && propriOk.json().datiAzienda.piva === '01234567890',
+    'identit\u00e0 verificata: l\u2019azienda riceve i SUOI campioni e i SUOI dati (firma e timbro salvati)');
+  const verReg = await req('POST', '/api/app/invite/verify', { token: tokFraAziende });
+  const verOspite = await req('POST', '/api/app/invite/verify', { token: tokCampioni });
+  assert(verReg.json().registrata === true && !verOspite.json().registrata,
+    'verify distingue il destinatario azienda registrata dall\u2019ospite');
   const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
   assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);
