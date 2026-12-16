@@ -1435,6 +1435,26 @@ const tAgentiGateAsync = (async () => {
   ok(gate.registraUso({ mailAzienda: '' }) === null, 'gate: registraUso senza email azienda -> null');
 })();
 
+/* Verifica della grafia dell'azienda: stessa normalizzazione del gate,
+ * match solo su registrazioni attive, mai un elenco. */
+const tAziendaVerifica = (() => {
+  const verifica = saas.createAziendaVerifica({
+    registrazioni: () => [
+      { partnerId: 'rossi', azienda: 'Rossi & Figli S.r.l.', email: 'titolo@rossi.it', stato: 'attiva' },
+      { partnerId: 'sospesa', azienda: 'Altra Srl', email: 'altra@esempio.it', stato: 'sospesa' }
+    ]
+  }).verifica;
+  ok(verifica('rossi & figli s.r.l.').match === true, 'azienda-verifica: grafia minuscola -> match');
+  ok(verifica('  ROSSI & FIGLI S.R.L.  ').match === true, 'azienda-verifica: spazi e maiuscole -> match');
+  ok(verifica('Rossi & Figli S.r.l.').azienda === 'Rossi & Figli S.r.l.', 'azienda-verifica: il nome canonico resta quello della registrazione');
+  ok(verifica('Rossi & Figli').match === false, 'azienda-verifica: grafia diversa -> nessun match');
+  ok(verifica('altra srl').match === false, 'azienda-verifica: registrazione non attiva -> nessun match');
+  ok(verifica('a').match === false, 'azienda-verifica: troppo corta -> nessun match');
+  ok(verifica('').match === false && verifica(null).match === false, 'azienda-verifica: vuota/nulla -> nessun match');
+  const lungo = 'A'.repeat(130);
+  ok(verifica(lungo).match === false, 'azienda-verifica: oltre il cap di 120 -> nessun match (nessuna registrazione cosi\u2019 lunga)');
+})();
+
 /* Piani: quota gratuita 2/settimana e cambio piano */
 ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
 ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
