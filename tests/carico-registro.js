@@ -24,6 +24,11 @@ const PER_AULA = 50;
 process.env.PORT = String(PORT);
 process.env.V6_ATTEND_WEBHOOK_LOOPBACK = '1';
 process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT;
+/* Il test misura la concorrenza reale (onde di 50 + doppii), non il rate
+ * limit: senza lo spegnimento i 429 si mescolano alle 409 attese e rovinano
+ * i conteggi esatti. Come in carico-massimo. */
+process.env.V6_ATTEND_RATE_CORSISTA = '0';
+process.env.V6_ATTEND_RATE_ADMIN = '0';
 process.env.V6_DATA_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'v6attend-carico-registro-'));
 process.env.V6_ATTEND_ADMIN_KEY = 'admin-carico-registro';
 process.env.APP_TOKEN_SECRET = 'segreto-carico-registro';

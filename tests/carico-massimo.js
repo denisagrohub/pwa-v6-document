@@ -234,7 +234,9 @@ async function cicloSign(a) {
     signedSha256: crypto.createHash('sha256').update(firmato).digest('hex'),
     answers: { Importo: String(500 + k) }, signs: []
   }, null, false, 'firma');
-  if (sig.status !== 200 || sig.json.finalReady !== true) throw new Error('sign ' + tag + ': firma -> ' + sig.status);
+  /* L'assemblaggio finale e' asincrono: la firma risponde subito con
+   * finaleInCorso, l'envelope diventa "completa" nel poll qui sotto. */
+  if (sig.status !== 200) throw new Error('sign ' + tag + ': firma -> ' + sig.status);
   let completa = null;
   const tPoll = Date.now();
   for (let i = 0; i < 200; i++) {
@@ -244,8 +246,17 @@ async function cicloSign(a) {
   }
   annota('sign', 'attesa_completa', Date.now() - tPoll);
   if (!completa) throw new Error('sign ' + tag + ': mai completa');
-  const doc = await req('sign', SIGN_PORT, 'GET', '/api/saas/v1/envelopes/' + envId + '/document', null, a.apiKey, false, 'documento');
-  if (doc.status !== 200 || doc.buf.slice(0, 5).toString() !== '%PDF-' || !/attachment/.test(doc.hdr['content-disposition'] || '')) throw new Error('sign ' + tag + ': documento invalido');
+  /* L'assemblaggio e' asincrono: l'envelope diventa "completa" quando le
+   * firme ci sono tutte, il PDF finale (pdf-lib + TSA) puo' arrivare un attimo
+   * dopo. Si ritenta: un 404/momentaneo non e' un errore, un ritardo oltre
+   * il tetto si'. */
+  let doc = null;
+  for (let i = 0; i < 200; i++) {
+    doc = await req('sign', SIGN_PORT, 'GET', '/api/saas/v1/envelopes/' + envId + '/document', null, a.apiKey, false, 'documento');
+    if (doc.status === 200 && doc.buf.slice(0, 5).toString() === '%PDF-' && /attachment/.test(doc.hdr['content-disposition'] || '')) break;
+    await wait(50);
+  }
+  if (!doc || doc.status !== 200 || doc.buf.slice(0, 5).toString() !== '%PDF-' || !/attachment/.test(doc.hdr['content-disposition'] || '')) throw new Error('sign ' + tag + ': documento invalido');
 }
 
 /* --- Cicli Attend --- */
@@ -335,8 +346,19 @@ async function cicloApi(a) {
     if (reg.status !== 200) throw new Error('registrazione sign ' + tag + ' -> ' + reg.status);
     const p = await req('sign', SIGN_PORT, 'POST', '/api/app/gestione/partners/' + reg.json.partnerId + '/piano', { piano: 'enterprise' }, tokOp);
     if (p.status !== 200) throw new Error('piano sign ' + tag + ' -> ' + p.status);
-    segretiSign.set('/hook/' + tag, reg.json.webhookSecret);
-    aziendeSign.push({ i, tag, apiKey: reg.json.apiKey, pdf: await pdfAzienda(tag) });
+    /* La registrazione non emette piu' le chiavi: si attivano dalla
+     * dashboard aziendale (login via codice + le-mie-api), come in
+     * produzione. Ogni azienda usa il suo IP finto: il limite di 5 codici
+     * per IP in 30 minuti e' una protezione reale che il setup non deve
+     * niettare, aggirare o aspettare. */
+    const ipAz = { 'x-forwarded-for': '10.41.0.' + (i + 1) };
+    const codAz = await req('sign', SIGN_PORT, 'POST', '/api/app/login/email', { email: tag + '@carico-max.it' }, null, false, 'codice', ipAz);
+    const loginAz = await req('sign', SIGN_PORT, 'POST', '/api/app/login', { method: 'email', email: tag + '@carico-max.it', code: codAz.json.code }, null, false, 'login', ipAz);
+    if (loginAz.status !== 200) throw new Error('login azienda ' + tag + ' -> ' + loginAz.status);
+    const attiva = await req('sign', SIGN_PORT, 'POST', '/api/app/gestione/le-mie-api', { azienda: 'Max ' + i + ' S.p.A.' }, loginAz.json.token, false, 'attiva', ipAz);
+    if (attiva.status !== 200 || !attiva.json.apiKey) throw new Error('attivazione chiavi ' + tag + ' -> ' + attiva.status);
+    segretiSign.set('/hook/' + tag, attiva.json.webhookSecret);
+    aziendeSign.push({ i, tag, apiKey: attiva.json.apiKey, pdf: await pdfAzienda(tag) });
   }
   const zoomAziende = Aziende.slice(0, N_ZOOM);
   const apiAziende = Aziende.slice(N_ZOOM);

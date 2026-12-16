@@ -3909,6 +3909,9 @@ function pngBase64Valido(valore) {
   let buf;
   try { buf = Buffer.from(b64, 'base64'); } catch (_) { return null; }
   if (!buf.length || buf.length > CAMPIONI_MAX_BYTES || !buf.subarray(0, 8).equals(PNG_MAGIC)) return null;
+  /* Un PNG valido comincia sempre col chunk IHDR (lunghezza a 8..12, tipo a
+   * 12..16): senza, e' un file troncato che romperebbe l'assemblaggio PDF. */
+  if (buf.length < 24 || buf.subarray(12, 16).toString('latin1') !== 'IHDR') return null;
   return buf.toString('base64');
 }
 function campioniDi(email) {

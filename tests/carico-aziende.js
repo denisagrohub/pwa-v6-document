@@ -163,6 +163,12 @@ function stat(arr) {
     if (login.status !== 200 || login.json().ruolo !== 'azienda') { falliti.push('login ' + tag + ' -> ' + login.status); continue; }
     const tok = login.json().token;
 
+    /* La registrazione non emette piu' le chiavi: attivazione dalla dashboard
+     * aziendale (stesso partnerId, nessun doppione). */
+    const attivaChiavi = await req('POST', '/api/app/gestione/le-mie-api', { azienda: nome }, tok);
+    if (attivaChiavi.status !== 200 || !attivaChiavi.json().apiKey) { falliti.push('attivazione chiavi ' + tag + ' -> ' + attivaChiavi.status); continue; }
+    const apiKey = attivaChiavi.json().apiKey;
+
     const doc = await PdfLib.PDFDocument.create();
     const pag = doc.addPage([595.28, 841.89]);
     doc.getForm().createTextField('prezzo').addToPage(pag);
@@ -176,7 +182,7 @@ function stat(arr) {
     if (up.status !== 200 || up.json().modello.owner !== email) { falliti.push('upload ' + tag + ' -> ' + up.status); continue; }
 
     const env = await misurata('envelope', () => req('POST', '/api/saas/v1/envelopes',
-      { name: 'Env-' + tag + '.pdf', pdfBase64: pdfBase.toString('base64'), signers: [{ email: cliente }], idempotencyKey: 'carico-' + tag }, reg.json().apiKey));
+      { name: 'Env-' + tag + '.pdf', pdfBase64: pdfBase.toString('base64'), signers: [{ email: cliente }], idempotencyKey: 'carico-' + tag }, apiKey));
     if (env.status !== 200) { falliti.push('envelope ' + tag + ' -> ' + env.status + ' ' + JSON.stringify(env.json()).slice(0, 120)); continue; }
     const urlFirma = (env.json().signers || [])[0] && env.json().signers[0].url;
     const tokenInvito = urlFirma && decodeURIComponent((/#invito=([^&]+)/.exec(urlFirma) || [])[1] || '');
@@ -194,18 +200,25 @@ function stat(arr) {
         answers: { prezzo: tag }, signs: [] });
       return Object.assign(sig, { passo: 'firma' });
     });
-    if (!firmato || firmato.status !== 200 || firmato.json().finalReady !== true) {
+    /* L'assemblaggio finale e' asincrono: la firma risponde subito con
+     * finaleInCorso, il documento finale compare in archivio dopo. */
+    if (!firmato || firmato.status !== 200) {
       falliti.push('firma ' + tag + ' (' + (firmato && firmato.passo) + ') -> ' + (firmato ? firmato.status : 'errore') + (firmato ? ' ' + JSON.stringify(firmato.json()).slice(0, 160) : ''));
       continue;
     }
-    await wait(20);
 
-    /* Certificato: il documento finale firmato con pagina di certificato. */
+    /* Certificato: il documento finale firmato con pagina di certificato
+     * (poll: l'assemblaggio in background puo' metterci qualche secondo
+     * sotto carico). */
     const lista = await misurata('certificato', async () => {
-      const docList = await req('GET', '/api/app/gestione/documenti', null, tok);
+      let mio = null;
       const envRif = env.json().envelope;
-      const mio = (docList.json().documenti || []).find((d) => d.doc === envRif.docKey || d.doc === envRif.docSha256);
-      if (!mio || mio.finale !== true) return { status: docList.status, ok: false, msg: 'non in archivio o non finale' };
+      for (let attesa = 0; attesa < 200 && !mio; attesa++) {
+        const docList = await req('GET', '/api/app/gestione/documenti', null, tok);
+        mio = (docList.json().documenti || []).find((d) => (d.doc === envRif.docKey || d.doc === envRif.docSha256) && d.finale === true);
+        if (!mio) await wait(50);
+      }
+      if (!mio) return { status: 0, ok: false, msg: 'documento finale mai in archivio (10s)' };
       const fin = await req('GET', '/api/app/gestione/documenti/' + mio.doc + '/final', null, tok);
       return Object.assign(fin, { ok: fin.status === 200 && fin.buf.slice(0, 5).toString() === '%PDF-' && fin.buf.length > pdfBase.length });
     });

@@ -254,7 +254,9 @@ async function cicloSign(a) {
     answers: { Importo: String(500 + k) },
     signs: []
   }, null, false, 'firma');
-  if (sig.status !== 200 || sig.json.finalReady !== true) throw new Error('sign ' + tag + ': firma -> ' + sig.status);
+  /* L'assemblaggio finale e' asincrono: la firma risponde 200 con
+   * finaleInCorso, l'envelope diventa "completa" nel poll qui sotto. */
+  if (sig.status !== 200) throw new Error('sign ' + tag + ': firma -> ' + sig.status);
 
   let completa = null;
   const tPoll = Date.now();
@@ -266,8 +268,16 @@ async function cicloSign(a) {
   annota('sign', 'attesa_completa', Date.now() - tPoll);
   if (!completa) throw new Error('sign ' + tag + ': mai completa');
 
-  const doc = await req('sign', SIGN_PORT, 'GET', '/api/saas/v1/envelopes/' + envId + '/document', null, a.apiKey, false, 'documento');
-  if (doc.status !== 200 || doc.buf.slice(0, 5).toString() !== '%PDF-' || doc.buf.length <= pdf.length
+  /* Il PDF finale arriva un attimo dopo lo stato "completa" (pdf-lib + TSA
+   * in background): si ritenta invece di dichiarare invalido il documento. */
+  let doc = null;
+  for (let i = 0; i < 200; i++) {
+    doc = await req('sign', SIGN_PORT, 'GET', '/api/saas/v1/envelopes/' + envId + '/document', null, a.apiKey, false, 'documento');
+    if (doc.status === 200 && doc.buf.slice(0, 5).toString() === '%PDF-' && doc.buf.length > pdf.length
+      && /attachment/.test(doc.hdr['content-disposition'] || '')) break;
+    await wait(50);
+  }
+  if (!doc || doc.status !== 200 || doc.buf.slice(0, 5).toString() !== '%PDF-' || doc.buf.length <= pdf.length
     || !/attachment/.test(doc.hdr['content-disposition'] || '')) throw new Error('sign ' + tag + ': documento invalido');
 }
 
@@ -374,8 +384,17 @@ async function cicloPilota(i) {
     if (reg.status !== 200) throw new Error('registrazione sign ' + tag + ' -> ' + reg.status);
     const p = await req('sign', SIGN_PORT, 'POST', '/api/app/gestione/partners/' + reg.json.partnerId + '/piano', { piano: 'enterprise' }, tokOp);
     if (p.status !== 200) throw new Error('piano sign ' + tag + ' -> ' + p.status);
-    segretiSign.set('/hook/' + tag, reg.json.webhookSecret);
-    aziendeSign.push({ i, tag, apiKey: reg.json.apiKey, pdf: await pdfAzienda(tag) });
+    /* La registrazione non emette piu' le chiavi: attivazione dalla dashboard
+     * aziendale. IP finto per azienda: il limite di 5 codici per IP e' una
+     * protezione reale. */
+    const ipAz = { 'x-forwarded-for': '10.42.0.' + (i + 1) };
+    const codAz = await req('sign', SIGN_PORT, 'POST', '/api/app/login/email', { email: tag + '@carico-comb.it' }, null, false, 'codice', ipAz);
+    const loginAz = await req('sign', SIGN_PORT, 'POST', '/api/app/login', { method: 'email', email: tag + '@carico-comb.it', code: codAz.json.code }, null, false, 'login', ipAz);
+    if (loginAz.status !== 200) throw new Error('login azienda ' + tag + ' -> ' + loginAz.status);
+    const attiva = await req('sign', SIGN_PORT, 'POST', '/api/app/gestione/le-mie-api', { azienda: 'Comb ' + i + ' S.r.l.' }, loginAz.json.token, false, 'attiva', ipAz);
+    if (attiva.status !== 200 || !attiva.json.apiKey) throw new Error('attivazione chiavi ' + tag + ' -> ' + attiva.status);
+    segretiSign.set('/hook/' + tag, attiva.json.webhookSecret);
+    aziendeSign.push({ i, tag, apiKey: attiva.json.apiKey, pdf: await pdfAzienda(tag) });
   }
   for (const a of AziendeAttend) {
     const ics = await req('attend', ATTEND_PORT, 'POST', B + '/import/ics', { ics: icsPer(a.id), webhookUrl: 'http://127.0.0.1:' + ATTEND_HOOK_PORT + '/hook/' + a.id }, a.chiave, false, 'ics');
