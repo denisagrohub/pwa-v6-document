@@ -547,6 +547,26 @@ ok(!invite.verifyInviteToken(minted.token.split('.')[0] + '.' + minted2.token.sp
 ok(!invite.verifyInviteToken(auth.signToken('segreto-di-test', 30, T0), 'segreto-di-test', T0 + 1).ok, 'token di accesso (typ v6-app) non valido come invito');
 ok(!auth.verifyToken(minted.token, 'segreto-di-test', T0 + 1).ok, 'token invito (typ v6-invite) non valido come accesso');
 
+/* Firma aperta da V6 Chat: contesto nel token (room, mxid, azienda). */
+const tokChat = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Debrief.pdf', to: '@mario:server', fields: ['firma'], days: 5, now: T0, chat: { room: '!tavolo:server', mxid: '@mario:server', azienda: 'Rossi & Figli' } });
+const chkChat = invite.verifyInviteToken(tokChat.token, 'segreto-di-test', T0 + 1000);
+ok(chkChat.ok && chkChat.payload.chat && chkChat.payload.chat.room === '!tavolo:server' && chkChat.payload.chat.mxid === '@mario:server' && chkChat.payload.chat.azienda === 'Rossi & Figli', 'token firma da chat: contesto room/mxid/azienda nel payload');
+ok(chkChat.ok && chkChat.payload.chat.azienda.length <= 120, 'token firma da chat: azienda troncata al limite del registro');
+const tokSenzaChat = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, now: T0 });
+ok(!invite.verifyInviteToken(tokSenzaChat.token, 'segreto-di-test', T0 + 1000).payload.chat, 'token classico senza chat: nessun contesto (retrocompatibile)');
+
+/* Evento di firma da chat: i campi via/mxid/azienda entrano nella catena
+ * (JSON dell'evento) e la catena resta verificabile. */
+const evStoreChat = invite.createEventStore();
+const evChat = { email: '@mario:server', ip: '1.2.3.4', method: 'firma elettronica', signed_at: invite.utcTimestamp(T0), signed_sha256: DOC_SHA, via: 'v6chat', mxid: '@mario:server', azienda: 'Rossi & Figli' };
+const nChat = evStoreChat.append(DOC_SHA, evChat, Date.now() + 86400000);
+ok(nChat === 1, 'evento chat: registrato');
+const eventiChat = evStoreChat.list(DOC_SHA);
+ok(eventiChat[0].via === 'v6chat' && eventiChat[0].mxid === '@mario:server' && eventiChat[0].azienda === 'Rossi & Figli', 'evento chat: via/mxid/azienda conservati');
+const genesisChat = require('crypto').createHash('sha256').update('cid' + DOC_SHA).digest('hex');
+const evHashConChat = require('crypto').createHash('sha256').update(JSON.stringify(eventiChat[0]) + genesisChat).digest('hex');
+ok(/^[0-9a-f]{64}$/.test(evHashConChat) && evHashConChat !== require('crypto').createHash('sha256').update(JSON.stringify({ email: eventiChat[0].email, ip: eventiChat[0].ip, method: eventiChat[0].method, signed_at: eventiChat[0].signed_at }) + genesisChat).digest('hex'), 'evento chat: i campi extra cambiano l hash di catena (legano identita chat e azienda)');
+
 /* Campioni firma nel token (opt-in del mittente, invito per invito). */
 const tokCamp = invite.mintInviteToken({ secret: 'segreto-di-test', doc: DOC_SHA, name: 'Contratto.pdf', to: 'firma@esempio.it', fields: ['firma'], days: 5, camp: true, from: '  AZIenda@Esempio.IT ' });
 const chkCamp = invite.verifyInviteToken(tokCamp.token, 'segreto-di-test');

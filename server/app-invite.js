@@ -108,6 +108,16 @@ function mintInviteToken(opts) {
   }
   if (opts.requireIdentity) payload.idauth = true;
   if (opts.neg) payload.neg = true;
+  /* Firma aperta da V6 Chat: contesto nel token. La room serve all'avviso
+   * «firmato» nella chat di origine; mxid e azienda finiscono nell'evento di
+   * firma e nel certificato (entrano nell'hash di catena). */
+  if (opts.chat && opts.chat.room) {
+    payload.chat = {
+      room: String(opts.chat.room).slice(0, 255),
+      mxid: String(opts.chat.mxid || '').slice(0, 255),
+      azienda: String(opts.chat.azienda || '').slice(0, 120)
+    };
+  }
   if (Number.isInteger(opts.seq) && opts.seq > 1) payload.seq = Math.min(opts.seq, SEQ_MAX);
   if (Number.isInteger(opts.signers) && opts.signers > 1) payload.signers = Math.min(opts.signers, SEQ_MAX);
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');

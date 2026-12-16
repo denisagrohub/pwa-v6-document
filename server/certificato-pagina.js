@@ -239,6 +239,10 @@ async function aggiungiPaginaCertificato(opts) {
     y -= 10;
     page.drawText('metodo: ' + (ev.method || 'firma elettronica'), { x: colX[2] + 3, y, size: 6.8, color: MUTED });
     if (ev.ip) page.drawText('IP: ' + ev.ip, { x: colX[1] + 3, y, size: 6.8, color: MUTED });
+    if (ev.via === 'v6chat') {
+      y -= 9.5;
+      page.drawText('via V6 Chat' + (ev.mxid ? ' \u00b7 ' + ev.mxid : '') + (ev.azienda ? ' \u00b7 per ' + ev.azienda : ''), { x: colX[2] + 3, y, size: 6.8, color: MUTED });
+    }
     if (ev.auth) {
       y -= 9.5;
       page.drawText('identit\u00e0: ' + ev.auth.schema + ' livello ' + ev.auth.level + ' (' + ev.auth.idp + '), autenticato il ' + String(ev.auth.auth_at).slice(0, 19) + ' UTC', { x: colX[2] + 3, y, size: 6.8, color: MUTED });
