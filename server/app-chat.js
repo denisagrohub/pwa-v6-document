@@ -1007,6 +1007,56 @@ async function preparaComunicazioni(env, utente, ruolo) {
   return stanza.id;
 }
 
+/* Puro: da un URI media Matrix a {server, mediaId}. null su tutto il resto
+ * (https://, data:, percorsi con ..). */
+function parseMxc(uri) {
+  const m = /^mxc:\/\/([^/]+)\/([^/?#]+)$/.exec(String(uri || '').trim());
+  if (!m || !m[1] || !m[2] || m[1].includes('..') || m[2].includes('..')) return null;
+  return { server: m[1], mediaId: m[2] };
+}
+
+/* Download di un allegato da Synapse col token della sessione dell'utente
+ * (che e' nella room e ha accesso al media). Endpoint autenticato nuovo con
+ * fallback su quello storico. Cap su byte: i PDF da firmare stanno dentro. */
+const MEDIA_MAX_BYTES = 15 * 1024 * 1024;
+async function scaricaMedia(env, token, uri, maxBytes) {
+  const parti = parseMxc(uri);
+  if (!parti) return { ok: false, motivo: 'url' };
+  const limite = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MEDIA_MAX_BYTES;
+  const base = homeserverDi(env).replace(/\/$/, '');
+  const percorsi = [
+    base + '/_matrix/client/v1/media/download/' + encodeURIComponent(parti.server) + '/' + encodeURIComponent(parti.mediaId),
+    base + '/_matrix/media/v3/download/' + encodeURIComponent(parti.server) + '/' + encodeURIComponent(parti.mediaId)
+  ];
+  for (const percorso of percorsi) {
+    const esito = await new Promise((resolve) => {
+      let parsed;
+      try { parsed = new URL(percorso); } catch (_) { return resolve({ ok: false, motivo: 'url' }); }
+      const req = https.request(parsed, { method: 'GET', headers: { Authorization: 'Bearer ' + String(token || '') }, timeout: 20000 }, (res) => {
+        const chunks = [];
+        let totale = 0;
+        res.on('data', (c) => {
+          totale += c.length;
+          if (totale > limite) { req.destroy(); resolve({ ok: false, motivo: 'troppo_grande' }); return; }
+          chunks.push(c);
+        });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve({ ok: true, bytes: Buffer.concat(chunks), contentType: res.headers['content-type'] || '' });
+          } else {
+            resolve({ ok: false, motivo: 'http', status: res.statusCode });
+          }
+        });
+      });
+      req.on('timeout', () => { req.destroy(); resolve({ ok: false, motivo: 'timeout' }); });
+      req.on('error', () => resolve({ ok: false, motivo: 'rete' }));
+      req.end();
+    });
+    if (esito.ok) return esito;
+  }
+  return { ok: false, motivo: 'media' };
+}
+
 /* Room-avvisi personale: messaggi del bot a UN solo utente (potere di firma
  * e altri avvisi riservati). Alias per localpart: una room per persona,
  * creata al primo avviso, invito idempotente. Mai bloccante: chi chiama
@@ -1469,6 +1519,8 @@ module.exports = {
   rispondiAiuto,
   preparaComunicazioni,
   avvisaAgente,
+  parseMxc,
+  scaricaMedia,
   ALIAS_COMUNICAZIONI,
   TIPO_EVENTO_AUDIT,
   scriviAudit,
