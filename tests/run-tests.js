@@ -1329,6 +1329,34 @@ ok(attivato && attivato.partnerId === recKeyless.partner.partnerId && attivato.k
 ok(regKeyless.list().length === 1, 'saas: attivazione -> nessun doppione nel registro');
 ok(regKeyless.attivaChiavi(recKeyless.partner.partnerId, chiaviAtt).keyHash === attivato.keyHash, 'saas: riattivazione idempotente (sovrascrive le chiavi)');
 
+/* Agenti con potere di firma (firma da V6 Chat): grant (partnerId, mxid). */
+const agClock = [T0];
+const agentiStore = saas.createAgentiStore(() => agClock[0]);
+const MX_A = '@mario.rossi:v6chat-synapse.onrender.com';
+const MX_B = '@anna.bianchi:v6chat-synapse.onrender.com';
+ok(agentiStore.get('rossi', MX_A) === null, 'agenti: nessun grant all inizio');
+ok(agentiStore.imposta({ partnerId: 'rossi', mxid: 'javascript:alert(1)', email: 'm@x.it', abilitato: true }) === null, 'agenti: mxid non valido rifiutato');
+ok(agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'non-e-email', abilitato: true }) === null, 'agenti: email non valida rifiutata');
+const g0 = agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'Mario@Rossi.it', abilitato: false, da: 'titolo@rossi.it' });
+ok(g0 && g0.email === 'mario@rossi.it' && g0.emailVerificata === false && g0.abilitato === false, 'agenti: grant creato con email normalizzata e NON verificata');
+ok(agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'Mario@Rossi.it', abilitato: true }).abilitato === false, 'agenti: abilitazione bloccata senza email verificata');
+ok(agentiStore.verificaEmail('rossi', MX_A).emailVerificata === true, 'agenti: conferma codice -> email verificata');
+const g1 = agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'mario@rossi.it', abilitato: true, da: 'titolo@rossi.it' });
+ok(g1.abilitato === true && g1.emailVerificata === true, 'agenti: abilitazione con email verificata');
+ok(agentiStore.get('rossi', '@MARIO.ROSSI:V6CHAT-SYNAPSE.ONRENDER.COM').mxid === MX_A, 'agenti: mxid normalizzato (case-insensitive)');
+const g2 = agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'nuova@rossi.it', abilitato: true, da: 'titolo@rossi.it' });
+ok(g2.email === 'nuova@rossi.it' && g2.emailVerificata === false && g2.abilitato === false, 'agenti: email diversa -> verifica azzerata e abilitazione revocata');
+agentiStore.verificaEmail('rossi', MX_A);
+agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'nuova@rossi.it', abilitato: true });
+const hydr = saas.createAgentiStore(() => agClock[0]);
+hydr.hydrate(agentiStore.serialize());
+ok(hydr.get('rossi', MX_A).abilitato === true && hydr.get('rossi', MX_A).emailVerificata === true, 'agenti: serialize/hydrate roundtrip');
+hydr.hydrate([{ partnerId: 'rossi', mxid: 'non-valida', email: 'x@y.it' }]);
+ok(hydr.sizes().agenti === 1, 'agenti: hydrate scarta le voci non valide');
+const listaAg = agentiStore.lista('rossi');
+ok(listaAg.length === 1 && listaAg[0].da === 'titolo@rossi.it', 'agenti: lista per azienda con chi ha concesso');
+ok(agentiStore.lista('altra-azienda').length === 0, 'agenti: lista di un altra azienda vuota');
+
 /* Piani: quota gratuita 2/settimana e cambio piano */
 ok(saas.PIANI.gratuita.envelopeSettimana === 2 && saas.PIANI.gratuita.firmatariMax === 1, 'saas: piano gratuito = 2 envelope/settimana, 1 firmatario');
 ok(saas.PIANI.enterprise.envelopeMese === 0 && saas.PIANI.enterprise.firmatariMax === 10, 'saas: piano enterprise = illimitato, 10 firmatari');
