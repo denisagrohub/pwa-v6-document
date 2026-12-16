@@ -127,13 +127,50 @@ function totpUtente(email) {
 
 /* Fase 2 — verifica dell'identita' (SPID/CIE) via proxy OIDC.
  * Con il connettore configurato l'health mostra "identity": true e l'admin puo'
- * richiedere la verifica sui singoli inviti (requireIdentity). */
-const SPID_OIDC_CLIENT_ID = process.env.SPID_OIDC_CLIENT_ID;
-const SPID_OIDC_CLIENT_SECRET = process.env.SPID_OIDC_CLIENT_SECRET;
-const SPID_OIDC_REDIRECT_URI = process.env.SPID_OIDC_REDIRECT_URI;
-const SPID_OIDC_ISSUER = (process.env.SPID_OIDC_ISSUER || '').replace(/\/+$/, '');
-const SPID_OIDC_JWKS_URI = process.env.SPID_OIDC_JWKS_URI || (SPID_OIDC_ISSUER ? SPID_OIDC_ISSUER + '/jwks' : '');
-const IDENTITY_CONFIGURED = !!(SPID_OIDC_CLIENT_ID && SPID_OIDC_CLIENT_SECRET && SPID_OIDC_REDIRECT_URI);
+ * richiedere la verifica sui singoli inviti (requireIdentity).
+ * Connettore e TSA sono configurabili ANCHE dal pannello del gestore: i valori
+ * salvati lì (cifrati nella directory dati) idratano le env PRIMA che queste
+ * costanti le leggano, e il POST del pannello aggiorna le env a runtime (senza
+ * redeploy). Le env di Render vincono quando presenti: sono il canale primario,
+ * il pannello e' l'override comodo per i campi scomodi (CA PEM) e rapidi. */
+const CONNETTORE_FILE = 'v6-sign-connettore.json';
+const CONNETTORE_ENV_KEYS = [
+  'SPID_OIDC_CLIENT_ID', 'SPID_OIDC_CLIENT_SECRET', 'SPID_OIDC_REDIRECT_URI',
+  'SPID_OIDC_ISSUER', 'SPID_OIDC_JWKS_URI', 'SPID_ACR_VALUES', 'SPID_SCHEMA',
+  'V6_TSA_URL', 'V6_TSA_CA_PEM', 'V6_TSA_QUALIFICATA'
+];
+const CONNETTORE_ENV_BOOT = new Set(CONNETTORE_ENV_KEYS.filter((k) => String(process.env[k] || '').trim()));
+function idrataConnettoreDaImpostazioni() {
+  let salvato = null;
+  try { salvato = persist.leggiJsonCifrato(CONNETTORE_FILE, null); } catch (_) { return; }
+  if (!salvato || typeof salvato !== 'object' || Array.isArray(salvato)) return;
+  for (const k of CONNETTORE_ENV_KEYS) {
+    if (process.env[k] === undefined && typeof salvato[k] === 'string') process.env[k] = salvato[k];
+  }
+}
+idrataConnettoreDaImpostazioni();
+
+let SPID_OIDC_CLIENT_ID = process.env.SPID_OIDC_CLIENT_ID;
+let SPID_OIDC_CLIENT_SECRET = process.env.SPID_OIDC_CLIENT_SECRET;
+let SPID_OIDC_REDIRECT_URI = process.env.SPID_OIDC_REDIRECT_URI;
+let SPID_OIDC_ISSUER = (process.env.SPID_OIDC_ISSUER || '').replace(/\/+$/, '');
+let SPID_OIDC_JWKS_URI = process.env.SPID_OIDC_JWKS_URI || (SPID_OIDC_ISSUER ? SPID_OIDC_ISSUER + '/jwks' : '');
+let IDENTITY_CONFIGURED = !!(SPID_OIDC_CLIENT_ID && SPID_OIDC_CLIENT_SECRET && SPID_OIDC_REDIRECT_URI);
+/* acr_values e schema dell'attestazione: CIE Id (Ministero dell'Interno) non
+ * usa gli acr SPID — SPID_ACR_VALUES='' li toglie, SPID_SCHEMA='CIE' incisa
+ * "identita: CIE livello 2" nel certificato. */
+let SPID_ACR_VALUES = process.env.SPID_ACR_VALUES !== undefined ? process.env.SPID_ACR_VALUES : 'https://www.spid.gov.it/acr/spid-l2';
+let SPID_SCHEMA = invite.IDENTITY_SCHEMAS.includes(String(process.env.SPID_SCHEMA || '').trim()) ? String(process.env.SPID_SCHEMA).trim() : 'SPID';
+function ricaricaConnettore() {
+  SPID_OIDC_CLIENT_ID = process.env.SPID_OIDC_CLIENT_ID;
+  SPID_OIDC_CLIENT_SECRET = process.env.SPID_OIDC_CLIENT_SECRET;
+  SPID_OIDC_REDIRECT_URI = process.env.SPID_OIDC_REDIRECT_URI;
+  SPID_OIDC_ISSUER = (process.env.SPID_OIDC_ISSUER || '').replace(/\/+$/, '');
+  SPID_OIDC_JWKS_URI = process.env.SPID_OIDC_JWKS_URI || (SPID_OIDC_ISSUER ? SPID_OIDC_ISSUER + '/jwks' : '');
+  IDENTITY_CONFIGURED = !!(SPID_OIDC_CLIENT_ID && SPID_OIDC_CLIENT_SECRET && SPID_OIDC_REDIRECT_URI);
+  SPID_ACR_VALUES = process.env.SPID_ACR_VALUES !== undefined ? process.env.SPID_ACR_VALUES : 'https://www.spid.gov.it/acr/spid-l2';
+  SPID_SCHEMA = invite.IDENTITY_SCHEMAS.includes(String(process.env.SPID_SCHEMA || '').trim()) ? String(process.env.SPID_SCHEMA).trim() : 'SPID';
+}
 const IDENTITY_FLOW_TTL_MS = 10 * 60 * 1000;
 
 /* Fase 4 — metodi di accesso alternativi al codice statico:
@@ -1377,8 +1414,117 @@ async function handleGestioneImpostazioniCheckout(req, res) {
 /* Impostazioni di sistema (solo operatore): fotografia della configurazione
  * software del server + preferenze runtime (email di amministrazione, copia
  * V6, listini revisione). */
-async function handleGestioneSistema(req, res) {
+/* Connettore identità (SPID/CIE) e TSA: lettura e scrittura dal pannello del
+ * gestore. Il client secret e la CA PEM sono write-only (mai ridetti indietro);
+ * le env di Render vincono sui valori salvati; ogni modifica richiede il codice
+ * TOTP del gestore (quando il TOTP è configurato) e finisce nell'audit. */
+function connettoreSalvato() {
+  let salvato = null;
+  try { salvato = persist.leggiJsonCifrato(CONNETTORE_FILE, null); } catch (_) { return null; }
+  return salvato && typeof salvato === 'object' && !Array.isArray(salvato) ? salvato : {};
+}
+function salvaConnettore(salvato) {
+  persist.salvaBufferAtomicoCifrato(CONNETTORE_FILE, Buffer.from(JSON.stringify(salvato), 'utf8'));
+}
+function fonteConnettore(chiave) {
+  if (CONNETTORE_ENV_BOOT.has(chiave)) return 'env';
+  const salvato = connettoreSalvato();
+  return typeof salvato[chiave] === 'string' && salvato[chiave] !== '' ? 'pannello' : null;
+}
+async function handleGestioneConnettore(req, res) {
   if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') {
+    return sendJson(res, 200, {
+      ok: true,
+      attiva: IDENTITY_CONFIGURED,
+      tsaAttiva: !!tsa.urlTsa(configurazioneTsa()),
+      tsaQualificata: tsa.qualificata(configurazioneTsa()),
+      totp: !!totpVerifier,
+      connettore: {
+        issuer: { valore: SPID_OIDC_ISSUER, fonte: fonteConnettore('SPID_OIDC_ISSUER') },
+        clientId: { valore: SPID_OIDC_CLIENT_ID || '', fonte: fonteConnettore('SPID_OIDC_CLIENT_ID') },
+        clientSecret: { configurato: !!SPID_OIDC_CLIENT_SECRET, fonte: fonteConnettore('SPID_OIDC_CLIENT_SECRET') },
+        redirectUri: { valore: SPID_OIDC_REDIRECT_URI || '', fonte: fonteConnettore('SPID_OIDC_REDIRECT_URI') },
+        jwksUri: { valore: SPID_OIDC_JWKS_URI || '', fonte: fonteConnettore('SPID_OIDC_JWKS_URI') },
+        acrValues: { valore: SPID_ACR_VALUES || '', fonte: fonteConnettore('SPID_ACR_VALUES') },
+        schema: { valore: SPID_SCHEMA, fonte: fonteConnettore('SPID_SCHEMA') }
+      },
+      tsa: {
+        url: { valore: String(process.env.V6_TSA_URL || '').trim(), fonte: fonteConnettore('V6_TSA_URL') },
+        caPem: { configurato: !!String(process.env.V6_TSA_CA_PEM || '').trim(), fonte: fonteConnettore('V6_TSA_CA_PEM') },
+        qualificata: { valore: tsa.qualificata(configurazioneTsa()), fonte: fonteConnettore('V6_TSA_QUALIFICATA') }
+      }
+    });
+  }
+  if (req.method !== 'POST') {
+    return sendJson(res, 405, { ok: false, error: 'Metodo non consentito' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (totpVerifier) {
+    const v = totpVerifier.verify(payload && payload.totp);
+    if (!v.ok) {
+      return sendJson(res, 401, { ok: false, error: 'Codice TOTP del gestore non valido o scaduto' });
+    }
+  }
+  const testo = (v, max) => {
+    if (v === undefined || v === null) return undefined;
+    return String(v).trim().slice(0, max);
+  };
+  const urlOk = (u) => {
+    if (!u) return true;
+    try { const p = new URL(u); return p.protocol === 'https:' || (p.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(p.hostname)); } catch (_) { return false; }
+  };
+  const issuer = testo(payload.issuer, 300);
+  const clientId = testo(payload.clientId, 200);
+  const clientSecret = testo(payload.clientSecret, 500);
+  const redirectUri = testo(payload.redirectUri, 400);
+  const jwksUri = testo(payload.jwksUri, 400);
+  const acrValues = testo(payload.acrValues, 300);
+  const schema = testo(payload.schema, 10);
+  const tsaUrl = testo(payload.tsaUrl, 400);
+  const tsaCaPem = testo(payload.tsaCaPem, 20000);
+  if (issuer !== undefined && issuer !== '' && !urlOk(issuer)) return sendJson(res, 400, { ok: false, error: 'Issuer non valido (URL https)' });
+  if (redirectUri !== undefined && redirectUri !== '' && !urlOk(redirectUri)) return sendJson(res, 400, { ok: false, error: 'Redirect URI non valido (URL https)' });
+  if (jwksUri !== undefined && jwksUri !== '' && !urlOk(jwksUri)) return sendJson(res, 400, { ok: false, error: 'JWKS URI non valido (URL https)' });
+  if (tsaUrl !== undefined && tsaUrl !== '' && !urlOk(tsaUrl)) return sendJson(res, 400, { ok: false, error: 'URL TSA non valido (URL https)' });
+  if (tsaCaPem !== undefined && tsaCaPem !== '' && !tsaCaPem.includes('-----BEGIN CERTIFICATE-----')) return sendJson(res, 400, { ok: false, error: 'CA PEM non valido: serve un certificato PEM (-----BEGIN CERTIFICATE-----)' });
+  if (schema !== undefined && schema !== '' && !invite.IDENTITY_SCHEMAS.includes(schema)) return sendJson(res, 400, { ok: false, error: 'Schema non valido: SPID o CIE' });
+  const salvato = connettoreSalvato() || {};
+  const campi = [];
+  const applica = (chiave, valore) => {
+    if (valore === undefined) return;
+    process.env[chiave] = valore;
+    salvato[chiave] = valore;
+    campi.push(chiave);
+  };
+  applica('SPID_OIDC_ISSUER', issuer);
+  applica('SPID_OIDC_CLIENT_ID', clientId);
+  /* Write-only: campo vuoto = il secret esistente resta; si sovrascrive solo
+   * mandandone uno nuovo. */
+  applica('SPID_OIDC_CLIENT_SECRET', clientSecret === '' ? undefined : clientSecret);
+  applica('SPID_OIDC_REDIRECT_URI', redirectUri);
+  applica('SPID_OIDC_JWKS_URI', jwksUri);
+  applica('SPID_ACR_VALUES', acrValues);
+  applica('SPID_SCHEMA', schema);
+  applica('V6_TSA_URL', tsaUrl);
+  applica('V6_TSA_CA_PEM', tsaCaPem === '' ? undefined : tsaCaPem);
+  if (payload.tsaQualificata !== undefined) {
+    const q = payload.tsaQualificata === true || payload.tsaQualificata === 'true' || payload.tsaQualificata === 1 ? '1' : '';
+    applica('V6_TSA_QUALIFICATA', q);
+  }
+  ricaricaConnettore();
+  salvaConnettore(salvato);
+  audit.append('operatore', 'connettore-aggiornato', { campi, identitaAttiva: IDENTITY_CONFIGURED, tsaQualificata: tsa.qualificata(configurazioneTsa()) });
+  return sendJson(res, 200, { ok: true, attiva: IDENTITY_CONFIGURED, tsaAttiva: !!tsa.urlTsa(configurazioneTsa()), campi });
+}
+
+async function handleGestioneSistema(req, res) {  if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
   if (req.method === 'GET') {
     return sendJson(res, 200, {
@@ -3185,6 +3331,15 @@ async function handleInviteSigned(req, res) {
 
 const pdfPool = pdfpool.createPdfPool({});
 
+/* Config TSA effettiva: env di prima (già idratata all'avvio coi valori del
+ * pannello), il chiamante la passa al worker che nasce con una copia di env. */
+function configurazioneTsa() {
+  return {
+    url: String(process.env.V6_TSA_URL || '').trim(),
+    qualificata: tsa.qualificata()
+  };
+}
+
 /* Assemblaggio del documento finale unico: PDF base + risposte e firme di
  * tutti i firmatari (riga di audit inclusa) + pagina di certificato con la
  * catena degli eventi del server. Il lavoro CPU-bound (pdf-lib) gira in un
@@ -3208,7 +3363,8 @@ async function assembleFinalInPool(docSha, docName) {
       eventi: eventStore.list(docSha),
       revisione: (signedStore.meta(docSha) || {}).revisione || null,
       codice: (signedStore.meta(docSha) || {}).codice || '',
-      baseUrl: basePubblico()
+      baseUrl: basePubblico(),
+      tsaCfg: configurazioneTsa()
     });
   } catch (err) {
     if (/Cannot find module/i.test(err.message) && /pdf-lib/.test(err.message)) {
@@ -3361,12 +3517,12 @@ async function assembleFinal(docSha, docName) {
      * certificato ne riporta l'esito. */
     let tsaInfo = null;
     let tsaNota = { tipo: 'non-richiesto' };
-    if (tsa.urlTsa()) {
+    if (tsa.urlTsa(configurazioneTsa())) {
       try {
-        const t = await tsa.richiediTimestamp(finalBytes);
+        const t = await tsa.richiediTimestamp(finalBytes, null, configurazioneTsa());
         if (t.ok) {
           tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
-          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata() };
+          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata(configurazioneTsa()) };
           console.log('TSA: timestamp RFC 3161 ottenuto da ' + t.tsaUrl + ' per ' + docSha.slice(0, 8));
         } else {
           tsaNota = { tipo: 'rifiutato', motivo: t.reason };
@@ -3493,13 +3649,6 @@ async function handleInviteFinal(req, res) {
 }
 
 /* ---------- Fase 2 — autenticazione SPID/CIE via proxy OIDC ---------- */
-
-/* Connettore OIDC di identita' (SPID o CIE): l'issuer decide il sistema.
- * acr_values e schema dell'attestazione sono configurabili perche' CIE Id
- * (Ministero dell'Interno) non usa gli acr SPID: SPID_ACR_VALUES='' li toglie,
- * SPID_SCHEMA='CIE' incisa "identita: CIE livello 2" nel certificato. */
-const SPID_ACR_VALUES = process.env.SPID_ACR_VALUES !== undefined ? process.env.SPID_ACR_VALUES : 'https://www.spid.gov.it/acr/spid-l2';
-const SPID_SCHEMA = invite.IDENTITY_SCHEMAS.includes(String(process.env.SPID_SCHEMA || '').trim()) ? String(process.env.SPID_SCHEMA).trim() : 'SPID';
 
 function requestUrl(method, url, headers, body) {
   return new Promise((resolve, reject) => {
@@ -5923,6 +6072,9 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname === '/api/app/gestione/identita') {
     if (!accessOk(req, res)) return;
     return sendJson(res, 200, { ok: true, attiva: IDENTITY_CONFIGURED });
+  }
+  if (pathname === '/api/app/gestione/connettore') {
+    return handleGestioneConnettore(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/controlla-pdf') {
     return handleGestioneControllaPdf(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

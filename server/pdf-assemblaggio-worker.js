@@ -60,12 +60,12 @@ const certificatoPagina = require('./certificato-pagina.js');
     const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
     let tsaInfo = null;
     let tsaNota = { tipo: 'non-richiesto' };
-    if (tsa.urlTsa()) {
+    if (tsa.urlTsa(job.tsaCfg)) {
       try {
-        const t = await tsa.richiediTimestamp(finalBytes);
+        const t = await tsa.richiediTimestamp(finalBytes, null, job.tsaCfg);
         if (t.ok) {
           tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
-          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata() };
+          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata(job.tsaCfg) };
         } else {
           tsaNota = { tipo: 'rifiutato', motivo: t.reason };
         }

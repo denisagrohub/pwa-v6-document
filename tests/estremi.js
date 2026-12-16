@@ -10,6 +10,9 @@ process.env.APP_TOKEN_SECRET = 'segreto-estremi';
 process.env.V6_SAS_PARTNERS = 'avversario:v6sk_estremi123:v6wh_segretoestremi';
 process.env.APP_LOGIN_EMAIL = 'denis@estremi.it';
 process.env.APP_EMAIL_CODE_ECHO = '1';
+/* TOTP del gestore: serve per il POST del pannello connettore (sezione I);
+ * non tocca il login col codice email, quindi i primi scenari restano validi. */
+process.env.TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 process.env.V6_VIES_OFF = '1';
 /* Sink SMTP minimo (come nei test di carico): l'invio vera richiede SMTP. */
 const SMTP_PORT = 3698;
@@ -30,7 +33,8 @@ const { spawn } = require('child_process');
 for (const f of ['v6-saas-partner.json', 'v6-saas-envelope.json', 'v6-saas-mappa-parti.json',
   'v6-sign-modelli.json', 'v6-sign-professionisti.json', 'v6-sign-richieste-revisione.json',
   'v6-sign-impostazioni.json', 'v6-sign-impostazioni-sistema.json', 'v6-sign-depositi.json',
-  'v6-sign-session-epoch.json', 'v6-sign-totp.json', 'v6-sign-audit.json']) {
+  'v6-sign-session-epoch.json', 'v6-sign-totp.json', 'v6-sign-audit.json',
+  'v6-sign-connettore.json']) {
   fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
 for (const f of fs.readdirSync(os.tmpdir())) {
@@ -440,6 +444,66 @@ async function pdfConCampi(testo) {
    * esiste: la verifichiamo con la catena OIDC in unit (fase 2). */
   const verifyDopo = await req2('POST', '/api/app/invite/verify', { token: tokInvitoIdent });
   assert(verifyDopo.status === 200 && verifyDopo.json().identityVerified === false, 'H10 senza callback OIDC la verifica resta non superata');
+
+  /* ---------- I. Connettore identità e TSA dal pannello del gestore ---------- */
+  const login = require('../server/app-login.js');
+  const connNoToken = await req('GET', '/api/app/gestione/connettore');
+  assert(connNoToken.status === 401, 'I1 gestione/connettore senza token -> 401');
+  const connTenant = await req('GET', '/api/app/gestione/connettore', null, tokAz);
+  assert(connTenant.status === 403, 'I2 gestione/connettore con token azienda -> 403');
+  const connOp = await req('GET', '/api/app/gestione/connettore', null, tokOp);
+  assert(connOp.status === 200 && connOp.json().attiva === false && connOp.json().tsaAttiva === false && connOp.json().totp === true,
+    'I3 GET operatore: stato iniziale (identita off, TSA off, TOTP richiesto)');
+  /* Il verificatore TOTP ha anti-replay: ogni timestep vale UNA volta.
+   * I POST di validazione usano quindi contatori distinti (-1, 0, +1) e il
+   * salvataggio finale aspetta la finestra successiva. */
+  const codiceTotpDi = (t) => login.totpAt(login.parseTotpSecret(process.env.TOTP_SECRET), t);
+  const adessoTotp = Math.floor(Date.now() / 1000);
+  const totps = [codiceTotpDi(adessoTotp - 30), codiceTotpDi(adessoTotp), codiceTotpDi(adessoTotp + 30)];
+  const connTotpSbagliato = await req('POST', '/api/app/gestione/connettore', { issuer: 'https://idp.test', totp: '000000' }, tokOp);
+  assert(connTotpSbagliato.status === 401, 'I4 POST con TOTP sbagliato -> 401');
+  const connUrlCattiva = await req('POST', '/api/app/gestione/connettore', { issuer: 'http://cattivo.example', totp: totps[0] }, tokOp);
+  assert(connUrlCattiva.status === 400, 'I5 issuer http non-localhost -> 400');
+  const connCaCattiva = await req('POST', '/api/app/gestione/connettore', { tsaCaPem: 'non-un-pem', totp: totps[1] }, tokOp);
+  assert(connCaCattiva.status === 400, 'I6 CA PEM non valida -> 400');
+  const connSchemaCattivo = await req('POST', '/api/app/gestione/connettore', { schema: 'PASSPORT', totp: totps[2] }, tokOp);
+  assert(connSchemaCattivo.status === 400, 'I7 schema non valido -> 400');
+  /* Aspetta una finestra STRETTAMENTE successiva all'ultimo contatore
+   * consumato (base+1): altrimenti il nuovo "adesso" coinciderebbe col
+   * contatore gia' speso in I7 e l'anti-replay rifiuterebbe il codice. */
+  const ultimoContatore = Math.floor(adessoTotp / 30) + 1;
+  while (Math.floor(Date.now() / 1000 / 30) <= ultimoContatore) await wait(500);
+  const connSalva = await req('POST', '/api/app/gestione/connettore', {
+    issuer: 'https://idp.pannello.test', clientId: 'client-pannello', clientSecret: 'segreto-pannello',
+    redirectUri: 'https://www.v6impresa.it/sign/callback', schema: 'CIE',
+    tsaUrl: 'https://tsa.pannello.test', tsaQualificata: true, totp: codiceTotpDi(Math.floor(Date.now() / 1000))
+  }, tokOp);
+  assert(connSalva.status === 200 && connSalva.json().attiva === true && connSalva.json().tsaAttiva === true,
+    'I8 POST completo: connettore+TSA salvati dal pannello, identita attiva (' + connSalva.status + ' ' + JSON.stringify(connSalva.json()) + ')');
+  const connDopo = await req('GET', '/api/app/gestione/connettore', null, tokOp);
+  const ck = connDopo.json().connettore || {};
+  assert(connDopo.json().attiva === true && connDopo.json().tsaQualificata === true
+    && ck.clientSecret && ck.clientSecret.configurato === true && ck.clientSecret.valore === undefined
+    && ck.issuer.valore === 'https://idp.pannello.test' && ck.issuer.fonte === 'pannello'
+    && ck.schema.valore === 'CIE',
+    'I9 GET dopo il salvataggio: secret write-only, fonte pannello, schema CIE, TSA qualificata');
+  const identDopoPannello = await req('GET', '/api/app/gestione/identita', null, tokAz);
+  assert(identDopoPannello.status === 200 && identDopoPannello.json().attiva === true,
+    'I10 dopo la configurazione dal pannello il server dichiara identita attiva anche ai tenant');
+  const pdfPannello = await pdfConCampi('Contratto identita - pannello');
+  const invioPannello = await req('POST', '/api/app/gestione/documenti/invia', {
+    pdfBase64: pdfPannello.toString('base64'), nome: 'identita-pannello.pdf', giorni: 15,
+    parti: [{ email: 'firmatario@estremi.it', campi: ['Firma'], identita: true }]
+  }, tokAz);
+  assert(invioPannello.status === 200, 'I11 invio con identita richiesta ora accettato: la configurazione vale a caldo (' + invioPannello.status + ')');
+  const codOp2 = await req2('POST', '/api/app/login/email', { email: 'denis@estremi.it' });
+  assert(codOp2.status === 200 && codOp2.json().code, 'I12 login operatore sul server con connettore in env');
+  const loginOp2 = await req2('POST', '/api/app/login', { method: 'email', email: 'denis@estremi.it', code: codOp2.json().code });
+  const tokOp2 = loginOp2.json().token;
+  assert(loginOp2.status === 200 && tokOp2, 'I13 token operatore sul server con connettore in env');
+  const connEnv = await req2('GET', '/api/app/gestione/connettore', null, tokOp2);
+  assert(connEnv.status === 200 && connEnv.json().attiva === true && (connEnv.json().connettore.issuer || {}).fonte === 'env',
+    'I14 sul server con SPID_OIDC_* in env la fonte e\' env: le variabili di Render restano primarie');
 
   const salute = await req('GET', '/api/health');
   assert(salute.status === 200 && salute.json().ok, 'F4 dopo l\'assalto: health ancora verde');

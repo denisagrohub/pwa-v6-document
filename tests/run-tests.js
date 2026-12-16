@@ -2834,6 +2834,24 @@ const certificatoAsync = (async () => {
   ok(rawQ2.includes('MARCA TEMPORALE OTTENUTA') && !rawQ2.includes('ART. 41 EIDAS'), 'certificato: pill normale senza il flag');
   if (qPrec === undefined) delete process.env.V6_TSA_QUALIFICATA; else process.env.V6_TSA_QUALIFICATA = qPrec;
 
+  /* TSA via config runtime: il pannello del gestore scrive le env del processo
+   * ma i worker nascono con una copia — per loro il valore viaggia nel job
+   * (cfg). L'env resta primaria: senza cfg si usa quella, con cfg solo se
+   * l'env non c'e'. */
+  const uPrec = process.env.V6_TSA_URL;
+  const qPrec2 = process.env.V6_TSA_QUALIFICATA;
+  delete process.env.V6_TSA_URL;
+  delete process.env.V6_TSA_QUALIFICATA;
+  ok(tsaQ.urlTsa() === '', 'tsa: urlTsa() vuota senza env e senza cfg');
+  ok(tsaQ.urlTsa({ url: 'https://tsa-pannello.example' }) === 'https://tsa-pannello.example', 'tsa: urlTsa() usa la cfg del pannello senza env');
+  ok(tsaQ.qualificata() === false && tsaQ.qualificata({ qualificata: true }) === true, 'tsa: qualificata() segue il flag della cfg senza env');
+  process.env.V6_TSA_URL = 'https://env-primaria.example';
+  process.env.V6_TSA_QUALIFICATA = '1';
+  ok(tsaQ.urlTsa({ url: 'https://tsa-pannello.example' }) === 'https://env-primaria.example', 'tsa: l\'env V6_TSA_URL resta primaria sulla cfg');
+  ok(tsaQ.qualificata({ qualificata: false }) === true, 'tsa: l\'env V6_TSA_QUALIFICATA resta primaria sulla cfg');
+  if (uPrec === undefined) delete process.env.V6_TSA_URL; else process.env.V6_TSA_URL = uPrec;
+  if (qPrec2 === undefined) delete process.env.V6_TSA_QUALIFICATA; else process.env.V6_TSA_QUALIFICATA = qPrec2;
+
   /* QR vero: la matrice disegnata nel PDF deve essere ESATTAMENTE la codifica
    * del payload (cid + radice del certificato), rigenerata qui con l'encoder
    * e confrontata rettangolo per rettangolo col contenuto decompresso del
