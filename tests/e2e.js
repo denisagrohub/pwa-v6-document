@@ -769,6 +769,28 @@ function assert(cond, msg) {
   const campEsterno = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokCampioni));
   assert(campEsterno.status === 200 && campEsterno.json().ok && !campEsterno.json().datiAzienda,
     'firmatario esterno: i dati azienda NON arrivano (solo i campioni allegati)');
+  /* Azienda GIA' REGISTRATA invitata a firmare il documento di un'altra
+   * azienda: con l'opt-in riceve i campioni del MITTENTE (solo i suoi, non
+   * una mistura) e mai i propri dati azienda; senza opt-in non riceve nulla. */
+  const campForma = await req('POST', '/api/app/gestione/impostazioni/campioni', { timbro: pngCampione.toString('base64') }, loginForma.json().token);
+  assert(campForma.status === 200 && campForma.json().campioni.timbro,
+    'la seconda azienda registrata salva il suo campione timbro');
+  const tokFraAziende = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'd'.repeat(64), name: 'contratto-fra-aziende.pdf', to: 'antonio@azienda-e2e.it',
+    fields: ['firma'], days: 1, camp: true, from: 'api@formanext-e2e.it'
+  }).token;
+  const campFraAziende = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraAziende));
+  assert(campFraAziende.status === 200 && campFraAziende.json().ok
+    && campFraAziende.json().campioni.timbro && !campFraAziende.json().campioni.firma && !campFraAziende.json().datiAzienda,
+    'azienda registrata invitata da un\u2019altra azienda: riceve SOLO i campioni del mittente, mai i suoi dati azienda');
+  const tokFraSenza = invito.mintInviteToken({
+    secret: 'segreto-e2e', doc: 'e'.repeat(64), name: 'contratto-fra-senza.pdf', to: 'antonio@azienda-e2e.it',
+    fields: ['firma'], days: 1, from: 'api@formanext-e2e.it'
+  }).token;
+  const campFraSenza = await req('GET', '/api/app/invite/campioni?token=' + encodeURIComponent(tokFraSenza));
+  assert(campFraSenza.status === 200 && campFraSenza.json().ok && Object.keys(campFraSenza.json().campioni || {}).length === 0
+    && !campFraSenza.json().datiAzienda,
+    'azienda registrata invitata senza opt-in: nessun campione, nemmeno i propri');
   const campFalso = await req('GET', '/api/app/invite/campioni?token=modifica.mac');
   assert(campFalso.status === 401, 'campioni con token falsificato -> 401');
   const sysGet = await req('GET', '/api/app/gestione/sistema', null, tok);
