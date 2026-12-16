@@ -12,6 +12,9 @@ let partners = [];
 let professionisti = [];
 let richieste = [];
 let osservabilita = null;
+let agenti = [];
+let agentiSenzaRegistrazione = false;
+let agentiVerificaTtlMin = 10;
 
 const RUOLO_LABEL = { avvocato: 'Avvocato', commercialista: 'Commercialista' };
 
@@ -96,29 +99,148 @@ function fmtSize(n) {
 }
 
 function setGestTab(next) {
-  tab = next === 'documenti' || next === 'modelli' || next === 'osservabilita' ? next : 'dashboard';
+  tab = next === 'agenti' || next === 'documenti' || next === 'modelli' || next === 'osservabilita' ? next : 'dashboard';
   renderTab();
 }
 
 function renderTab() {
   const isDash = tab === 'dashboard';
+  const isAgenti = tab === 'agenti';
   const isMod = tab === 'modelli';
   const isOss = tab === 'osservabilita';
   $('gest-tab-dashboard').classList.toggle('active', isDash);
+  $('gest-tab-agenti').classList.toggle('active', isAgenti);
   $('gest-tab-modelli').classList.toggle('active', isMod);
-  $('gest-tab-documenti').classList.toggle('active', !isDash && !isMod && !isOss);
+  $('gest-tab-documenti').classList.toggle('active', !isDash && !isAgenti && !isMod && !isOss);
   $('gest-tab-osservabilita').classList.toggle('active', isOss);
   $('gest-pane-dashboard').classList.toggle('hidden', !isDash);
+  $('gest-pane-agenti').classList.toggle('hidden', !isAgenti);
   $('gest-pane-modelli').classList.toggle('hidden', !isMod);
-  $('gest-pane-documenti').classList.toggle('hidden', isDash || isMod || isOss);
+  $('gest-pane-documenti').classList.toggle('hidden', isDash || isAgenti || isMod || isOss);
   $('gest-pane-osservabilita').classList.toggle('hidden', !isOss);
   renderDashboard();
+  renderAgenti();
   renderModelli();
   renderDocumenti();
   renderPartners();
   renderProfessionisti();
   renderRichiesteRevisione();
   renderOsservabilita();
+}
+
+/* ---------- Agenti con potere di firma (firma da V6 Chat) ---------- */
+
+function renderAgenti() {
+  const wrap = $('gest-agenti-list');
+  if (!wrap) return;
+  if (agentiSenzaRegistrazione) {
+    wrap.innerHTML = '<p class="hint">Nessuna registrazione azienda attiva con questa email: attiva prima le tue API dalla sezione "Le mie API", poi torna qui per gli agenti.</p>';
+    return;
+  }
+  if (!agenti.length) {
+    wrap.innerHTML = '<p class="hint">Nessun agente ancora: qui appaiono quando <strong>installano V6 Chat</strong> e risultano della tua azienda. Fai installare V6 Chat ai tuoi agenti: l\u2019elenco si aggiorna da solo con \u21bb Aggiorna.</p>';
+    return;
+  }
+  wrap.innerHTML = '';
+  for (const a of agenti) {
+    const row = document.createElement('div');
+    row.className = 'gest-row';
+    const stato = a.abilitato
+      ? '<span class="gest-badge gest-badge-ok">\u2705 Firma abilitata</span>'
+      : (a.emailVerificata
+        ? '<span class="gest-badge">Email verificata \u2014 firma da abilitare</span>'
+        : '<span class="gest-badge gest-badge-err">\u2709 Email da verificare</span>');
+    const emailRiga = a.email
+      ? '<span class="hint">' + esc(a.email) + (a.emailVerificata ? ' \u00b7 verificata' : '') + '</span>'
+      : '<span class="hint">Email del firmatario mancante</span>';
+    row.innerHTML =
+      '<div class="gest-row-main"><strong>' + esc(a.nome) + '</strong>' + stato +
+      '<span class="hint">' + esc(a.mxid) + ' \u00b7 ' + esc(a.ruolo) + (a.reparto ? ' \u00b7 ' + esc(a.reparto) : '') + ' \u00b7 ' + esc(a.azienda) + '</span>' +
+      emailRiga + '</div>' +
+      '<div class="gest-row-actions gest-agenti-actions"></div>';
+    const azioni = row.querySelector('.gest-agenti-actions');
+    if (!a.email || !a.emailVerificata) {
+      const blocco = document.createElement('div');
+      blocco.className = 'gest-agenti-verifica';
+      blocco.innerHTML =
+        '<input class="gest-agente-email" type="email" placeholder="Email del firmatario" value="' + esc(a.email) + '" aria-label="Email del firmatario">' +
+        '<button class="btn btn-ghost gest-agente-codice" type="button">\u2709 Invia codice</button>';
+      azioni.appendChild(blocco);
+      if (a.email) {
+        const conferma = document.createElement('div');
+        conferma.className = 'gest-agenti-verifica';
+        conferma.innerHTML =
+          '<input class="gest-agente-verifica-codice" type="text" inputmode="numeric" maxlength="6" placeholder="Codice (valide ' + agentiVerificaTtlMin + ' min)" aria-label="Codice di verifica">' +
+          '<button class="btn btn-ghost gest-agente-conferma" type="button">Conferma</button>';
+        azioni.appendChild(conferma);
+        conferma.querySelector('.gest-agente-conferma').addEventListener('click', () => confermaCodiceAgente(a.mxid, conferma.querySelector('.gest-agente-verifica-codice').value));
+      }
+      blocco.querySelector('.gest-agente-codice').addEventListener('click', () => inviaCodiceAgente(a.mxid, blocco.querySelector('.gest-agente-email').value));
+    } else {
+      const btn = document.createElement('button');
+      btn.className = 'btn ' + (a.abilitato ? 'btn-ghost' : 'btn-primary');
+      btn.type = 'button';
+      btn.textContent = a.abilitato ? 'Revoca firma' : '\u270d\ufe0f Abilita firma';
+      btn.addEventListener('click', () => toggleFirmaAgente(a.mxid, !a.abilitato));
+      azioni.appendChild(btn);
+    }
+    wrap.appendChild(row);
+  }
+}
+
+async function inviaCodiceAgente(mxid, email) {
+  const st = $('gest-status');
+  status(st, '\u23f3 Invio il codice di verifica\u2026', 'info');
+  try {
+    const res = await gestFetch('/api/app/gestione/agenti/verifica', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mxid, email })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Invio non riuscito');
+    status(st, '\u2709 Codice inviato a ' + email + ': valido ' + data.expiresInMinutes + ' minuti.', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+async function confermaCodiceAgente(mxid, codice) {
+  const st = $('gest-status');
+  try {
+    const res = await gestFetch('/api/app/gestione/agenti/verifica/conferma', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mxid, codice })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Codice non valido');
+    status(st, '\u2705 Email verificata: ora puoi abilitare la firma.', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
+}
+
+async function toggleFirmaAgente(mxid, abilitato) {
+  const st = $('gest-status');
+  try {
+    const res = await gestFetch('/api/app/gestione/agenti', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mxid, abilitato })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Operazione non riuscita');
+    status(st, abilitato ? '\u2705 Potere di firma abilitato: avviso inviato in chat e via email.' : '\u274c Potere di firma revocato: avviso inviato in chat e via email.', 'ok');
+    await refreshGestione();
+  } catch (err) {
+    if (err.needLogin) { renderGestione(); return; }
+    status(st, '\u274c ' + err.message, 'err');
+  }
 }
 
 /* Console di amministrazione: fotografia del sistema Sign-as-a-Service
@@ -533,13 +655,14 @@ function renderDocumenti() {
 async function refreshGestione() {
   const st = $('gest-status');
   try {
-    const [m, d, p, prof, rev, oss] = await Promise.all([
+    const [m, d, p, prof, rev, oss, ag] = await Promise.all([
       gestFetch('/api/app/gestione/modelli').then((r) => r.json()),
       gestFetch('/api/app/gestione/documenti').then((r) => r.json()),
       gestFetch('/api/app/gestione/partners').then((r) => r.json()).catch(() => ({})),
       gestFetch('/api/app/gestione/professionisti').then((r) => r.json()).catch(() => ({})),
       gestFetch('/api/app/gestione/revisioni').then((r) => r.json()).catch(() => ({})),
-      gestFetch('/api/app/gestione/osservabilita').then((r) => r.json()).catch(() => null)
+      gestFetch('/api/app/gestione/osservabilita').then((r) => r.json()).catch(() => null),
+      gestFetch('/api/app/gestione/agenti').then((r) => r.json()).catch(() => ({}))
     ]);
     modelli = m.modelli || [];
     documenti = d.documenti || [];
@@ -547,6 +670,9 @@ async function refreshGestione() {
     professionisti = prof.professionisti || [];
     richieste = rev.richieste || [];
     osservabilita = oss && oss.ok ? oss : null;
+    agenti = ag.agenti || [];
+    agentiSenzaRegistrazione = ag.senzaRegistrazione === true;
+    agentiVerificaTtlMin = ag.verificaTtlMin || 10;
     renderTab();
   } catch (err) {
     if (err.needLogin) { renderGestione(); return; }

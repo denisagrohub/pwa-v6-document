@@ -2873,6 +2873,26 @@ async function handleGestioneAgenti(req, res) {
   salvaAgentiFirma();
   audit.append(mailAzienda, abilitato ? 'agente-firma-abilitato' : 'agente-firma-revocato', { mxid, partnerId: agente.partnerId });
   console.log(`Gestione agenti: ${mxid} ${abilitato ? 'abilitato' : 'disabilitato'} alla firma per "${agente.azienda}" (${agente.partnerId}) da ${mailAzienda}`);
+  /* Doppia notifica SOLO quando lo stato cambia davvero (fail-open: la
+   * notifica non e' la firma, un problema di invio non blocca il grant). */
+  if (grant.abilitato !== agente.abilitato) {
+    const aziendaNome = (registrazioni.find((r) => r.partnerId === agente.partnerId) || {}).azienda || agente.azienda;
+    const testo = abilitato
+      ? '\u270d\ufe0f ' + aziendaNome + ' ti ha dato il potere di firma su V6 Chat: da oggi puoi firmare i documenti dell\u2019azienda direttamente dalle chat.'
+      : '\u270d\ufe0f ' + aziendaNome + ' ha revocato il tuo potere di firma su V6 Chat.';
+    chatMod.avvisaAgente(process.env, mxid, testo).catch(() => null);
+    if (EMAIL_READY && grant.email) {
+      sendEmail({
+        from: SMTP_FROM,
+        to: grant.email,
+        subject: (abilitato ? 'Potere di firma attivato' : 'Potere di firma revocato') + ' \u2014 V6 Chat',
+        text: (abilitato
+          ? aziendaNome + ' ti ha dato il potere di firma su V6 Chat: da oggi puoi firmare i documenti dell\u2019azienda direttamente dalle chat.'
+          : aziendaNome + ' ha revocato il tuo potere di firma su V6 Chat.') +
+          '\n\nApri V6 Chat: ' + (process.env.V6CHAT_APP_URL || 'https://www.v6impresa.it/chat') + '\n\nV6 Sign'
+      }).catch(() => null);
+    }
+  }
   return sendJson(res, 200, { ok: true, agente: Object.assign({}, agente, { abilitato: grant.abilitato, emailVerificata: grant.emailVerificata }) });
 }
 
