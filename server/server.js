@@ -4972,9 +4972,10 @@ async function handleChatRuolo(req, res) {
   const targetDettaglio = await chatMod.dettaglioUtente(process.env, target);
   /* Azienda di appartenenza: se non arriva nella richiesta resta quella che
    * il target ha gia' (cambiare ruolo non deve cancellarla); '' la rimuove. */
+  const aziendaPrecedente = targetDettaglio.azienda || '';
   const nuovaAzienda = payload && payload.azienda !== undefined
     ? chatMod.normalizzaAzienda(payload.azienda)
-    : (targetDettaglio.azienda || '');
+    : aziendaPrecedente;
   if (target === chk.utente && nuovoRuolo !== richiedente.ruolo) {
     return sendJson(res, 400, { ok: false, error: 'Non puoi modificare il tuo stesso ruolo' });
   }
@@ -4986,6 +4987,11 @@ async function handleChatRuolo(req, res) {
     return sendJson(res, 502, { ok: false, error: 'Scrittura del registro non riuscita: ' + scritto.motivo });
   }
   console.log(`Ruolo assegnato: ${target} -> ${nuovoRuolo} (${nuovoReparto || 'nessun reparto'}, azienda: ${nuovaAzienda || '-'}) da ${chk.utente}`);
+  /* Muovere l'azienda e' muovere il potere di firma: resta nella traccia
+   * audit dell'azienda, non solo nel log del server. */
+  if (chatMod.normalizzaAzienda(aziendaPrecedente) !== nuovaAzienda) {
+    chatMod.scriviAudit(process.env, 'aziendafirma', target, 'Azienda del potere di firma: "' + (aziendaPrecedente || '-') + '" -> "' + (nuovaAzienda || '-') + '" (da ' + chk.utente + ')').catch(() => null);
+  }
   return sendJson(res, 200, { ok: true, utente: target, ruolo: nuovoRuolo, reparto: nuovoReparto, azienda: nuovaAzienda });
 }
 

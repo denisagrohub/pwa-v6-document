@@ -136,6 +136,20 @@ function conteggioFirmeAzienda(registrazioni, envelopes, email, daTs, menuPartne
   return n;
 }
 
+/* Il partner di riferimento di un'azienda con piu' registrazioni attive:
+ * il piano migliore (piu' quota per l'azienda), a pari piano la piu' recente,
+ * a pari createdAt il partnerId piu' piccolo — sempre lo stesso a parita'
+ * di dati, mai la prima che capita nell'elenco. */
+function partnerRiferimento(registrazioni) {
+  return [...registrazioni].sort((a, b) => {
+    const dp = ORDINE_PIANI.indexOf(b.piano) - ORDINE_PIANI.indexOf(a.piano);
+    if (dp) return dp;
+    const dt = (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+    if (dt) return dt;
+    return String(a.partnerId || '').localeCompare(String(b.partnerId || ''));
+  })[0];
+}
+
 const AZIENDA_MAX = 120;
 const RICHIERE_MAX_PER_EMAIL = 3;
 const RICHIERE_MAX_PER_IP = 5;
@@ -1072,10 +1086,11 @@ function createAziendaVerifica(opts) {
     verifica(raw) {
       const az = String(raw || '').trim().toLowerCase().slice(0, AZIENDA_MAX);
       if (az.length < 2) return { match: false };
-      const trovata = registrazioni().find(
+      const trovate = registrazioni().filter(
         (r) => r.stato === 'attiva' && String(r.azienda || '').trim().toLowerCase().slice(0, AZIENDA_MAX) === az,
       );
-      return trovata ? { match: true, azienda: trovata.azienda } : { match: false };
+      if (!trovate.length) return { match: false };
+      return { match: true, azienda: partnerRiferimento(trovate).azienda };
     },
   };
 }
@@ -1114,7 +1129,7 @@ function createGateFirmaChat(opts) {
       const tutte = registrazioni();
       const registrazioniAzienda = tutte.filter((r) => r.stato === 'attiva' && String(r.azienda || '').trim().toLowerCase().slice(0, AZIENDA_MAX) === az);
       if (!registrazioniAzienda.length) return { ok: false, motivo: 'azienda_non_abilitata' };
-      const partner = registrazioniAzienda[0];
+      const partner = partnerRiferimento(registrazioniAzienda);
       const grant = agenti.get(partner.partnerId, utente);
       if (!grant || !grant.abilitato) return { ok: false, motivo: 'non_abilitato' };
       const mailAzienda = String(partner.email || '').trim().toLowerCase();

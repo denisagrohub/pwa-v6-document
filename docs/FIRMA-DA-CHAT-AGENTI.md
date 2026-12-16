@@ -42,6 +42,13 @@ Un agente firma **sempre nel nome di un'azienda specifica**: il grant è la copp
 primaria): la versione 1 non consente a un'azienda di abilitare l'agente di un'altra.
 Gli **esterni** non sono mai abilitabili (il registro li etichetta `esterno`).
 
+Determinismo del gate: se un'azienda ha più registrazioni V6 Sign attive, il
+partner di riferimento è scelto con una regola fissa (`partnerRiferimento`) —
+piano migliore, a pari piano la registrazione più recente, a pari data il
+`partnerId` minore — così gate e verifica della grafia danno sempre lo stesso
+risultato a parità di dati. Il cambio di `azienda` di un agente (che sposta il
+potere di firma) è scritto nella traccia audit (`scriviAudit`, tipo `aziendafirma`).
+
 Il potere di firma si assegna **solo dalla dashboard aziendale**: il pannello
 Organizzazione di V6 Chat assegna l'*appartenenza* (campo `azienda`), mai il potere.
 
