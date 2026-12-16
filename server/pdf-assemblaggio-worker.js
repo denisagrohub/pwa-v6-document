@@ -65,7 +65,7 @@ const certificatoPagina = require('./certificato-pagina.js');
         const t = await tsa.richiediTimestamp(finalBytes);
         if (t.ok) {
           tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
-          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl };
+          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata() };
         } else {
           tsaNota = { tipo: 'rifiutato', motivo: t.reason };
         }

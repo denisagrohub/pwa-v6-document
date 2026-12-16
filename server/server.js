@@ -545,6 +545,15 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
   const notaSicura = String(nota || '').slice(0, invite.NOTE_MAX);
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
   const mailMittente = String(mittente || '').trim().toLowerCase();
+  /* Verifica d'identita' (SPID/CIE) richiesta per singola parte: il token
+   * porta idauth e il firmatario deve autenticarsi prima di vedere il
+   * documento. Il requisito esiste solo col connettore OIDC configurato:
+   * senza, l'invio rifiuta con un messaggio chiaro invece di emettere
+   * inviti che poi si bloccano alla porta d'identita'. */
+  const identitaRichieste = parti.filter((p) => p && p.identita === true).length;
+  if (identitaRichieste > 0 && !IDENTITY_CONFIGURED) {
+    return { ok: false, stato: 400, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) non attiva sul server: invia senza il requisito o configura il connettore' };
+  }
   const base = { secret: APP_TOKEN_SECRET, doc: sha, name: nome, days: giorni, camp: campioni ? true : undefined, from: mailMittente || undefined };
   const totale = parti.length;
   const inviti = parti.map((p, i) => {
@@ -553,6 +562,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
       to: p.email,
       fields: p.campi,
       firme: p.firme,
+      requireIdentity: p.identita === true,
       seq: seq > 1 ? seq : undefined,
       signers: totale
     }));
@@ -2555,7 +2565,8 @@ async function handleGestioneDocumentiInvia(req, res) {
     return {
       email: io ? miaEmail : String((p && p.email) || '').trim().toLowerCase(),
       campi: nomi(p && p.campi),
-      firme: invite.normalizzaFirme(p && p.firme)
+      firme: invite.normalizzaFirme(p && p.firme),
+      identita: !!(p && p.identita === true)
     };
   });
   if (!parti.length || parti.length > invite.SEQ_MAX) {
@@ -2936,6 +2947,13 @@ async function handleInviteDocument(req, res) {
     if (check.status === 401) recordLoginFailure(ip);
     return sendJson(res, check.status, check.body);
   }
+  /* Invito con verifica d'identità obbligatoria: il documento si vede solo
+   * dopo l'autenticazione SPID/CIE (attestazione legata al jti). Senza il
+   * gate chi ha il link leggerebbe il PDF via API saltando la pagina di
+   * identità del firmatario. */
+  if (check.payload.idauth && !identityStore.get(check.payload.jti)) {
+    return sendJson(res, 403, { ok: false, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) richiesta prima di vedere il documento' });
+  }
   let bytes = inviteDocumentBytes(check.payload.jti);
   if (!bytes) bytes = signedStore.base(check.payload.doc);
   if (!bytes) {
@@ -3118,6 +3136,11 @@ async function handleInviteSigned(req, res) {
     return sendJson(res, check.status, check.body);
   }
   const p = check.payload;
+  /* Stesso gate d'identità del documento: nemmeno il firmato si carica senza
+   * l'autenticazione SPID/CIE quando l'invito la richiede. */
+  if (p.idauth && !identityStore.get(p.jti)) {
+    return sendJson(res, 403, { ok: false, error: 'Verifica dell\u2019identit\u00e0 (SPID/CIE) richiesta prima di firmare' });
+  }
   /* Stesso gate d'ordine del consume: niente firmato in archivio finche'
    * i firmatari precedenti non hanno firmato. */
   const ordine = Number(p.seq || 1);
@@ -3343,7 +3366,7 @@ async function assembleFinal(docSha, docName) {
         const t = await tsa.richiediTimestamp(finalBytes);
         if (t.ok) {
           tsaInfo = { tsaUrl: t.tsaUrl, at: Date.now(), tsr: t.tsr.toString('base64') };
-          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl };
+          tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata() };
           console.log('TSA: timestamp RFC 3161 ottenuto da ' + t.tsaUrl + ' per ' + docSha.slice(0, 8));
         } else {
           tsaNota = { tipo: 'rifiutato', motivo: t.reason };
@@ -3471,7 +3494,12 @@ async function handleInviteFinal(req, res) {
 
 /* ---------- Fase 2 — autenticazione SPID/CIE via proxy OIDC ---------- */
 
-const SPID_ACR_VALUES = 'https://www.spid.gov.it/acr/spid-l2';
+/* Connettore OIDC di identita' (SPID o CIE): l'issuer decide il sistema.
+ * acr_values e schema dell'attestazione sono configurabili perche' CIE Id
+ * (Ministero dell'Interno) non usa gli acr SPID: SPID_ACR_VALUES='' li toglie,
+ * SPID_SCHEMA='CIE' incisa "identita: CIE livello 2" nel certificato. */
+const SPID_ACR_VALUES = process.env.SPID_ACR_VALUES !== undefined ? process.env.SPID_ACR_VALUES : 'https://www.spid.gov.it/acr/spid-l2';
+const SPID_SCHEMA = invite.IDENTITY_SCHEMAS.includes(String(process.env.SPID_SCHEMA || '').trim()) ? String(process.env.SPID_SCHEMA).trim() : 'SPID';
 
 function requestUrl(method, url, headers, body) {
   return new Promise((resolve, reject) => {
@@ -3553,9 +3581,9 @@ async function handleInviteAuthStart(req, res) {
     redirect_uri: SPID_OIDC_REDIRECT_URI,
     scope: 'openid',
     state: flow.state,
-    nonce: flow.nonce,
-    acr_values: SPID_ACR_VALUES
+    nonce: flow.nonce
   });
+  if (SPID_ACR_VALUES.trim()) params.set('acr_values', SPID_ACR_VALUES.trim());
   console.log(`Avvio verifica identita (SPID/CIE) per un invito (${ip})`);
   return sendJson(res, 200, { ok: true, authorization_url: SPID_OIDC_ISSUER + '/authorize?' + params.toString(), expiresAt: flow.exp });
 }
@@ -3595,7 +3623,7 @@ async function handleInviteAuthCallback(req, res) {
       return bounce(flow.token);
     }
     const att = invite.sanitizeIdentityAttestation({
-      schema: 'SPID',
+      schema: SPID_SCHEMA,
       level: 2,
       idp: typeof claims.idp === 'string' ? claims.idp : '',
       sub: claims.sub,
@@ -5891,6 +5919,10 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && pathname === '/api/app/gestione/verifica-destinatario') {
     return handleGestioneVerificaDestinatario(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/app/gestione/identita') {
+    if (!accessOk(req, res)) return;
+    return sendJson(res, 200, { ok: true, attiva: IDENTITY_CONFIGURED });
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/controlla-pdf') {
     return handleGestioneControllaPdf(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

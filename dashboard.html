@@ -874,6 +874,7 @@
     wizardCampi = [];
     wizardCodiceSuggerito = '';
     $('wizard').classList.remove('nascosto');
+    void caricaIdentitaAttiva();
     var corpo = $('wizard-corpo');
     corpo.innerHTML = '<p class="vuoto">⏳ ' + (modello ? 'Carico "' + esc(modello.name) + '" e leggo i campi del PDF…' : 'Scegli o trascina un PDF…') + '</p>';
     var prepara = function (bytes, nome) {
@@ -979,6 +980,17 @@
   var assegnaCampo = [];
   var wizardFirme = [];
 
+  /* Disponibilità della verifica d'identità (SPID/CIE) sul server: una sola
+   * chiamata per apertura wizard; se il connettore non è configurato le
+   * checkbox spariscono e resta solo l'avviso. */
+  var identitaAttiva = false;
+  function caricaIdentitaAttiva() {
+    return richiedi('/api/app/gestione/identita').then(leggiJson).then(function (r) {
+      identitaAttiva = !!r.attiva;
+      ridisegnaParti();
+    }).catch(function () { identitaAttiva = false; });
+  }
+
   function numeroParti() { return partiWizard.length; }
 
   function partiIniziali() {
@@ -1044,6 +1056,9 @@
     partiWizard.forEach(function (p, i) {
       var box = document.createElement('div');
       box.className = 'parte-box';
+      var rigaIdentita = identitaAttiva
+        ? '<label style="margin-top:6px"><input type="checkbox" data-identita="' + i + '"' + (p.identita ? ' checked' : '') + '> 🪪 Verifica identità SPID/CIE (la parte deve autenticarsi con SPID o CIE prima di firmare: firma avanzata)</label>'
+        : '<p class="avviso-e2e" style="margin-top:6px">🪪 Verifica identità SPID/CIE non attiva sul server: chiedi a V6 Impresa di configurarla (env SPID_OIDC_*).</p>';
       box.innerHTML =
         '<div class="titolo-parte"><strong>Parte ' + (i + 1) + (i === 0 ? ' — apre la firma' : (i === partiWizard.length - 1 ? ' — chiude la firma' : '')) + '</strong>' +
         '<label><input type="checkbox" data-io="' + i + '"' + (p.io ? ' checked' : '') + '> Sono io (email aziendale)</label>' +
@@ -1052,7 +1067,8 @@
           ? '<p class="avviso-e2e">La tua azienda riceverà questo invito.</p>'
           : '<input type="email" data-email="' + i + '" placeholder="Email della parte ' + (i + 1) + '" value="' + esc(p.email) + '" style="width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--linea);background:var(--navy-800);color:var(--testo);font-size:13.5px">' +
             '<div class="hint-dest" data-hint="' + i + '"></div>') +
-        '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>';
+        '<label style="margin-top:6px"><input type="checkbox" data-firma="' + i + '"' + (p.firma ? ' checked' : '') + '> ✍️ Firma (la parte appone la firma sul documento)</label>' +
+        rigaIdentita;
       contenitore.appendChild(box);
     });
     contenitore.querySelectorAll('[data-io]').forEach(function (cb) {
@@ -1071,6 +1087,9 @@
     });
     contenitore.querySelectorAll('[data-firma]').forEach(function (cb) {
       cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-firma'))].firma = cb.checked; });
+    });
+    contenitore.querySelectorAll('[data-identita]').forEach(function (cb) {
+      cb.addEventListener('change', function () { partiWizard[Number(cb.getAttribute('data-identita'))].identita = cb.checked; });
     });
     contenitore.querySelectorAll('[data-rimuovi]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -1347,7 +1366,7 @@
       wizardCampi.forEach(function (c, ci) { if (assegnaCampo[ci] === i) campi.push(c.nome); });
       var firme = wizardFirme.filter(function (f) { return f.parte === i; })
         .map(function (f) { return { p: f.pag, x: f.x, y: f.y, w: f.w, h: f.h }; });
-      return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi, firme: firme };
+      return { email: p.io ? 'io' : String(p.email || '').trim(), campi: campi, firme: firme, identita: identitaAttiva ? !!p.identita : false };
     });
     var problema = '';
     if (!wizardPdfBase64) problema = 'PDF non caricato';
