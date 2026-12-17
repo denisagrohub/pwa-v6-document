@@ -72,8 +72,10 @@ const PATTERN_FILE = [
   { parole: ['asseverazione fiscale', 'asseveraz fiscale'], voci: ['sb-as-fiscale'], kyc: ['kyc-asseverazione-fiscale'] },
   { parole: ['asseverazione', 'asseverazioni', 'asseveraz'], voci: ['sb-as-tecnica'], kyc: ['kyc-enea'] },
   { parole: ['ape'], voci: ['sb-ape-ante', 'sb-ape-post'], kyc: [] },
-  { parole: ['bonifici', 'bonifico'], voci: ['sb-bonifici'], kyc: [] },
+  { parole: ['bonifici', 'bonifico', 'bonifico istantaneo'], voci: ['sb-bonifici'], kyc: [] },
+  { parole: ['bon'], voci: ['sb-bonifici'], kyc: [] },
   { parole: ['fatture', 'fattura'], voci: ['sb-fatture'], kyc: [] },
+  { parole: ['ft'], voci: ['sb-fatture'], kyc: [] },
   { parole: ['contratto', 'appalto'], voci: ['sb-contratti'], kyc: ['kyc-banche-iban'] },
   { parole: ['conformita', 'visto'], voci: ['sb-visto-conformita'], kyc: [] },
   { parole: ['delibera', 'delibere'], voci: ['sb-delibera'], kyc: [] },
@@ -84,6 +86,13 @@ const PATTERN_FILE = [
   { parole: ['cessione'], voci: ['sb-contratto-cessione'], kyc: [] },
   { parole: ['cila', 'scia', 'permesso di costruire', 'pdc', 'titolo edilizio'], voci: ['sb-titolo-edilizio'], kyc: [] },
   { parole: ['notoria', 'notorieta'], voci: ['sb-dich-notoria'], kyc: [] },
+  { parole: ['notifica preliminare', 'notifica prel', 'inizio lavori', 'autocertificaz'], voci: ['sb-dich-notoria'], kyc: [] },
+  { parole: ['agibilita', 'suap'], voci: ['sb-titolo-edilizio'], kyc: [] },
+  { parole: ['docfa', 'variazione catastale', 'planimetria', 'elaborato planimetrico'], voci: ['iva-visura-catastale'], kyc: [] },
+  { parole: ['millesimi', 'millesimale'], voci: ['sb-millesimali'], kyc: [] },
+  { parole: ['direttore dei lavori', 'direttore lavori'], voci: ['sb-as-tecnica'], kyc: [] },
+  { parole: ['proroga'], voci: ['sb-evidenza-credito'], kyc: [] },
+  { parole: ['pec'], voci: ['sb-evidenza-credito'], kyc: [] },
   { parole: ['antiriciclaggio'], voci: ['sb-antiriciclaggio'], kyc: [] },
   { parole: ['liquidazione', 'protocollo', 'provvedimento'], voci: ['sb-evidenza-credito', 'sb-titolo-titolarita'], kyc: [] },
   { parole: ['cassetto fiscale', 'cassetto'], voci: [], kyc: ['kyc-cassetto-fiscale'] },
@@ -145,6 +154,40 @@ function analizzaNome(nome) {
     return voci === pat.voci ? pat : Object.assign({}, pat, { voci });
   }
   return null;
+}
+
+/* Firma digitale CAdES: «contratto.pdf.p7m» e' il gemello firmato di
+ * «contratto.pdf» — l'analisi guarda il nome dentro la busta. */
+function nomeSenzaFirma(nome) {
+  return String(nome || '').replace(/\.p7m(\.pdf)?$/i, '');
+}
+
+/* Riconoscimento dal TESTO del documento (OCR): il nome puo' non dire nulla
+ * («NCV131.PDF»), il contenuto si. Vince il pattern con piu' termini presenti
+ * nel testo (una fattura cita «fattura» molte volte, un bonifico «bonifico»);
+ * i termini composti valgono di piu' perche' sono titoli, non citi casuali. */
+function analizzaTesto(testo) {
+  const n = normaNome(testo);
+  const parole = n.split(' ').filter(Boolean);
+  if (!parole.length) return null;
+  let migliore = null;
+  let punteggioMigliore = 0;
+  for (const pat of PATTERN_FILE) {
+    let punti = 0;
+    for (const par of pat.parole) {
+      if (par.includes(' ')) {
+        if ((' ' + n + ' ').includes(' ' + par + ' ')) punti += 2;
+        continue;
+      }
+      for (const w of parole) {
+        if (w === par || (par.length >= 6 && w.startsWith(par)) || (w.length >= 6 && par.startsWith(w))) punti++;
+      }
+    }
+    if (!punti || punti <= punteggioMigliore) continue;
+    punteggioMigliore = punti;
+    migliore = pat;
+  }
+  return migliore;
 }
 
 const TEMPLATES = {
@@ -1778,13 +1821,20 @@ function createCreditiStore({ clock, spedizioni } = {}) {
      * documento puo' pero' servire sia il KYC che la checklist. */
     for (const f of elenco) {
       if (!f.fileId) continue;
-      const pat = analizzaNome(f.nome);
+      /* Gemello firmato: «contratto.pdf.p7m» si analizza come «contratto.pdf».
+       * Con il testo (OCR) il CONTENUTO decide prima del nome: le cartelle
+       * dell'archivio («Cessione cedente/...») possono far matchare parole
+       * che non c'entrano col documento. */
+      const nomeBase = nomeSenzaFirma(f.nome);
+      const pat = (f.testo ? analizzaTesto(f.testo) : null) || analizzaNome(nomeBase) || analizzaNome(f.nome);
       if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId }); continue; }
+      const gemelloDi = nomeBase !== f.nome ? nomeBase : null;
       for (const codice of pat.kyc) {
         const item = KYC_CEDENTE.find((i) => i.codice === codice);
         const voce = (scheda(tenant).voci || []).find((x) => x.codice === codice);
         if (!item || !voce) continue;
         if ((voce.files || []).some((x) => x.sha256 && x.sha256 === f.sha256) || shaGiaVista(codice, f.sha256)) continue;
+        if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId } });
@@ -1805,6 +1855,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         const voce = p.voci.find((v) => v.codice === codice);
         if (!item || !voce) continue;
         if ((voce.files || []).some((x) => x.sha256 && x.sha256 === f.sha256) || shaGiaVista(codice, f.sha256)) continue;
+        if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId });
@@ -2467,4 +2518,4 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma };

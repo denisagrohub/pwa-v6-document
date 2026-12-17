@@ -5475,6 +5475,9 @@ async function leggiFileDecifrato(spedId, fileId, tenant) {
  * l'OCR e' configurato (MISTRAL_API_KEY), verifica il contenuto dei documenti
  * appena collegati: ragione sociale, date reali per le scadenze. */
 const OCR_DOC_MAX = 6;
+/* Limite di documenti ambigui classificati col contenuto (OCR) per analisi:
+ * il resto resta tra gli ambigui e si riprende all'analisi successiva. */
+const OCR_AMB_MAX = Number(process.env.V6_OCR_AMB_MAX) || 25;
 async function analizzaCedente(tenant) {
   const files = spedizioniStore.lista()
     .filter((sp) => sp.tenant === tenant)
@@ -5494,10 +5497,48 @@ async function analizzaCedente(tenant) {
     });
   }
 
+  /* Fase 1b: i file che il nome non dice nulla li classifica il CONTENUTO
+   * (OCR). Ogni ambiguo viene letto, trascritto e rianalizzato col testo:
+   * quel che si riconosce entra in KYC e checklist con le stesse regole
+   * (instradamento per cantiere e dedup compresi), il resto resta in
+   * attesa dell'analisi successiva (limite OCR_AMB_MAX per passata). */
+  const ocrConf = chiaveOcr();
+  analisi.ocr = { attiva: false, esaminate: 0, riconosciuti: 0, saltati: 0, esiti: [] };
+  if (ocrConf.chiave && (analisi.ambigui || []).length) {
+    const clientOcr = verificaDoc.creaClientOcr({
+      apiKey: ocrConf.chiave,
+      endpoint: process.env.V6_OCR_ENDPOINT,
+      modello: process.env.V6_OCR_MODEL
+    });
+    analisi.ocr.attiva = clientOcr.attiva();
+    if (analisi.ocr.attiva) {
+      const daLeggere = analisi.ambigui.filter((a) => a.spedizioneId && a.fileId && !/\.p7m$/i.test(a.nome)).slice(0, OCR_AMB_MAX);
+      const colTesto = [];
+      for (const a of daLeggere) {
+        analisi.ocr.esaminate++;
+        const buffer = await leggiFileDecifrato(a.spedizioneId, a.fileId, tenant);
+        if (!buffer) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' }); continue; }
+        const ocr = await clientOcr.ocrDocumento(a.nome, buffer);
+        if (!ocr.ok || !ocr.testo) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: ocr.error || 'Testo non estratto' }); continue; }
+        analisi.ocr.pagine = (analisi.ocr.pagine || 0) + (Number(ocr.pagine) || 0);
+        colTesto.push({ spedizioneId: a.spedizioneId, spedizioneNome: a.spedizioneNome, fileId: a.fileId, nome: a.nome, sha256: a.sha256, testo: ocr.testo });
+      }
+      if (colTesto.length) {
+        const seconda = creditiStore.proponiAnalisi(tenant, colTesto);
+        if (seconda.ok) {
+          analisi.associazioni.push(...(seconda.analisi.associazioni || []).map((x) => Object.assign({ daOcr: true }, x)));
+          analisi.kyc.push(...(seconda.analisi.kyc || []).map((x) => Object.assign({ daOcr: true }, x)));
+          analisi.ambigui = analisi.ambigui.filter((a) => !colTesto.some((c) => c.fileId === a.fileId && c.spedizioneId === a.spedizioneId)
+            || seconda.analisi.ambigui.some((b) => b.fileId === a.fileId && b.spedizioneId === a.spedizioneId));
+          analisi.ocr.riconosciuti = (seconda.analisi.associazioni || []).length + (seconda.analisi.kyc || []).length;
+        }
+      }
+    }
+  }
+
   /* Fase 2: verifica del contenuto con l'OCR (fail-open: senza chiave o con
    * errori la due diligence continua col solo riconoscimento dal nome file). */
   analisi.verifiche = { attiva: false, esaminate: 0, ok: 0, avvisi: 0, esiti: [], pagine: 0, pagineTotali: 0 };
-  const ocrConf = chiaveOcr();
   if (ocrConf.chiave) {
     const client = verificaDoc.creaClientOcr({
       apiKey: ocrConf.chiave,
