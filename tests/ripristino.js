@@ -15,7 +15,6 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const zlib = require('zlib');
 const mirror = require('../server/store-mirror.js');
 const cryptoData = require('../server/app-crypto.js');
 
@@ -57,7 +56,7 @@ async function main() {
     console.log('Motivi segnalati dal mirror:');
     for (const m of esito.motivi) console.log('  - ' + m);
   }
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) { /* cartella già assente */ }
   if (esito.errori > 0 || cattivi > 0) {
     console.error('PROVA DI RIPRISTINO FALLITA: correggere prima di fidarsi del backup.');
     process.exit(1);

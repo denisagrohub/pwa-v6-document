@@ -95,7 +95,7 @@ const hookAttend = http.createServer((rq, rs) => {
       const segreto = segretiSessione.get(sid);
       const m = /^t=(\d+),v1=([a-f0-9]{64})$/.exec(header);
       valida = !!(segreto && m && crypto.createHmac('sha256', segreto).update(m[1] + '.' + corpo).digest('hex') === m[2]);
-    } catch (_) {}
+    } catch (_) { /* header non firmato o malformato */ }
     if (!valida) firmeCattiveAttend.push({ event: ev, sessioneId: sid });
     eventiAttend.push({ event: ev, sessioneId: sid, ok: valida });
     rs.writeHead(200, { 'Content-Type': 'application/json' });
@@ -167,7 +167,7 @@ function req(srv, port, method, p, body, token, raw, tipo, extraHeaders) {
         if (srv === 'sign') richiesteSign++; else richiesteAttend++;
         const buf = Buffer.concat(parti);
         let json = {};
-        try { json = JSON.parse(buf.toString('utf8')); } catch (_) {}
+        try { json = JSON.parse(buf.toString('utf8')); } catch (_) { /* risposta non JSON: resta {} */ }
         risolvi({ status: res.statusCode, json, buf, hdr: res.headers });
       });
     });
@@ -366,7 +366,7 @@ async function cicloApi(a) {
 
   console.log('MASSIMO CARICO (' + (DURATA_MS / 1000) + 's, nessuna pausa): ' + N_SIGN + ' worker Sign + ' + N_ZOOM + ' worker Zoom + ' + N_API + ' worker API\n');
   const falliti = [];
-  let cicliSign = 0, cicliZoom = 0, cicliApi = 0;
+  let cicliSign, cicliZoom, cicliApi;
   const procSign = () => leggiProc(srvSign.pid);
   const procAttend = () => leggiProc(srvAttend.pid);
   const cpu0S = procSign(), cpu0A = procAttend();

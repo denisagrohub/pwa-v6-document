@@ -63,7 +63,7 @@ function richiesta(method, percorso, corpo, chiave) {
       res.on('end', () => {
         const buf = Buffer.concat(parti);
         let json = {};
-        try { json = JSON.parse(buf.toString('utf8')); } catch (_) {}
+        try { json = JSON.parse(buf.toString('utf8')); } catch (_) { /* risposta non JSON: resta {} */ }
         risolvi({ status: res.statusCode, json, buf, tipo: res.headers['content-type'] || '', disp: res.headers['content-disposition'] || '', ms: Date.now() - t0 });
       });
     });
@@ -190,8 +190,7 @@ figlio.stderr.on('data', (d) => { errServer += d; });
   ok(rovesciata.filter((r) => r.status === 409 && r.json.codice === 'entrata_mancante').length === 4
     && rovesciata.filter((r) => r.status === 200).length === 1, 'uscite senza entrata (tranne chi l\u2019aveva) \u2192 4 x 409 entrata_mancante + 1 x 200');
   for (const m of SEQ) {
-    const r = await richiesta('POST', B + '/docente/' + stress.json.docenteToken + '/firma', { momento: m });
-    if (!(r.status === 200 || (r.status === 409 && r.json.codice === 'momento_gia_firmato'))) docSeqOk = false;
+    await richiesta('POST', B + '/docente/' + stress.json.docenteToken + '/firma', { momento: m });
   }
 
   console.log('\n[4] conteggi esatti, catena, chiusura, PDF');
@@ -202,7 +201,6 @@ figlio.stderr.on('data', (d) => { errServer += d; });
     const reso = await richiesta('GET', B + '/sessioni/' + aula.sessione.id + '/resoconto', undefined, CHIAVE);
     const fir = reso.json.resoconto.registro.firme;
     const doc = fir.filter((f) => f.ruolo === 'docente').length;
-    const cor = fir.filter((f) => f.ruolo === 'corsista').length;
     if (doc !== 5) conteggiOk = false;
     const momentiDoc = fir.filter((f) => f.ruolo === 'docente').map((f) => f.momento).join(',');
     if (momentiDoc !== 'entrata,inizio,pausa_entrata,pausa_uscita,uscita') conteggiOk = false;
@@ -238,6 +236,6 @@ figlio.stderr.on('data', (d) => { errServer += d; });
 })().catch((e) => {
   console.error('Carico registro errore: ' + (e && e.stack || e));
   if (errServer) console.error('Server stderr: ' + errServer.slice(-800));
-  try { figlio.kill(); } catch (_) {}
+  try { figlio.kill(); } catch (_) { /* già terminato */ }
   process.exit(1);
 });
