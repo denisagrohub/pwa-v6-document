@@ -2822,11 +2822,11 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   storeCr.impostaVoce(pR.pratica.id, 't1', 'sb-ape-post', { esito: 'da-approfondire' });
   const rimOk = storeCr.aggiornaPratica(pR.pratica.id, 't1', {
     rimedio: [{ anomalia: 'Ricevuta ENEA da recuperare', azione: 'richiesta scritta al cedente', responsabile: 'Operatore', scadenza: tempo + 5 * 86400000, costo: 150 }],
-    credito: { codiceTributo: '1100', tipoIntervento: 'Ecobonus', aliquota: 85 },
+    credito: { codiceTributo: '1100', tipoIntervento: 'Ecobonus', aliquota: 110 },
     raccomandazione: 'Recupera la ricevuta ENEA entro la scadenza, poi proponi nel secondo lotto.'
   });
   ok(rimOk.ok && rimOk.pratica.rimedio.length === 1 && rimOk.pratica.esitoCredito.esito === 'da-rigenerare'
-    && rimOk.pratica.credito.aliquota === 85 && rimOk.pratica.raccomandazione,
+    && rimOk.pratica.credito.aliquota === 110 && rimOk.pratica.raccomandazione,
     'crediti rimedio: piano con azione, responsabile, scadenza e costo; scadenza futura non degrada l\u2019esito');
   const rimErr = storeCr.aggiornaPratica(pR.pratica.id, 't1', { rimedio: [{ anomalia: '', azione: '' }] });
   ok(rimErr.ok === false, 'crediti rimedio: voce senza anomalia ne\u2019 azione rifiutata');
@@ -3266,6 +3266,133 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
   store2.hydrate(dump);
   ok(store2.listaLotti().length === 1 && store2.listaPratiche('t1').length === 2,
     'crediti cassetto: serialize/hydrate conserva lotti e pratiche');
+})();
+
+/* ---------- 39f. V6crediti fase 4: norme, comparabili, famiglia F, OCR robusto ---------- */
+
+console.log('\n[39f] V6crediti: tabella norme, prezzi di mercato, KYC famiglia F');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const tempo = 1750000000000;
+  const store = creditiMod.createCreditiStore({
+    spedizioni: { mio: (id) => (id === 'spX') ? { id: 'spX', tenant: 'qualsiasi', cid: 'V6X', nome: 'Pratica prova', files: [{ id: 'fx', nome: 'doc.pdf', sha256: 'a'.repeat(64), dimensione: 1 }] } : null },
+    clock: () => tempo
+  });
+
+  const completa = (tenant, etichetta, anno) => {
+    const pr = store.creaPratica({ tenant, azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta, annoCredito: anno });
+    for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+      if (!item.obbligatoria) continue;
+      store.associaFile(pr.pratica.id, tenant, item.codice, { spedizioneId: 'spX', fileId: 'fx' });
+      store.impostaVoce(pr.pratica.id, tenant, item.codice, { esito: 'ok' });
+    }
+    return pr;
+  };
+  /* Tabella norme: default con fonte, aggiornamento con fonte obbligatoria */
+  ok(store.listaNorme().length >= 7 && store.listaNorme().every((n) => n.fonte),
+    'crediti norme: tabella di default con aliquote, quote e massimale, ognuna con la fonte');
+  const na24 = store.normaDi('aliquota', 2024);
+  ok(na24 && na24.valore === 70 && na24.anno === 2024, 'crediti norme: aliquota 2024 = 70% (L. 213/2023)');
+  const nAggErr = store.aggiornaNorma('aliquota-2025', { valore: 60 });
+  ok(nAggErr.ok === false && /fonte/.test(nAggErr.error), 'crediti norme: aggiornamento senza fonte rifiutato');
+  const nAgg = store.aggiornaNorma('aliquota-2025', { valore: 60, fonte: 'DL ipotetico 1/2027 art. 3', nota: 'revisione' });
+  ok(nAgg.ok && nAgg.norma.valore === 60 && nAgg.norma.default === 65 && nAgg.norma.aggiornataAt,
+    'crediti norme: aggiornamento con fonte salva valore nuovo e conserva il default');
+  ok(store.normaDi('aliquota', 2025).valore === 60 && store.normaDi('massimale', 2024).valore === 96000,
+    'crediti norme: la lettura usa la versione aggiornata; il massimale ha voce senza anno');
+
+  /* Controlli automatici: aliquota vs anno, massimale su utenze singole */
+  const pOk = completa('t9', 'Norma ok', 2023);
+  store.aggiornaPratica(pOk.pratica.id, 't9', {
+    quote: [{ anno: 2023, importoNominale: 60000, importoCedibile: 50000, statoCassetto: 'attivo' }],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Superbonus', aliquota: 110 }
+  });
+  ok(store.listaPratiche('t9').find((x) => x.id === pOk.pratica.id).esitoCredito.esito === 'completo',
+    'crediti norme: aliquota 110% su anno 2023 non degrada l\u2019esito');
+  const pKo = completa('t9', 'Norma violata', 2023);
+  store.aggiornaPratica(pKo.pratica.id, 't9', {
+    quote: [{ anno: 2023, importoNominale: 60000, importoCedibile: 50000, statoCassetto: 'attivo' }],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Superbonus', aliquota: 85 }
+  });
+  const vistaKo = store.listaPratiche('t9').find((x) => x.id === pKo.pratica.id);
+  ok(vistaKo.esitoCredito.esito === 'da-depurare' && vistaKo.esitoCredito.motivo.some((m) => /titolo non regge/.test(m)),
+    'crediti norme: aliquota 85% su anno 2023 -> da-depurare col motivo della norma');
+  const pMas = completa('t9', 'Oltre massimale', 2024);
+  store.aggiornaPratica(pMas.pratica.id, 't9', {
+    quote: [{ anno: 2024, importoNominale: 120000, importoCedibile: 80000, statoCassetto: 'attivo' }],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Superbonus', aliquota: 70 }
+  });
+  const vistaMas = store.listaPratiche('t9').find((x) => x.id === pMas.pratica.id);
+  ok(vistaMas.esitoCredito.esito === 'da-rigenerare' && vistaMas.esitoCredito.motivo.some((m) => /massimale/.test(m)),
+    'crediti norme: nominale oltre il massimale (utenza singola) -> da-rigenerare');
+  const pMul = store.creaPratica({ tenant: 't9', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Multiutenza', sottotipologia: 'ecobonus', multiutenza: true, annoCredito: 2024 });
+  for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+    if (!item.obbligatoria) continue;
+    store.associaFile(pMul.pratica.id, 't9', item.codice, { spedizioneId: 'spX', fileId: 'fx' });
+    store.impostaVoce(pMul.pratica.id, 't9', item.codice, { esito: 'ok' });
+  }
+  store.aggiornaPratica(pMul.pratica.id, 't9', {
+    quote: [{ anno: 2024, importoNominale: 400000, importoCedibile: 280000, statoCassetto: 'attivo' }],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Superbonus', aliquota: 70 }
+  });
+  ok(store.listaPratiche('t9').find((x) => x.id === pMul.pratica.id).esitoCredito.esito === 'completo',
+    'crediti norme: il massimale non e applicato alle multiutenza (massimale per immagine)');
+
+  /* Comparabili: registro con fonte, sconto calcolato, forbice */
+  const cErr = store.aggiungiComparabile({ anno: 2024, nominale: 100000, prezzo: 78000 });
+  ok(cErr.ok === false && /fonte/.test(cErr.error), 'crediti prezzi: comparabile senza fonte rifiutato');
+  const cEs = store.aggiungiComparabile({ anno: 2024, esito: 'vendi-subito', nominale: 100000, prezzo: 78000, fonte: 'x' });
+  ok(cEs.ok === false && /cinque esiti/.test(cEs.error), 'crediti prezzi: comparabile con esito fuori dai cinque livelli rifiutato');
+  const c1 = store.aggiungiComparabile({ anno: 2024, esito: 'completo', nominale: 100000, prezzo: 78000, fonte: 'Deal reale con Banca X' });
+  ok(c1.ok && c1.comparabile.sconto === 22, 'crediti prezzi: comparabile aggiunto con sconto calcolato (22%)');
+  const lista2024 = store.listaComparabili({ anno: 2024, esito: 'completo' });
+  ok(lista2024.length === 3 && lista2024.some((c) => c.default) && lista2024.some((c) => c.id === c1.comparabile.id),
+    'crediti prezzi: la lista unisce i comparabili pubblici (citati) e quelli dell\u2019operatore');
+  ok(store.eliminaComparabile('cmp-pubblico-1') === false && store.eliminaComparabile(c1.comparabile.id) === true,
+    'crediti prezzi: i comparabili pubblici non si eliminano, quelli dell\u2019operatore si');
+  const fb = store.forbicePrezzo([2024], 'completo');
+  ok(fb && fb.scontoMin === 15 && fb.scontoMax === 20 && fb.n === 2 && fb.fonti.length >= 1,
+    'crediti prezzi: forbice 2024 con min, max, numero di comparabili e fonti citate');
+  ok(store.forbicePrezzo([2030], 'completo') === null, 'crediti prezzi: senza comparabili per l\u2019anno la forbice e nulla (non inventata)');
+  ok(store.forbicePrezzo([2024], 'non-depurabile') && store.forbicePrezzo([2024], 'non-depurabile').scontoMin === 50,
+    'crediti prezzi: la forbice distingue per esito (non-depurabile 50% = NPL)');
+
+  /* Forbice sul lotto: prezzo di riferimento da mercato documentato */
+  const pLotto = completa('t9', 'Lotto con mercato', 2024);
+  store.aggiornaPratica(pLotto.pratica.id, 't9', {
+    quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 45000, statoCassetto: 'attivo' }],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Superbonus', aliquota: 70 }
+  });
+  const lotto = store.creaLotto('t9', { nome: 'Lotto mercato', quote: [{ praticaCodice: pLotto.pratica.codice, anno: 2024 }] });
+  ok(lotto.ok && lotto.lotto.forbice && lotto.lotto.forbice.scontoMin === 15 && lotto.lotto.forbice.scontoMax === 20
+    && lotto.lotto.forbice.prezzoMin === 36000 && lotto.lotto.forbice.prezzoMax === 38250,
+    'crediti prezzi: il lotto porta la forbice con prezzo di riferimento 36.000-38.250 \u20ac (45.000 cedibili)');
+
+  /* Famiglia F: KYC negativo degrada, KYC assente no */
+  const pKyc = completa('t10', 'KYC bloccante', 2023);
+  store.aggiornaPratica(pKyc.pratica.id, 't10', {
+    quote: [{ anno: 2023, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'attivo' }]
+  });
+  ok(store.listaPratiche('t10').find((x) => x.id === pKyc.pratica.id).esitoCredito.esito === 'completo',
+    'crediti famiglia F: KYC non caricato non degrada il credito (non e un accertamento)');
+  store.voceCedente('t10', 'kyc-insolvenze', { esito: 'bloccante', note: 'fallimento in corso' });
+  ok(store.listaPratiche('t10').find((x) => x.id === pKyc.pratica.id).esitoCredito.esito === 'non-depurabile'
+    && store.listaPratiche('t10').find((x) => x.id === pKyc.pratica.id).esitoCredito.motivo.some((m) => /fallimenti/i.test(m)),
+    'crediti famiglia F: procedure concorsuali bloccanti -> credito non-depurabile col motivo');
+  store.voceCedente('t10', 'kyc-sequestri', { esito: 'da-approfondire' });
+  ok(store.listaPratiche('t10').find((x) => x.id === pKyc.pratica.id).esitoCredito.esito === 'non-depurabile',
+    'crediti famiglia F: sequestri da approfondire non abbassa l\u2019esito piu grave giu preso');
+  ok(creditiMod.KYC_CEDENTE.some((k) => k.codice === 'kyc-insolvenze' && k.validitaGiorni === 90)
+    && creditiMod.KYC_CEDENTE.some((k) => k.codice === 'kyc-sequestri' && k.critica === true),
+    'crediti famiglia F: insolvenze e sequestri in KYC con scadenza 90 giorni e criticita');
+
+  /* Parser robusto: euro, formattazioni diverse, anno con prefisso */
+  const parse = store.parsaCassetto('anno 2023: \u20ac 100.000,0 sospesa\n2024 1.234.567 attiva\nQuota 2025 di 10.000,00 \u20ac ceduta');
+  ok(parse.righe.length === 3
+    && parse.righe[0].anno === 2023 && parse.righe[0].importoNominale === 100000
+    && parse.righe[1].importoNominale === 1234567 && parse.righe[1].statoCassetto === null
+    && parse.righe[2].anno === 2025 && parse.righe[2].importoNominale === 10000,
+    'crediti OCR: parser legge euro, migliaia senza decimali e anno con prefisso «anno»');
 })();
 
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */

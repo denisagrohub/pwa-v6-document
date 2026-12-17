@@ -20,6 +20,8 @@ const KYC_CEDENTE = [
   { codice: 'kyc-centrale-rischi', titolo: 'Centrale dei Rischi di Banca d\u2019Italia', sezione: 'Economico-finanziaria', obbligatoria: true, critica: false, validitaGiorni: 90 },
   { codice: 'kyc-estratto-ruolo', titolo: 'Estratto di ruolo Agenzia delle Entrate', sezione: 'Economico-finanziaria', obbligatoria: true, critica: false, validitaGiorni: 90 },
   { codice: 'kyc-protesti', titolo: 'Visura protesti', sezione: 'Economico-finanziaria', obbligatoria: true, critica: false, validitaGiorni: 90 },
+  { codice: 'kyc-insolvenze', titolo: 'Procedure concorsuali e fallimenti del cedente (registro imprese, Gazzetta Ufficiale)', sezione: 'Legale e certificazioni', obbligatoria: true, critica: true, validitaGiorni: 90 },
+  { codice: 'kyc-sequestri', titolo: 'Sequestri e pignoramenti registrati a carico del cedente', sezione: 'Legale e certificazioni', obbligatoria: true, critica: true, validitaGiorni: 90 },
   { codice: 'kyc-dipendenti', titolo: 'Dichiarazione su carta intestata del numero dei dipendenti', sezione: 'Economico-finanziaria', obbligatoria: false },
   { codice: 'kyc-banche-iban', titolo: 'Elenco degli istituti di credito con IBAN per eventuali accrediti (firmato su carta intestata)', sezione: 'Bancaria', obbligatoria: true, critica: true },
   { codice: 'kyc-cassetto-fiscale', titolo: 'Cassetto fiscale aggiornato', sezione: 'Bancaria', obbligatoria: true, critica: false, validitaGiorni: 90 },
@@ -191,6 +193,34 @@ const STATI_PRATICA = ['raccolta', 'in-verifica', 'pronta', 'scartata'];
  * scaduto. L'operatore puo' sempre correggerlo (override, tracciato). */
 const ESITI_CREDITO = ['completo', 'incompleto', 'da-rigenerare', 'da-depurare', 'non-depurabile'];
 const GRAVITA_CREDITO = { completo: 0, incompleto: 1, 'da-rigenerare': 2, 'da-depurare': 3, 'non-depurabile': 4 };
+
+/* ── Tabella delle norme (aliquote, massimali, quote annue) ──
+ * Valori DEFAULT con fonte citata: l'operatore li aggiorna dalla console
+ * quando la legge cambia, ogni modifica porta fonte e data. I controlli
+ * della pratica (aliquota vs anno, massimali) usano questa tabella: il
+ * report attesta la versione in vigore al momento della generazione. */
+const NORME_DEFAULT = [
+  { id: 'aliquota-2023', tema: 'aliquota', anno: 2023, valore: 110, fonte: 'Art. 119 DL 34/2020 come vigente per spese sostenute nel 2023', nota: 'Superbonus 110% per le spese sostenute nel 2023 (palazzi e unifamiliari entro i termini)' },
+  { id: 'aliquota-2024', tema: 'aliquota', anno: 2024, valore: 70, fonte: 'L. 213/2023 (Bilancio 2024); foglio informativo BPER agg. 04/11/2026', nota: 'Superbonus 70% per le spese sostenute nel 2024 (palazzi)' },
+  { id: 'aliquota-2025', tema: 'aliquota', anno: 2025, valore: 65, fonte: 'L. 213/2023; foglio informativo BPER agg. 04/11/2026', nota: 'Superbonus 65% per le spese sostenute nel 2025' },
+  { id: 'quote-2023', tema: 'quote', anno: 2023, valore: 4, fonte: 'Art. 119 comma 5 DL 34/2020', nota: '4 quote annuali di pari importo per le spese sostenute dal 2022' },
+  { id: 'quote-2024', tema: 'quote', anno: 2024, valore: 4, fonte: 'Art. 119 comma 5 DL 34/2020', nota: '4 quote annuali di pari importo' },
+  { id: 'quote-2025', tema: 'quote', anno: 2025, valore: 4, fonte: 'Art. 119 comma 5 DL 34/2020', nota: '4 quote annuali di pari importo' },
+  { id: 'massimale-superbonus', tema: 'massimale', anno: null, valore: 96000, fonte: 'Art. 119 comma 2 DL 34/2020 e DM 327/2022', nota: 'Spese agevolabili massime 96.000 \u20ac (48.000 x 2); il credito dipende dall\u2019aliquota applicata' }
+];
+
+/* ── Comparabili di mercato (prezzi osservati di cessione) ──
+ * DEFAULT da fonti pubbliche citate; l'operatore aggiunge i deal reali che
+ * vede. Da qui nasce la forbice di prezzo di riferimento per i lotti: il
+ * sistema NON inventa prezzi, fotografa quelli documentati. */
+const COMPARABILI_DEFAULT = [
+  { id: 'cmp-pubblico-1', anno: 2021, esito: 'completo', sconto: 8, fonte: 'LavoriPubblici (2023): fino a inizio 2022 cessioni superbonus oltre il 90% del nominale (102-103 ogni 110)', nota: 'Mercato bancario pre-Decreto Sostegni-ter' },
+  { id: 'cmp-pubblico-2', anno: 2024, esito: 'completo', sconto: 15, fonte: 'GrifoFinance (2025): crediti di buona qualita\u2019 scambiati con sconti nel range 12-20%', nota: 'Centro del range per crediti documentati' },
+  { id: 'cmp-pubblico-3', anno: 2024, esito: 'completo', sconto: 20, fonte: 'GrifoFinance (2025): range 12-20% per crediti di buona qualita\u2019', nota: 'Estremo alto del range' },
+  { id: 'cmp-pubblico-4', anno: 2024, esito: 'incompleto', sconto: 40, fonte: 'LavoriPubblici (2023): sconti fino al 50% su crediti con rischio documentale e responsabilita\u2019 solidale', nota: 'Crediti con carte da completare' },
+  { id: 'cmp-pubblico-5', anno: 2024, esito: 'non-depurabile', sconto: 50, fonte: 'LavoriPubblici (2023): estremi fino al 50% di sconto su crediti a rischio', nota: 'Trattamento tipo NPL, lotto separato' },
+  { id: 'cmp-pubblico-6', anno: 2025, esito: 'completo', sconto: 16, fonte: 'GrifoFinance (2025): range 12-20% in stabilizzazione post-Superbonus', nota: 'Centro del range per crediti documentati' }
+];
 const ESITO_CREDITO_LABEL = {
   completo: 'Completo: tutte le voci conformi, cedibile subito al prezzo pieno',
   incompleto: 'Incompleto: un documento esiste ma non e\\u2019 arrivato, o manca un elemento formale recuperabile: cedibile dopo il recupero',
@@ -577,6 +607,36 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     for (const q of p.quote || []) {
       if (q.statoCassetto === 'sospeso' || q.statoCassetto === 'bloccato') bump('da-depurare', 'Quota ' + q.anno + ': nel cassetto il credito risulta ' + q.statoCassetto);
       else if (q.statoCassetto === 'ceduto' || q.statoCassetto === 'utilizzato') bump('non-depurabile', 'Quota ' + q.anno + ': nel cassetto il credito risulta gia\u2019 ' + q.statoCassetto);
+    }
+    /* Norme: se l'operatore ha dichiarato l'aliquota, la confronto con la
+     * tabella in vigore per l'anno (titolo che non regge l'aliquota ->
+     * da-depurare, come in matrice); l'importo oltre il massimale ->
+     * da-rigenerare. Solo su dati dichiarati: il sistema non li inventa. */
+    const annoBase = Number(p.annoCredito) || (p.quote || [])[0] && (p.quote || [])[0].anno || null;
+    if (p.tipologia === 'superbonus110' && p.credito && p.credito.aliquota != null && annoBase) {
+      const na = normaDi('aliquota', annoBase);
+      if (na && Math.abs(p.credito.aliquota - na.valore) > 0.01) {
+        bump('da-depurare', 'Aliquota ' + p.credito.aliquota + '% diversa dalla norma in vigore per ' + annoBase + ' (' + na.valore + '%): il titolo non regge l\u2019aliquota');
+      }
+      const nm = p.multiutenza ? null : normaDi('massimale', annoBase);
+      if (nm) {
+        const spese = (importiCredito(p).nominale || 0) / (p.credito.aliquota / 100);
+        if (spese > nm.valore) {
+          bump('da-rigenerare', 'Importo oltre il massimale normativo (' + nm.valore + ' \u20ac di spese agevolabili): serve il computo entro massimale');
+        }
+      }
+    }
+    /* Famiglia F (soggetto cedente): un esito negativo esplicito sul KYC
+     * (insolvenze, sequestri, protesti...) degrada il credito. Il KYC
+     * semplicemente non caricato non degrada: non e' un accertamento. */
+    const scheda = schede.find((x) => x.tenant === p.tenant);
+    if (scheda) {
+      for (const v of scheda.voci || []) {
+        const it = KYC_CEDENTE.find((k) => k.codice === v.codice);
+        if (!it || !it.obbligatoria) continue;
+        if (v.esito === 'bloccante') bump('non-depurabile', 'KYC cedente: ' + it.titolo + ' con esito bloccante');
+        else if (v.esito === 'da-approfondire') bump('da-depurare', 'KYC cedente: ' + it.titolo + ' da approfondire');
+      }
     }
     const ora = now();
     for (const r of p.rimedio || []) {
@@ -1265,8 +1325,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
    * ceduto/utilizzato -> non-depurabile). */
   function parsaCassetto(testo) {
     const righe = String(testo || '').split(/\r?\n/).map((r) => r.replace(/\s+/g, ' ').trim()).filter(Boolean);
-    const ANNO = /\b(20[2-3][0-9])\b/;
-    const IMPORTO = /(\d{1,3}(?:[. ]\d{3})*,\d{2}|\d{4,})/;
+    const ANNO = /\b(?:anno\s+|esercizio\s+)?(20[2-3][0-9])\b/i;
+    const IMPORTO = /(?:\u20ac\s*)?(\d{1,3}(?:[. ]\d{3})*,\d{1,2}|\d{1,3}(?:[. ]\d{3})+|\d{4,})(?:\s*\u20ac)?/;
     const STATI = [
       [/\bsospes[oa]\b/i, 'sospeso'],
       [/\bbloccat[oa]\b/i, 'bloccato'],
@@ -1359,6 +1419,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
    * com'era: la foto e' questa, il prossimo lotto parte dalle quote
    * aggiornate. */
   let lotti = [];
+  let norme = [];
+  let comparabili = [];
   function nuovoCodiceLotto() {
     const d = new Date(now());
     contatore += 1;
@@ -1371,6 +1433,14 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       quote: l.quote, crediti: new Set(l.quote.map((q) => q.praticaCodice)).size,
       nominale: l.nominale, cedibile: l.cedibile,
       prezzoProposto: l.prezzoProposto, sconto: l.cedibile ? Math.round(((l.cedibile - (l.prezzoProposto || l.cedibile)) / l.cedibile) * 100) : 0,
+      forbice: (() => {
+        const f = forbicePrezzo(l.quote.map((q) => q.anno), 'completo');
+        if (!f || !l.cedibile) return null;
+        return Object.assign({}, f, {
+          prezzoMin: Math.round(l.cedibile * (1 - f.scontoMax / 100)),
+          prezzoMax: Math.round(l.cedibile * (1 - f.scontoMin / 100))
+        });
+      })(),
       note: l.note, reportCid: l.reportCid, reportHash: l.reportHash, reportAt: l.reportAt,
       createdAt: l.createdAt
     };
@@ -1451,6 +1521,12 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     L.kv('Importo cedibile', fmtEuro(l.cedibile), true);
     L.kv('Prezzo proposto', l.prezzoProposto != null ? fmtEuro(l.prezzoProposto) : 'da definire', true);
     if (l.prezzoProposto != null && l.cedibile) L.kv('Sconto implicito', Math.round(((l.cedibile - l.prezzoProposto) / l.cedibile) * 100) + '%', true);
+    const fb = forbicePrezzo(l.quote.map((q) => q.anno), 'completo');
+    if (fb) {
+      L.kv('Forbice di mercato', 'sconto osservato ' + fb.scontoMin + '-' + fb.scontoMax + '% (mediana ' + fb.mediana + '% su ' + fb.n + ' comparabili)', true);
+      L.kv('Prezzo di riferimento', fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMax / 100))) + ' - ' + fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMin / 100))), true);
+      L.kv('Fonti dei comparabili', fb.fonti.join(' | '), true);
+    }
     L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
     if (l.note) L.kv('Note', l.note, true);
     L.section('2. CREDITI INCLUSI');
@@ -1541,8 +1617,90 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return true;
   }
 
+  /* ── Tabella delle norme: default con fonte + aggiornamenti dell'operatore ──
+   * L'aggiornamento porta SEMPRE fonte e data: il report attesta quale
+   * versione era in vigore quando la verifica e' stata fatta. */
+  function listaNorme() {
+    const personalizzate = new Map(norme.map((n) => [n.id, n]));
+    return NORME_DEFAULT.map((d) => {
+      const p = personalizzate.get(d.id);
+      return p ? Object.assign({}, d, p, { default: d.valore }) : Object.assign({}, d, { default: d.valore, aggiornataAt: null });
+    }).sort((a, b) => a.tema.localeCompare(b.tema) || (a.anno || 0) - (b.anno || 0));
+  }
+  function normaDi(tema, anno) {
+    const applicabili = listaNorme().filter((n) => n.tema === tema && (n.anno === null || n.anno === anno));
+    const specifica = applicabili.find((n) => n.anno === anno);
+    return specifica || applicabili.find((n) => n.anno === null) || null;
+  }
+  function aggiornaNorma(id, dati) {
+    const base = NORME_DEFAULT.find((n) => n.id === String(id || ''));
+    if (!base) return { ok: false, error: 'Voce di norma non trovata' };
+    const valore = Number(dati && dati.valore);
+    if (!Number.isFinite(valore) || valore <= 0) return { ok: false, error: 'Valore non valido' };
+    const fonte = pulisci(dati && dati.fonte, 200);
+    if (!fonte) return { ok: false, error: 'Indica la fonte dell\u2019aggiornamento (norma, comma, data)' };
+    let rec = norme.find((n) => n.id === base.id);
+    if (!rec) { rec = { id: base.id }; norme.push(rec); }
+    rec.valore = valore;
+    rec.fonte = fonte;
+    rec.nota = pulisci(dati && dati.nota, 300) || base.nota;
+    rec.aggiornataAt = now();
+    return { ok: true, norma: listaNorme().find((n) => n.id === base.id) };
+  }
+
+  /* ── Comparabili di mercato: prezzi osservati e citati ──
+   * Il default porta le fonti pubbliche; l'operatore aggiunge i deal reali
+   * (nominale e prezzo, cosi' lo sconto si calcola e si verifica). */
+  function aggiungiComparabile(dati) {
+    const anno = Number(dati && dati.anno);
+    if (!Number.isInteger(anno) || anno < 2020 || anno > 2035) return { ok: false, error: 'Anno non valido (2020-2035)' };
+    const esito = String((dati && dati.esito) || 'completo');
+    if (!ESITI_CREDITO.includes(esito)) return { ok: false, error: 'Esito non valido: usa uno dei cinque esiti del credito' };
+    const nominale = Number(dati && dati.nominale);
+    const prezzo = Number(dati && dati.prezzo);
+    if (!Number.isFinite(nominale) || nominale <= 0) return { ok: false, error: 'Importo nominale non valido' };
+    if (!Number.isFinite(prezzo) || prezzo < 0) return { ok: false, error: 'Prezzo non valido' };
+    const fonte = pulisci(dati && dati.fonte, 200);
+    if (!fonte) return { ok: false, error: 'Indica la fonte del prezzo osservato' };
+    const rec = {
+      id: 'cmp-' + now().toString(36) + Math.floor(Math.random() * 1000),
+      anno, esito, nominale, prezzo,
+      sconto: Math.round(((nominale - prezzo) / nominale) * 100),
+      fonte, nota: pulisci(dati && dati.nota, 300) || null, createdAt: now()
+    };
+    comparabili.push(rec);
+    return { ok: true, comparabile: rec };
+  }
+  function listaComparabili(filtro) {
+    const anno = filtro && filtro.anno ? Number(filtro.anno) : null;
+    const esito = filtro && filtro.esito ? String(filtro.esito) : null;
+    const miei = comparabili
+      .filter((c) => (anno === null || c.anno === anno) && (esito === null || c.esito === esito))
+      .map((c) => Object.assign({}, c));
+    const pubblici = COMPARABILI_DEFAULT
+      .filter((c) => (anno === null || c.anno === anno) && (esito === null || c.esito === esito))
+      .map((c) => Object.assign({}, c, { default: true }));
+    return miei.concat(pubblici).sort((a, b) => a.anno - b.anno || a.esito.localeCompare(b.esito) || a.sconto - b.sconto);
+  }
+  function eliminaComparabile(id) {
+    const i = comparabili.findIndex((c) => c.id === String(id || ''));
+    if (i < 0) return false;
+    comparabili.splice(i, 1);
+    return true;
+  }
+  /* Forbice di sconto osservata per anno ed esito: la usa il lotto come
+   * riferimento di prezzo, citando le fonti. Solo esito 'completo' di default. */
+  function forbicePrezzo(anni, esito) {
+    const anniSet = new Set((Array.isArray(anni) ? anni : [anni]).filter(Boolean).map(Number));
+    const righe = listaComparabili({ esito: esito || 'completo' }).filter((c) => anniSet.has(c.anno));
+    if (!righe.length) return null;
+    const sconti = righe.map((c) => c.sconto).sort((a, b) => a - b);
+    const mediana = sconti.length % 2 ? sconti[(sconti.length - 1) / 2] : Math.round((sconti[sconti.length / 2 - 1] + sconti[sconti.length / 2]) / 2);
+    return { scontoMin: sconti[0], scontoMax: sconti[sconti.length - 1], mediana, n: righe.length, fonti: Array.from(new Set(righe.map((c) => c.fonte))) };
+  }
+
   function serialize() {
-    return { pratiche, schede, cedenti, lotti, contatore };
+    return { pratiche, schede, cedenti, lotti, norme, comparabili, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -1572,11 +1730,13 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     schede = Array.isArray(dati.schede) ? dati.schede : [];
     cedenti = Array.isArray(dati.cedenti) ? dati.cedenti : [];
     lotti = Array.isArray(dati.lotti) ? dati.lotti : [];
+    norme = Array.isArray(dati.norme) ? dati.norme : [];
+    comparabili = Array.isArray(dati.comparabili) ? dati.comparabili : [];
     contatore = Number(dati.contatore) || 0;
   }
 
   function stats() {
-    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, contatore };
+    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, norme: norme.length, comparabili: comparabili.length, contatore };
   }
 
   return {
@@ -1586,6 +1746,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     parsaCassetto, riconciliaCassetto, confermaCassetto,
     creaLotto, listaLotti, lottoMio, lottoReportPdf, registraReportLotto, eliminaLotto,
     scadenzeRimedio, segnaAvvisoRimedio,
+    listaNorme, aggiornaNorma, normaDi,
+    aggiungiComparabile, listaComparabili, eliminaComparabile, forbicePrezzo,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
     serialize, hydrate, stats

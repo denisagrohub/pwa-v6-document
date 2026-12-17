@@ -908,12 +908,12 @@ function assert(cond, msg) {
       { anno: 2023, importoNominale: 150000, importoCedibile: 120000, statoCassetto: 'attivo', protocolloOpzione: 'Op-2023-42' },
       { anno: 2024, importoNominale: 100000, importoCedibile: 80000, statoCassetto: 'attivo' }
     ],
-    credito: { codiceTributo: '1100', tipoIntervento: 'Ecobonus', aliquota: 85 },
+    credito: { codiceTributo: '1100', tipoIntervento: 'Ecobonus', aliquota: 110 },
     rimedio: [{ anomalia: 'Asseverazione fiscale da integrare', azione: 'richiesta al professionista', responsabile: 'Operatore', scadenza: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10), costo: 300 }]
   }, tok);
   const credQuoteP = credQuote.status === 200 ? credQuote.json().pratica : null;
   assert(credQuote.status === 200 && credQuoteP && credQuoteP.quote.length === 2 && credQuoteP.rimedio.length === 1
-    && credQuoteP.credito.aliquota === 85 && credQuoteP.esitoCredito.esito === 'incompleto',
+    && credQuoteP.credito.aliquota === 110 && credQuoteP.esitoCredito.esito === 'incompleto',
     'crediti: quote annuali, campi credito e piano di rimedio salvati con esito a 5 livelli');
   const credOverErr = await req('POST', '/api/app/gestione/crediti/' + credId, { esitoOverride: 'vendi-subito' }, tok);
   assert(credOverErr.status === 400, 'crediti: override con esito fuori dai cinque livelli rifiutato');
@@ -990,8 +990,8 @@ function assert(cond, msg) {
   assert(spedCedFdl.status === 200 && Buffer.compare(spedCedFdl.buf, corpoA) === 0,
     'crediti console: file del cedente scaricabile identico dall\u2019operatore');
   const kycCed = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
-  assert(kycCed.status === 200 && kycCed.json().scheda.voci.length === 16,
-    'crediti console: scheda KYC del cedente manuale con le 16 voci');
+  assert(kycCed.status === 200 && kycCed.json().scheda.voci.length === 18,
+    'crediti console: scheda KYC del cedente manuale con le 18 voci (famiglia F completa)');
   const kycCedVoce = await req('POST', '/api/app/gestione/crediti-cedente/kyc-visura',
     { tenant: 'email:cedente@e2e.it', file: { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, esito: 'ok' }, tok);
   assert(kycCedVoce.status === 200 && kycCedVoce.json().scheda.voci.find((v) => v.codice === 'kyc-visura').stato === 'certificata',
@@ -1171,6 +1171,39 @@ function assert(cond, msg) {
     'crediti lotti: il report del lotto e\u2019 un PDF' + (lottoRep.json().cid ? ' certificato (' + lottoRep.json().cid + ')' : ''));
   const lottoElim = await req('DELETE', '/api/app/gestione/crediti-lotti/' + lottoOk.json().lotto.id, null, tok);
   assert(lottoElim.status === 200 && lottoElim.json().ok, 'crediti lotti: eliminazione del lotto di prova');
+
+  /* Norme e prezzi di mercato: solo operatore, fonte sempre obbligatoria. */
+  const normeAz = await req('GET', '/api/app/gestione/crediti-norme', null, loginForma.json().token);
+  assert(normeAz.status === 403, 'crediti norme: l\u2019azienda non tocca la tabella delle norme');
+  const normeGet = await req('GET', '/api/app/gestione/crediti-norme', null, tok);
+  assert(normeGet.status === 200 && normeGet.json().norme.length >= 7
+    && normeGet.json().norme.every((n) => n.fonte),
+    'crediti norme: tabella di default con aliquote, quote e massimali, ognuna con la fonte');
+  const normaErr = await req('POST', '/api/app/gestione/crediti-norme', { id: 'aliquota-2025', valore: 60 }, tok);
+  assert(normaErr.status === 400 && /fonte/.test(normaErr.json().error),
+    'crediti norme: aggiornamento senza fonte rifiutato');
+  const normaOk = await req('POST', '/api/app/gestione/crediti-norme',
+    { id: 'aliquota-2025', valore: 60, fonte: 'DL prova e2e art. 1' }, tok);
+  assert(normaOk.status === 200 && normaOk.json().norma.valore === 60 && normaOk.json().norma.default === 65,
+    'crediti norme: aggiornamento con fonte salva il valore e conserva il default');
+
+  const cmpGet = await req('GET', '/api/app/gestione/crediti-comparabili', null, tok);
+  assert(cmpGet.status === 200 && cmpGet.json().comparabili.some((c) => c.default && c.fonte),
+    'crediti prezzi: i comparabili pubblici con fonte sono in lista di default');
+  const cmpErr = await req('POST', '/api/app/gestione/crediti-comparabili',
+    { anno: 2024, esito: 'completo', nominale: 100000, prezzo: 78000 }, tok);
+  assert(cmpErr.status === 400 && /fonte/.test(cmpErr.json().error),
+    'crediti prezzi: comparabile senza fonte rifiutato');
+  const cmpOk = await req('POST', '/api/app/gestione/crediti-comparabili',
+    { anno: 2024, esito: 'completo', nominale: 100000, prezzo: 78000, fonte: 'Deal e2e con Banca X' }, tok);
+  assert(cmpOk.status === 200 && cmpOk.json().comparabile.sconto === 22,
+    'crediti prezzi: comparabile aggiunto con sconto calcolato (22%)');
+  const cmpPubblicoElim = await req('DELETE', '/api/app/gestione/crediti-comparabili/cmp-pubblico-1', null, tok);
+  assert(cmpPubblicoElim.status === 404,
+    'crediti prezzi: i comparabili pubblici non si eliminano');
+  const cmpElim = await req('DELETE', '/api/app/gestione/crediti-comparabili/' + cmpOk.json().comparabile.id, null, tok);
+  assert(cmpElim.status === 200 && cmpElim.json().ok,
+    'crediti prezzi: il comparabile dell\u2019operatore si elimina');
 
   await req('DELETE', '/api/app/gestione/crediti/' + pCasId, null, tok);
   await req('DELETE', '/api/app/gestione/crediti/' + pLottoId, null, tok);
