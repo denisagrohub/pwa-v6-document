@@ -28,6 +28,11 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-richieste-revisione.json'), { force: t
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-depositi.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-spedizioni.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-spedizioni.json.tmp-x'), { force: true });
+for (const f of fs.readdirSync(os.tmpdir())) {
+  if (f.startsWith('v6-spedizioni-')) fs.rmSync(path.join(os.tmpdir(), f), { recursive: true, force: true });
+}
 /* Epoch di sessione: senza pulizia un epoch residuo invaliderebbe i token dei test. */
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-session-epoch.json'), { force: true });
 /* P2: segreti 2FA e audit log si ripartono puliti per run deterministici. */
@@ -673,6 +678,97 @@ function assert(cond, msg) {
     pdfBase64: autoPdf, firme: [{ p: 0, x: 100, y: 680, w: 150, h: 50 }]
   }, loginForma.json().token);
   assert([400, 503].includes(autoNoEmail.status), 'auto-firma azienda senza email configurata -> rifiutato con messaggio');
+
+  /* Spedizioni certificate (add-on, fuori listino): pratiche pesanti caricate
+   * a chunk da 8 MB, chiusura con hash in streaming, certificato di
+   * ricevimento e import da link con guardia anti-SSRF. */
+  const spedNoTok = await req('GET', '/api/app/gestione/spedizioni');
+  assert(spedNoTok.status === 401, 'spedizioni senza token -> 401');
+  const spedLista0 = await req('GET', '/api/app/gestione/spedizioni', null, tok);
+  assert(spedLista0.status === 200 && spedLista0.json().ok && spedLista0.json().addon === true
+    && spedLista0.json().limiti && spedLista0.json().limiti.chunk === 8 * 1024 * 1024,
+    'spedizioni: la lista dichiara l\'add-on e i limiti (chunk 8 MB)');
+  const spedCrea = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'Pratica Superbonus e2e', dichiarati: 3, note: 'dal tecnico', conservazione: true }, tok);
+  assert(spedCrea.status === 200 && spedCrea.json().spedizione && spedCrea.json().spedizione.stato === 'aperta'
+    && spedCrea.json().spedizione.tipo === 'spedizione',
+    'spedizioni: apertura spedizione aperta e conservazione');
+  const spedId = spedCrea.json().spedizione.id;
+  const corpoA = Buffer.from('pratica superbonus parte A');
+  const regA = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/files',
+    { nome: 'parte-a.pdf', dimensione: corpoA.length }, tok);
+  assert(regA.status === 200 && regA.json().file && regA.json().file.id && regA.json().file.chunkTotal === 1,
+    'spedizioni: registrazione file con un chunk previsto');
+  function spedRaw(percorso, corpo, token) {
+    return new Promise((resolve, reject) => {
+      const r = require('http').request({
+        host: '127.0.0.1', port: 4100, path: percorso, method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': corpo.length, Authorization: 'Bearer ' + token }
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, json: () => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { return {}; } } }));
+      });
+      r.on('error', reject);
+      r.write(corpo);
+      r.end();
+    });
+  }
+  const chunkA = await spedRaw('/api/app/gestione/spedizioni/' + spedId + '/files/' + regA.json().file.id + '/0', corpoA, tok);
+  assert(chunkA.status === 200 && chunkA.json().ok && chunkA.json().ricevuti === 1,
+    'spedizioni: chunk inviato e contato');
+  const chunkRisalita = await spedRaw('/api/app/gestione/spedizioni/' + spedId + '/files/' + regA.json().file.id + '/0', corpoA, tok);
+  assert(chunkRisalita.status === 200 && chunkRisalita.json().ricevuti === 1,
+    'spedizioni: riinvio dello stesso chunk idempotente (upload riprendibile)');
+  // file multiplo chunk: 8 MB + 2 byte (2 chunk)
+  const grosso = Buffer.alloc(8 * 1024 * 1024 + 2, 9);
+  const regG = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/files',
+    { nome: 'allegato-grande.bin', dimensione: grosso.length }, tok);
+  assert(regG.status === 200 && regG.json().file.chunkTotal === 2, 'spedizioni: file da 8 MB + 2 -> 2 chunk previsti');
+  const g0 = await spedRaw('/api/app/gestione/spedizioni/' + spedId + '/files/' + regG.json().file.id + '/0', grosso.subarray(0, 8 * 1024 * 1024), tok);
+  assert(g0.status === 200 && g0.json().ok, 'spedizioni: primo chunk da 8 MB accettato');
+  const g1 = await spedRaw('/api/app/gestione/spedizioni/' + spedId + '/files/' + regG.json().file.id + '/1', grosso.subarray(8 * 1024 * 1024), tok);
+  assert(g1.status === 200 && g1.json().ok, 'spedizioni: ultimo chunk parziale accettato');
+  // import da link verso indirizzo privato -> rifiutato (anti-SSRF, senza uscire di casa)
+  const spedImp = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/importa-link',
+    { url: 'https://127.0.0.1/pratica.zip' }, tok);
+  assert(spedImp.status === 400 && /privato/.test(spedImp.json().error || ''),
+    'spedizioni: import da indirizzo privato rifiutato (anti-SSRF)');
+  const spedImpHttp = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/importa-link',
+    { url: 'http://esempio-esterno.it/pratica.zip' }, tok);
+  assert(spedImpHttp.status === 400 && /https/.test(spedImpHttp.json().error || ''),
+    'spedizioni: import http rifiutato (solo https)');
+  // chiusura: hash, certificato, tsa
+  const spedChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/chiudi', {}, tok);
+  const spedChiusa = spedChiudi.json().spedizione || {};
+  assert(spedChiudi.status === 200 && spedChiusa.stato === 'chiusa' && String(spedChiusa.cid || '').startsWith('V6X-')
+    && spedChiusa.fileCount === 2,
+    'spedizioni: chiusura con cid V6X- e 2 file certificati come arrivati');
+  assert(spedChiusa.files && spedChiusa.files[0].sha256 === require('crypto').createHash('sha256').update(corpoA).digest('hex'),
+    'spedizioni: l\'impronta del file coincide con lo sha256 del contenuto');
+  const spedCert = await req('GET', '/api/app/gestione/spedizioni/' + spedId + '/certificato', null, tok);
+  const spedCertTesto = spedCert.status === 200 ? await testoPdf(spedCert.buf) : '';
+  assert(spedCert.status === 200 && spedCert.buf.subarray(0, 5).toString() === '%PDF-'
+    && spedCertTesto.includes('spedizione di documenti') && spedCertTesto.includes('parte-a.pdf')
+    && spedCertTesto.includes('allegato-grande.bin'),
+    'spedizioni: il certificato elenca i file arrivati (stessa grafica V6 Sign)');
+  const spedFdl = await req('GET', '/api/app/gestione/spedizioni/' + spedId + '/files/' + regG.json().file.id, null, tok);
+  assert(spedFdl.status === 200 && Buffer.compare(spedFdl.buf, grosso) === 0,
+    'spedizioni: il file conservato si scarica identico (chunk decifrati in ordine)');
+  const verSped = await req('GET', '/api/verifica/' + spedChiusa.cid);
+  assert(verSped.status === 200 && verSped.json().ok && verSped.json().tipo === 'spedizione'
+    && verSped.json().hash === spedChiusa.sha256 && !JSON.stringify(verSped.json()).includes('tsr'),
+    'spedizioni: verifica pubblica del certificato di spedizione (senza token TSA)');
+  const spedChiudi2 = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/chiudi', {}, tok);
+  assert(spedChiudi2.status === 400, 'spedizioni: doppia chiusura -> 400 (il certificato non si tocca)');
+  // isolamento tenant: l'altra azienda non vede la spedizione dell'operatore
+  const spedForma = await req('GET', '/api/app/gestione/spedizioni', null, loginForma.json().token);
+  assert(spedForma.status === 200 && !(spedForma.json().miei || []).some((s) => s.id === spedId),
+    'spedizioni: la spedizione di un altro tenant non compare (isolamento)');
+  const spedElim = await req('DELETE', '/api/app/gestione/spedizioni/' + spedId, null, tok);
+  assert(spedElim.status === 200 && spedElim.json().ok, 'spedizioni: eliminazione dalla dashboard');
+  const spedFdlDopo = await req('GET', '/api/app/gestione/spedizioni/' + spedId + '/files/' + regG.json().file.id, null, tok);
+  assert(spedFdlDopo.status === 404, 'spedizioni: dopo l\'eliminazione i file non sono piu\' scaricabili');
 
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');

@@ -539,9 +539,9 @@ async function aggiungiPaginaCertificatoLotto(opts) {
   const dimensioneTotale = files.reduce((s, f) => s + (Number(f.dimensione) || 0), 0);
 
   const L = await creaLayoutCertificato(doc, opts.pdfLib, {
-    intestazione: 'CERTIFICATO DI DEPOSITO N. ' + cid,
-    titolo: 'Certificato di ricevimento (lotto di documenti)',
-    sottotitolo: 'Attestazione di arrivo, integrit\u00e0 e data certa dell\u2019insieme di file elencato, depositato tramite V6 Sign',
+    intestazione: l.intestazione || ('CERTIFICATO DI DEPOSITO N. ' + cid),
+    titolo: l.titolo || 'Certificato di ricevimento (lotto di documenti)',
+    sottotitolo: l.sottotitolo || 'Attestazione di arrivo, integrit\u00e0 e data certa dell\u2019insieme di file elencato, depositato tramite V6 Sign',
     issued,
     tsaOk: !!(l.tsa && l.tsa.ok),
   });

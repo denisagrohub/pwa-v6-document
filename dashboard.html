@@ -359,6 +359,21 @@
       <div id="lista-depositi"></div>
     </section>
 
+    <section class="sezione" id="sec-spedizioni">
+      <div class="intestazione">
+        <h2>🚚 Spedizioni certificate <span class="badge oro">Add-on</span></h2>
+      </div>
+      <p class="vuoto" id="nota-spedizioni" style="display:none">Servizio in aggiunta al listino: certifichi l'ARRIVO di una pratica completa (centinaia di MB, es. documentazione Superbonus) con un solo certificato che elenca ogni file con nome, dimensione e SHA-256 — prima dell'analisi, così sai già cosa è arrivato e cosa no. I file viaggiano a pezzi da 8 MB cifrati e restano scaricabili (modalità conservazione) oppure vengono cancellati dopo l'hash (solo certificato).</p>
+      <div class="modulo" id="sped-nuova" style="display:none;border-style:dashed">
+        <label style="flex:2 1 220px">Nome della pratica <input id="sped-nome" type="text" maxlength="120" placeholder="Es. Superbonus Rossi — documentazione completa"></label>
+        <label style="flex:2 1 220px">Nota (opz.) <input id="sped-nota" type="text" maxlength="300" placeholder="Es. inviata dal tecnico, in attesa di analisi"></label>
+        <label style="flex:0 1 auto;display:flex;align-items:center;gap:6px"><input id="sped-conserva" type="checkbox" checked> Conserva i file (scaricabili dopo)</label>
+        <button class="btn mini" id="sped-crea" type="button">➕ Apri spedizione</button>
+      </div>
+      <div style="margin:8px 0"><button class="btn mini ghost" id="sped-toggle" type="button">🚚 Nuova spedizione</button></div>
+      <div id="lista-spedizioni"></div>
+    </section>
+
     <section class="sezione" id="sec-revisioni">
       <div class="intestazione"><h2>⚖️ Revisioni professionali</h2></div>
       <div id="lista-revisioni"></div>
@@ -450,6 +465,7 @@
   var PIANO_QUOTA = { gratuita: 'Gratuita (2/sett.)', starter: 'Starter (20/mese)', business: 'Business (100/mese)', enterprise: 'Enterprise (illimitato)' };
   var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [], erroreAziende = null;
   var depositiMiei = [], depositiRegistro = [];
+  var spedizioniMie = [], spedizioniRegistro = [], spedizioniLimiti = null;
   var mieQuota = null;
   var invitiArrivoLista = [];
   var servizioOn = false;
@@ -1515,6 +1531,7 @@
     renderMieApi();
     renderAziende();
     renderDepositi();
+    renderSpedizioni();
     if (TENANT) renderImpostazioni(); else renderSistema();
     aggiornaOnboarding();
   }
@@ -1536,12 +1553,14 @@
         : richiedi('/api/app/gestione/sistema').then(leggiJson).catch(function () { return null; }),
       richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; }),
       TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; }),
-      TENANT ? richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) { return r.inviti || []; }).catch(function () { return []; }) : Promise.resolve([])
+      TENANT ? richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) { return r.inviti || []; }).catch(function () { return []; }) : Promise.resolve([]),
+      richiedi('/api/app/gestione/spedizioni').then(leggiJson).catch(function () { return null; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4]; aziende = esiti[7] || [];
       if (TENANT) { impostazioni = esiti[5]; invitiArrivoLista = esiti[8] || []; }
       else sistema = esiti[5];
       if (esiti[6]) { depositiMiei = esiti[6].miei || []; depositiRegistro = esiti[6].registro || []; }
+      if (esiti[9]) { spedizioniMie = esiti[9].miei || []; spedizioniRegistro = esiti[9].registro || []; spedizioniLimiti = esiti[9].limiti || null; }
       renderTutto();
       if (TENANT) caricaCampioniAzienda();
       stato('');
@@ -1690,6 +1709,221 @@
     this.value = '';
     uploadDepositoLotto(fs);
   });
+
+  /* ── Spedizioni certificate (add-on, fuori listino) ──────────────────
+   * Pratiche complete pesanti (centinaia di MB): ogni file viaggia a pezzi
+   * da 8 MB (cifrati dal server), l'hash si calcola alla chiusura e un solo
+   * certificato elenca l'arrivo. In alternativa, import da link (Drive o
+   * URL diretto). */
+  function fmtMB(n) {
+    if (!n) return '0';
+    if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function renderSpedizioni() {
+    var wrap = $('lista-spedizioni');
+    var nota = $('nota-spedizioni');
+    if (!wrap) return;
+    var elenco = TENANT ? spedizioniMie : spedizioniRegistro;
+    if (nota) nota.style.display = elenco.length ? 'none' : 'block';
+    wrap.innerHTML = '';
+    elenco.forEach(function (s) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      var aperta = s.stato === 'aperta';
+      var dettagli = esc(s.nome) + ' · ' + (s.fileCount || 0) + ' file · ' + fmtMB(s.dimensioneTotale || 0);
+      dettagli += aperta ? ' · ⏳ aperta, in caricamento' : ' · ' + esc(s.cid || '') + ' · ' + esc(s.depositatoAt || '') + ' UTC';
+      if (s.note) dettagli += ' · ' + esc(s.note);
+      riga.innerHTML =
+        '<div class="principale"><strong>🚚 ' + esc(s.nome || 'Spedizione') + '</strong>' +
+        '<span class="dettaglio">' + dettagli + '</span>' +
+        (!TENANT && s.azienda ? '<span class="dettaglio">Azienda: ' + esc(s.azienda) + '</span>' : '') +
+        '</div>' +
+        '<div class="azioni" data-sped="' + esc(s.id) + '"></div>';
+      var azioni = riga.querySelector('.azioni');
+      function btn(label, classe, fn) {
+        var b = document.createElement('button');
+        b.className = 'btn mini ' + (classe || '');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        azioni.appendChild(b);
+      }
+      if (!aperta) {
+        btn('📜 Certificato', '', function () { scaricaSpedizione(s.id, 'certificato', 'certificato-' + (s.cid || 'spedizione') + '.pdf'); });
+        if (s.conservazione && (s.files || []).length) {
+          btn('📂 File (' + s.fileCount + ')', 'ghost', function () { mostraFileSpedizione(s); });
+        }
+        btn('🗑', 'ghost', function () { eliminaSpedizione(s); });
+      } else {
+        btn('📎 Aggiungi file', '', function () { scegliFileSpedizione(s); });
+        btn('🔗 Da link', 'ghost', function () { importaLinkSpedizione(s); });
+        btn('✅ Chiudi e certifica', '', function () { chiudiSpedizione(s); });
+        btn('🗑', 'ghost', function () { eliminaSpedizione(s); });
+      }
+      wrap.appendChild(riga);
+    });
+  }
+  function scaricaSpedizione(id, cosa, nome) {
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(id) + (cosa === 'certificato' ? '/certificato' : ''))
+      .then(function (res) {
+        if (!res.ok) throw new Error('Download non riuscito');
+        return res.blob();
+      }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = nome || 'file';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }).catch(function (err) {
+        if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+      });
+  }
+  function scaricaFileSpedizione(sped, f) {
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(sped) + '/files/' + encodeURIComponent(f.id))
+      .then(function (res) {
+        if (!res.ok) throw new Error('Download non riuscito');
+        return res.blob();
+      }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = f.nome || 'file';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }).catch(function (err) {
+        if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+      });
+  }
+  function mostraFileSpedizione(s) {
+    var elenco = (s.files || []).map(function (f) {
+      return '<div class="riga"><div class="principale"><strong>' + esc(f.nome) + '</strong>' +
+        '<span class="dettaglio">' + fmtMB(f.dimensione) + ' · SHA-256 ' + esc(String(f.sha256 || '').slice(0, 16)) + '…</span></div>' +
+        '<div class="azioni"><button class="btn mini ghost" type="button" data-fid="' + esc(f.id) + '">⬇️ Scarica</button></div></div>';
+    }).join('');
+    var fin = document.createElement('div');
+    fin.innerHTML = '<div class="modulo" style="border-style:dashed"><strong>📂 ' + esc(s.nome) + ' — file conservati</strong>' + elenco + '</div>';
+    fin.querySelectorAll('[data-fid]').forEach(function (b) {
+      var fid = b.getAttribute('data-fid');
+      var f = (s.files || []).find(function (x) { return x.id === fid; });
+      b.addEventListener('click', function () { scaricaFileSpedizione(s.id, f); });
+    });
+    var wrap = $('lista-spedizioni');
+    wrap.insertBefore(fin, wrap.firstChild);
+  }
+  $('sped-toggle').addEventListener('click', function () {
+    var box = $('sped-nuova');
+    box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+  });
+  $('sped-crea').addEventListener('click', function () {
+    var nome = $('sped-nome').value.trim();
+    if (!nome) { stato('❌ Dai un nome alla spedizione (es. la pratica)', true); return; }
+    richiedi('/api/app/gestione/spedizioni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nome: nome, nota: $('sped-nota').value.trim(), conservazione: $('sped-conserva').checked })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Spedizione rifiutata');
+      $('sped-nome').value = ''; $('sped-nota').value = '';
+      $('sped-nuova').style.display = 'none';
+      stato('🚚 Spedizione aperta: aggiungi i file, poi «Chiudi e certifica».');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  });
+  function scegliFileSpedizione(s) {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.multiple = true;
+    inp.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(inp.files || []);
+      if (files.length) caricaFileSpedizione(s, files);
+    });
+    inp.click();
+  }
+  function caricaFileSpedizione(s, files) {
+    var lim = spedizioniLimiti || { fileMax: 1000, fileByteMax: 500 * 1024 * 1024, totByteMax: 5 * 1024 * 1024 * 1024, chunk: 8 * 1024 * 1024 };
+    var fila = files.slice();
+    var indice = 0;
+    function prossima() {
+      if (indice >= fila.length) { stato('✅ File caricati in "' + s.nome + '": ora «Chiudi e certifica».'); carica(); return; }
+      var f = fila[indice++];
+      if (f.size > lim.fileByteMax) { stato('❌ "' + f.name + '" supera il limite di ' + fmtMB(lim.fileByteMax) + ' per file', true); return; }
+      stato('🚚 [' + indice + '/' + fila.length + '] Preparo "' + f.name + '" (' + fmtMB(f.size) + ')…');
+      richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nome: f.name, dimensione: f.size })
+      }).then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'File rifiutato');
+        return inviaChunk(s, data.file, f, 0, lim.chunk);
+      }); }).then(function () { prossima(); })
+        .catch(function (err) {
+          if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+        });
+    }
+    prossima();
+  }
+  function inviaChunk(s, meta, file, seq, chunkSize) {
+    var totale = Math.ceil(file.size / chunkSize);
+    var inizio = seq * chunkSize;
+    var pezzo = file.slice(inizio, Math.min(inizio + chunkSize, file.size));
+    return pezzo.arrayBuffer().then(function (buf) {
+      stato('🚚 "' + file.name + '": pezzo ' + (seq + 1) + '/' + totale + '…');
+      return richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/files/' + encodeURIComponent(meta.id) + '/' + seq, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buf
+      }).then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Pezzo rifiutato');
+        if (seq + 1 < totale) return inviaChunk(s, meta, file, seq + 1, chunkSize);
+      }); });
+    });
+  }
+  function chiudiSpedizione(s) {
+    stato('⏳ Chiudo "' + s.nome + '": calcolo le impronte di ogni file, marca temporale e certificato…');
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/chiudi', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Chiusura non riuscita');
+      var sp = data.spedizione || {};
+      stato('✅ Spedizione certificata ' + (sp.cid || '') + ': ' + (sp.fileCount || 0) + ' file attestati come arrivati. Scarica il certificato.');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  }
+  function importaLinkSpedizione(s) {
+    var url = window.prompt('Link del file da importare (Google Drive con permesso «chiunque col link», o URL diretto https):');
+    if (!url) return;
+    stato('⏳ Scarico dal link e cifro…');
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/importa-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Import non riuscito');
+      stato('✅ "' + (data.nome || 'file') + '" importato dal link (' + fmtMB(data.dimensione) + '). Ora «Chiudi e certifica».');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  }
+  function eliminaSpedizione(s) {
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id), { method: 'DELETE' })
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Eliminazione non riuscita');
+        stato('🗑 Spedizione eliminata.');
+        carica();
+      }); }).catch(function (err) {
+        if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+      });
+  }
   function uploadModello(file) {
     if (!file) return;
     stato('⏳ Carico "' + file.name + '"…');

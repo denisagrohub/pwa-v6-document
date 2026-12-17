@@ -2578,6 +2578,78 @@ const depositiAsync = (async () => {
     ok(true, 'pdf-lib non installata: certificato del lotto saltato');
   }
 
+  /* Spedizioni certificate (add-on): pratiche pesanti a chunk con hash in
+   * streaming, modalita' conservazione/manifesto, import da link (anti-SSRF). */
+  const spedizioniMod = require(path.join(ROOT, 'server', 'app-spedizioni.js'));
+  const dirSped = fs.mkdtempSync(path.join(require('os').tmpdir(), 'v6-spedizioni-test-'));
+  let tsaSped = 0;
+  const storeSped = spedizioniMod.createSpedizioniStore({
+    clock: () => 1735689600000,
+    tsaFn: async () => { tsaSped++; return { ok: true, tsr: Buffer.from([7, 8]), tsaUrl: 'http://tsa-finta' }; },
+    dirBase: dirSped
+  });
+  const spedC = storeSped.crea({ tenant: 't1', azienda: 'Azienda Uno', nome: 'Pratica Superbonus', dichiarati: 2, note: 'dal tecnico', conservazione: true });
+  ok(spedC.ok === true && spedC.spedizione.stato === 'aperta' && spedC.spedizione.tipo === 'spedizione' && spedC.spedizione.addon === true,
+    'spedizioni: apertura spedizione in stato aperta, add-on fuori listino');
+  const v1 = Buffer.from('0123456789');
+  const v2 = Buffer.from('allegato word');
+  const sf1 = storeSped.registraFile(spedC.spedizione.id, 't1', { nome: 'documento-a.pdf', dimensione: v1.length, chunkTotal: 1 });
+  const sf2 = storeSped.registraFile(spedC.spedizione.id, 't1', { nome: 'documento-b.docx', dimensione: v2.length });
+  ok(sf1.ok === true && sf2.ok === true && sf2.file.chunkTotal === Math.ceil(v2.length / spedizioniMod.CHUNK),
+    'spedizioni: registrazione file con chunkTotal calcolato dalla dimensione');
+  ok(storeSped.chunk(spedC.spedizione.id, sf1.file.id, 't2', 0, v1).ok === false, 'spedizioni: chunk di un altro tenant rifiutato');
+  ok(storeSped.chunk(spedC.spedizione.id, sf1.file.id, 't1', 5, v1).ok === false, 'spedizioni: chunk fuori range rifiutato');
+  ok(storeSped.chunk(spedC.spedizione.id, sf1.file.id, 't1', 0, v1).ok === true, 'spedizioni: chunk accettato');
+  ok(storeSped.chunk(spedC.spedizione.id, sf1.file.id, 't1', 0, v1).ricevuti === 1, 'spedizioni: riinvio dello stesso chunk idempotente (ripresa upload)');
+  storeSped.chunk(spedC.spedizione.id, sf2.file.id, 't1', 0, v2);
+  const spedCh = await storeSped.chiudi(spedC.spedizione.id, 't1');
+  ok(spedCh.ok === true && spedCh.spedizione.cid && spedCh.spedizione.cid.startsWith('V6X-') && spedCh.spedizione.stato === 'chiusa',
+    'spedizioni: chiusura con cid V6X- e stato chiusa');
+  ok(spedCh.spedizione.files[0].sha256 === spedizioniMod.sha256hex(v1) && spedCh.spedizione.files[1].sha256 === spedizioniMod.sha256hex(v2),
+    'spedizioni: sha256 in streaming dai chunk decifrati = hash del contenuto esatto');
+  const catenaSped = spedizioniMod.sha256hex((spedCh.spedizione.catena.prev || '') + '|' + spedCh.spedizione.cid + '|' + spedCh.spedizione.manifestHash);
+  ok(spedCh.spedizione.catena.entry === catenaSped, 'spedizioni: il manifesto entra nella stessa catena di hash dei depositi e lotti');
+  await storeSped.ancoraTsa(spedC.spedizione.id, 't1');
+  ok(tsaSped === 1 && spedCh.spedizione.tsa.ok === true, 'spedizioni: marca temporale ancorata alla chiusura');
+  let scarico = Buffer.alloc(0);
+  const dlSped = await storeSped.scaricaFile(spedC.spedizione.id, sf1.file.id, 't1', (b) => { scarico = Buffer.concat([scarico, b]); });
+  ok(dlSped.ok === true && Buffer.compare(scarico, v1) === 0, 'spedizioni: file conservato scaricato identico (chunk cifrati in ordine)');
+  const dlSpedAltrui = await storeSped.scaricaFile(spedC.spedizione.id, sf1.file.id, 't2', () => {});
+  ok(dlSpedAltrui.ok === false, 'spedizioni: download di un altro tenant rifiutato');
+  const spedM = storeSped.crea({ tenant: 't1', nome: 'solo certificato', conservazione: false });
+  const mf = storeSped.registraFile(spedM.spedizione.id, 't1', { nome: 'privato.bin', dimensione: 3 });
+  storeSped.chunk(spedM.spedizione.id, mf.file.id, 't1', 0, Buffer.from('xyz'));
+  const spedMCh = await storeSped.chiudi(spedM.spedizione.id, 't1');
+  const dlM = await storeSped.scaricaFile(spedM.spedizione.id, mf.file.id, 't1', () => {});
+  ok(spedMCh.ok === true && dlM.ok === false, 'spedizioni: modalita\u2019 manifesto — i byte sono cancellati dopo l\u2019hash, resta solo il certificato');
+  const spedInc = storeSped.crea({ tenant: 't1', nome: 'incompleta', conservazione: true });
+  const if1 = storeSped.registraFile(spedInc.spedizione.id, 't1', { nome: 'a.bin', dimensione: 3 });
+  storeSped.registraFile(spedInc.spedizione.id, 't1', { nome: 'b.bin', dimensione: 3 });
+  storeSped.chunk(spedInc.spedizione.id, if1.file.id, 't1', 0, Buffer.from('aaa'));
+  const spedIncCh = await storeSped.chiudi(spedInc.spedizione.id, 't1');
+  ok(spedIncCh.ok === false && /b\.bin/.test(spedIncCh.error) && storeSped.get(spedInc.spedizione.id).stato === 'aperta',
+    'spedizioni: file incompleto blocca la chiusura con messaggio chiaro e la spedizione resta aperta');
+  const cloneSped = spedizioniMod.createSpedizioniStore({ dirBase: dirSped });
+  cloneSped.hydrate(JSON.parse(JSON.stringify(storeSped.serialize())));
+  ok(cloneSped.get(spedC.spedizione.id).manifestHash === spedCh.spedizione.manifestHash
+    && cloneSped.get(spedC.spedizione.id).files.length === 2 && cloneSped.stats().ultimoHash === storeSped.stats().ultimoHash,
+    'spedizioni: serialize/hydrate roundtrip (manifesto, files, catena)');
+  const certSped = pdfLibDep ? await storeSped.certificato(spedC.spedizione.id, 't1') : null;
+  if (pdfLibDep) {
+    ok(Buffer.isBuffer(certSped) && certSped.subarray(0, 5).toString() === '%PDF-' && certSped.length > 10000,
+      'spedizioni: certificato di ricevimento con la stessa grafica V6 Sign');
+  } else {
+    ok(true, 'pdf-lib non installata: certificato della spedizione saltato');
+  }
+  const storeImp = spedizioniMod.createSpedizioniStore({ dirBase: dirSped, dnsLookup: (h, cb) => cb(null, [{ address: '93.184.216.34' }]) });
+  const spedImp = storeImp.crea({ tenant: 't1', nome: 'da drive' });
+  const impPriv = await storeImp.importaLink(spedImp.spedizione.id, 't1', 'https://server.interno.local/pratica.pdf');
+  ok(impPriv.ok === false, 'spedizioni: import da host privato rifiutato (anti-SSRF)');
+  const impHttp = await storeImp.importaLink(spedImp.spedizione.id, 't1', 'http://esempio.com/pratica.pdf');
+  ok(impHttp.ok === false && /https/.test(impHttp.error), 'spedizioni: import http rifiutato (solo https)');
+  ok(spedizioniMod.urlDownloadDaLink('https://drive.google.com/file/d/1AbCdefGHIj/view') === 'https://drive.google.com/uc?export=download&id=1AbCdefGHIj',
+    'spedizioni: link di condivisione Drive trasformato in download diretto');
+
   ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
   const primaDi = store.lista().length;
   ok(store.elimina(r2.deposito.id, 't1') === false, 'depositi: un tenant non elimina i depositi di un altro');
