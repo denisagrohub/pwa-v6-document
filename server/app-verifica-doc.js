@@ -86,6 +86,27 @@ function verificaTesto(nome, testo, contesto) {
   const piva = /\b(?:p\.?\s?iva|partita\s+iva)\s*:?\s*([0-9]{11})\b/i.test(t);
   const cf = /\b(?:c\.?\s?f\.|codice\s+fiscale)\s*:?\s*([A-Z]{6}[0-9]{2}[A-Z][0-9]{2}[A-Z][0-9]{3}[A-Z])\b/i.test(t);
   if (piva || cf) controlli.push({ id: 'fiscali', esito: 'ok', dettaglio: (piva ? 'Partita IVA' : 'Codice fiscale') + ' presente nel documento' });
+  /* Polizza: il file arrivato non basta, conta la COPERTURA. Si cerca
+   * «scadenza / valido fino al / periodo» con una data o un range di anni
+   * (2021/2022): se la copertura non si legge, avviso esplicito. */
+  let coperturaAl = null;
+  if (/polizz/i.test(nome)) {
+    const scad = /(?:scadenza|fino al|validit\u00e0|valida al)[^0-9]{0,30}(\d{2}[/.]\d{2}[/.]\d{4}|\d{4}-\d{2}-\d{2})/i.exec(t);
+    const range = /\b(20[2-3]\d)\s*(?:[-/\u2013]|al|a)\s*(20[2-3]\d)\b/.exec(t);
+    if (scad) {
+      const parti = /^(\d{2})[/.](\d{2})[/.](\d{4})$/.exec(scad[1]);
+      coperturaAl = parti ? parti[3] + '-' + parti[2] + '-' + parti[1] : scad[1];
+    } else if (range) {
+      coperturaAl = range[2] + '-12-31';
+    }
+    controlli.push({
+      id: 'copertura',
+      esito: coperturaAl ? 'ok' : 'avviso',
+      dettaglio: coperturaAl
+        ? 'Copertura della polizza rilevata fino al ' + coperturaAl
+        : 'Scadenza o periodo di copertura della polizza non riconosciuto nel documento'
+    });
+  }
   controlli.push({
     id: 'date',
     esito: date.length ? 'ok' : 'avviso',
@@ -96,6 +117,7 @@ function verificaTesto(nome, testo, contesto) {
     esito: avvisi === 0 ? 'ok' : 'avviso',
     aziendaTrovata: nomeRis ? nomeRis.trovato : null,
     date,
+    coperturaAl,
     controlli,
     verificatoAt: new Date().toISOString()
   };

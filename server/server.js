@@ -5242,6 +5242,24 @@ async function handleGestioneSpedizioneFileDl(req, res, id, fileId) {
   const rec = spedizioniStore.mio(id, t.tenant);
   const f = rec && (rec.files || []).find((x) => x.id === fileId);
   if (!rec || !f || !f.sha256) return sendJson(res, 404, { ok: false, error: 'File non trovato' });
+  /* Un documento estratto da un archivio (.zip) si scarica con ?entry=...:
+   * il nome interno individua il file dentro l'archivio del padre. */
+  const entry = new URL(req.url, 'http://x').searchParams.get('entry');
+  if (entry) {
+    const buf = await leggiFileDecifrato(id, fileId, t.tenant);
+    const z = buf ? creditiStore.leggiZip(buf) : null;
+    const e = z && z.ok ? z.entries.find((x) => x.nome === entry) : null;
+    if (!e) return sendJson(res, 404, { ok: false, error: 'File interno all\u2019archivio non trovato' });
+    const nomeInterno = entry.split('/').pop() || 'documento';
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': e.dati.length,
+      'Content-Disposition': 'attachment; filename="' + String(nomeInterno).replace(/[^ -~]/g, '_').replace(/"/g, '') + '"',
+      'Cache-Control': 'no-store'
+    });
+    res.end(e.dati);
+    return;
+  }
   res.writeHead(200, {
     'Content-Type': 'application/octet-stream',
     'Content-Length': f.dimensione,
@@ -5479,11 +5497,29 @@ const OCR_DOC_MAX = 6;
  * il resto resta tra gli ambigui e si riprende all'analisi successiva. */
 const OCR_AMB_MAX = Number(process.env.V6_OCR_AMB_MAX) || 25;
 async function analizzaCedente(tenant) {
-  const files = spedizioniStore.lista()
+  /* Gli ARCHIVI (.zip) non si analizzano da chiusi: si estraggono e ogni
+   * file interno entra nell'analisi come documento a se' (nome = percorso
+   * dentro l'archivio, SHA-256 proprio per la dedup). L'archivio esce dalla
+   * lista: le voci non sono piu' certificate da un file che non si apre. */
+  const statZip = { archivi: 0, fileInterni: 0, falliti: 0 };
+  const filesBase = spedizioniStore.lista()
     .filter((sp) => sp.tenant === tenant)
     .flatMap((sp) => (sp.files || []).map((f) => ({
       spedizioneId: sp.id, spedizioneNome: sp.nome, fileId: f.id, nome: f.nome, sha256: f.sha256
     })));
+  const files = [];
+  for (const f of filesBase) {
+    if (!/\.zip$/i.test(f.nome)) { files.push(f); continue; }
+    const buf = await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant);
+    const z = buf ? creditiStore.leggiZip(buf) : null;
+    if (!z || !z.ok) { files.push(f); continue; }
+    statZip.archivi++;
+    for (const e of z.entries) {
+      files.push({ spedizioneId: f.spedizioneId, spedizioneNome: f.spedizioneNome, fileId: f.fileId, nome: f.nome + '/' + e.nome, sha256: e.sha256, entry: e.nome });
+    }
+    statZip.fileInterni += z.entries.length;
+    statZip.falliti += (z.fallite || []).length;
+  }
   const esito = creditiStore.proponiAnalisi(tenant, files);
   if (!esito.ok) return esito;
   const analisi = esito.analisi;
@@ -5496,6 +5532,19 @@ async function analizzaCedente(tenant) {
       ambigui: analisi.ambigui.length
     });
   }
+  if (statZip.archivi) analisi.zip = statZip;
+
+  /* Contenuto del file (o del file interno all'archivio, via `entry`) per
+   * l'OCR: gli estratti interni non esistono come file della spedizione. */
+  const leggiContenuto = async (f) => {
+    const buf = await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant);
+    if (!buf) return null;
+    if (!f.entry) return buf;
+    const z = creditiStore.leggiZip(buf);
+    if (!z || !z.ok) return null;
+    const e = z.entries.find((x) => x.nome === f.entry);
+    return e ? e.dati : null;
+  };
 
   /* Fase 1b: i file che il nome non dice nulla li classifica il CONTENUTO
    * (OCR). Ogni ambiguo viene letto, trascritto e rianalizzato col testo:
@@ -5516,7 +5565,7 @@ async function analizzaCedente(tenant) {
       const colTesto = [];
       for (const a of daLeggere) {
         analisi.ocr.esaminate++;
-        const buffer = await leggiFileDecifrato(a.spedizioneId, a.fileId, tenant);
+        const buffer = await leggiContenuto(a);
         if (!buffer) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' }); continue; }
         const ocr = await clientOcr.ocrDocumento(a.nome, buffer);
         if (!ocr.ok || !ocr.testo) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: ocr.error || 'Testo non estratto' }); continue; }
@@ -5560,7 +5609,7 @@ async function analizzaCedente(tenant) {
         continue;
       }
       analisi.verifiche.esaminate++;
-      const buffer = await leggiFileDecifrato(b.spedizioneId, b.fileId, tenant);
+      const buffer = await leggiContenuto(b);
       if (!buffer) {
         analisi.verifiche.esiti.push({ file: b.file, voce: b.voce, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' });
         continue;

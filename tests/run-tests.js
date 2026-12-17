@@ -2667,7 +2667,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   let tempo = 1750000000000;
   const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
-    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }] }
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }, { id: 'f10', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f11', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f12', nome: 'asseverazione-ziprosi.zip', sha256: 'd'.repeat(64), dimensione: 120 }] }
     : null };
   const storeCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
 
@@ -3095,6 +3095,78 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && !voceFattureP7m.files.some((x) => /\.p7m$/i.test(x.nome || '')),
     'crediti p7m: il gemello firmato non entra dove il PDF in chiaro e\u2019 gia\u2019 associato');
 
+  /* Gemello p7m TRA voci diverse: «APE ANTE.pdf.p7m» e' la firma dell'APE
+   * ante, non l'APE post: la stessa run non lo ripropone sulla voce accanto. */
+  const pratApe = storeCr.creaPratica({ tenant: 't1', tipologia: 'superbonus110', etichetta: 'Cantiere Ziprosi', sottotipologia: 'ecobonus', multiutenza: false, annoCredito: 2024 });
+  const anApe = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'archivio.zip', fileId: 'f10', nome: 'archivio.zip/Ziprosi APE ANTE.pdf', sha256: 'b'.repeat(64), entry: 'Ziprosi APE ANTE.pdf' },
+    { spedizioneId: 'sp1', spedizioneNome: 'archivio.zip', fileId: 'f10', nome: 'archivio.zip/Ziprosi APE ANTE.pdf.p7m', sha256: 'c'.repeat(64), entry: 'Ziprosi APE ANTE.pdf.p7m' }
+  ]);
+  const pratApeDopo = storeCr.listaPratiche('t1').find((x) => x.id === pratApe.pratica.id);
+  ok(anApe.analisi.associazioni.some((a) => a.voce === 'sb-ape-ante' && a.pratica === pratApe.pratica.codice)
+    && !anApe.analisi.associazioni.some((a) => a.voce === 'sb-ape-post')
+    && pratApeDopo.voci.find((v) => v.codice === 'sb-ape-post').files.length === 0,
+    'crediti p7m: il gemello firmato non riempie la voce gemella (APE post) nella stessa analisi');
+
+  /* Lettore ZIP: estrae i file interni (stored e deflate) con SHA-256 proprio. */
+  const zlibTest = require('zlib');
+  function creaZip(voci) {
+    const blocchi = [], centrali = [];
+    let offset = 0;
+    for (const { nome, dati, deflate } of voci) {
+      const nBuf = Buffer.from(nome, 'utf8');
+      const metodo = deflate ? 8 : 0;
+      const corpo = deflate ? zlibTest.deflateRawSync(dati) : dati;
+      const locale = Buffer.alloc(30);
+      locale.writeUInt32LE(0x04034b50, 0); locale.writeUInt16LE(20, 4); locale.writeUInt16LE(0, 6);
+      locale.writeUInt16LE(metodo, 8); locale.writeUInt32LE(0, 14);
+      locale.writeUInt32LE(corpo.length, 18); locale.writeUInt16LE(nBuf.length, 26); locale.writeUInt16LE(0, 28);
+      blocchi.push(locale, nBuf, corpo);
+      const cen = Buffer.alloc(46);
+      cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(20, 6);
+      cen.writeUInt16LE(0, 8); cen.writeUInt16LE(metodo, 10);
+      cen.writeUInt32LE(corpo.length, 20); cen.writeUInt32LE(dati.length, 24);
+      cen.writeUInt16LE(nBuf.length, 28); cen.writeUInt32LE(offset, 42);
+      centrali.push(Buffer.concat([cen, nBuf]));
+      offset += 30 + nBuf.length + corpo.length;
+    }
+    const cd = Buffer.concat(centrali);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(voci.length, 10); eocd.writeUInt16LE(voci.length, 8);
+    eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...blocchi, cd, eocd]);
+  }
+  const zipBuf = creaZip([
+    { nome: 'Ziprosi SUAP-ricevuta.pdf', dati: Buffer.from('%PDF suap finto'), deflate: false },
+    { nome: 'Ziprosi Superbonus comunicazione 2023.pdf', dati: Buffer.from('%PDF ricevuta ADE compressa'.repeat(20)), deflate: true }
+  ]);
+  const zLetto = creditiMod.leggiZip(zipBuf);
+  const cryptoTest = require('crypto');
+  ok(zLetto.ok && zLetto.entries.length === 2
+    && zLetto.entries[0].nome === 'Ziprosi SUAP-ricevuta.pdf'
+    && zLetto.entries[1].dati.toString().includes('ricevuta ADE')
+    && zLetto.entries[0].sha256 === cryptoTest.createHash('sha256').update(Buffer.from('%PDF suap finto')).digest('hex'),
+    'crediti zip: il lettore estrae voci stored e deflate con SHA-256 corretto');
+  ok(!creditiMod.leggiZip(Buffer.from('non e un zip')).ok, 'crediti zip: buffer non-zip rifiutato senza throw');
+  const anZip = storeCr.proponiAnalisi('t1', zLetto.entries.map((e) => ({
+    spedizioneId: 'sp1', spedizioneNome: 'archivio.zip', fileId: 'f11', nome: 'archivio.zip/' + e.nome, sha256: e.sha256, entry: e.nome
+  })));
+  ok(anZip.analisi.associazioni.some((a) => a.voce === 'sb-titolo-edilizio' && a.entry === 'Ziprosi SUAP-ricevuta.pdf' && a.pratica === pratApe.pratica.codice)
+    && anZip.analisi.associazioni.some((a) => a.voce === 'sb-opzione-ae' && a.pratica === pratApe.pratica.codice),
+    'crediti zip: i file interni all\u2019archivio vengono proposti sulle voci giuste con la entry');
+  const voceZip = storeCr.listaPratiche('t1').find((x) => x.id === pratApe.pratica.id).voci.find((v) => v.codice === 'sb-titolo-edilizio');
+  ok(voceZip.files.some((f) => f.entry === 'Ziprosi SUAP-ricevuta.pdf' && f.nome === 'archivio.zip/Ziprosi SUAP-ricevuta.pdf'),
+    'crediti zip: l\u2019allegato conserva la entry e il nome composto archivio/interno');
+
+  /* Solo archivio o firma: la voce arriva ma non si certifica da sola. */
+  const anChiuso = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'sped', fileId: 'f12', nome: 'asseverazione Ziprosi da aprire.zip', sha256: 'd'.repeat(64) }
+  ]);
+  ok(anChiuso.analisi.associazioni.some((a) => a.voce === 'sb-as-tecnica' && a.pratica === pratApe.pratica.codice),
+    'crediti chiusi: il file archivio viene proposto sulla voce (documento arrivato)');
+  ok(!creditiMod.fileAperto('doc.pdf.zip') && creditiMod.fileAperto('doc.PDF') && !creditiMod.fileAperto('firma.pdf.p7m'),
+    'crediti chiusi: fileAperto distingue documenti aperti da archivi e firme');
+
   /* Riconoscimento dal TESTO (OCR): il nome opaco decide il contenuto, e il
    * punteggio evita che un bonifico che cita «fattura n. 125» diventi fattura. */
   const testoBon = 'Bonifico istantaneo per riqualificazione energetica. DATI ORDINANTE. DATI BENEFICIARIO. DATI DEL BONIFICO. IMPORTO IN EURO. DESCRIZIONE Acconto Fattura n. 125. NUMERO FATTURA. CAUSALE.';
@@ -3123,6 +3195,15 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(batchPratica.ok && voceBonifici.esito === 'ok' && voceBonifici.stato === 'certificata',
     'crediti batch: confermaTuttoPratica certifica le voci di checklist proposte');
   ok(!storeCr.confermaTuttoPratica('inesistente', null).ok, 'crediti batch: pratica inesistente rifiutata');
+
+  /* Auto-conferma: la voce con solo un archivio (.zip) o una firma (.p7m)
+   * resta all'operatore: il documento e' arrivato, ma non e' aperto. */
+  const autoChiuso = storeCr.autoConferma('t1');
+  const voceAsDopoAuto = storeCr.listaPratiche('t1').find((x) => x.id === pratApe.pratica.id).voci.find((v) => v.codice === 'sb-as-tecnica');
+  ok(autoChiuso.ok && voceAsDopoAuto.files.length === 1
+    && voceAsDopoAuto.esito !== 'ok' && voceAsDopoAuto.stato !== 'certificata'
+    && autoChiuso.ritenuti >= 1,
+    'crediti chiusi: una voce con solo .zip/.p7m resta in attesa, l\u2019auto-conferma non la certifica');
 
   /* Lettura della completezza: certificata vs copertura documentale */
   const vistaBatch = storeCr.listaPratiche('t1').find((p) => p.id === pAn.pratica.id);
@@ -3244,6 +3325,18 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
   ok(o6.ok === true && tunnelAuth && tunnelAuth.method === 'CONNECT'
     && tunnelAuth.headers && tunnelAuth.headers['Proxy-Authorization'] === 'Basic ' + Buffer.from('utente:segreto@x').toString('base64'),
     'verifica doc: proxy con user:password -> CONNECT con Proxy-Authorization (password url-encoded decodificata)');
+
+  /* Polizza dell'asseveratore: il testo OCR dice la copertura, il report
+   * la confronta con la data delle asseverazioni (rinnovo mancante). */
+  const polOk = vd.verificaTesto('polizza strutturista.pdf', 'Polizza professionale. Scadenza: 31/12/2026. Massimale 500.000 euro.', { azienda: 'Rossi S.r.l.' });
+  ok(polOk.coperturaAl === '2026-12-31' && polOk.controlli.some((c) => c.id === 'copertura' && c.esito === 'ok'),
+    'verifica doc: polizza con scadenza leggibile -> copertura estratta dal testo');
+  const polRange = vd.verificaTesto('MANDUCA - polizza assicurativa strutturista.pdf', 'Polizza R.C. professionale valida per il periodo 2021/2022 premio annuo.', { azienda: 'Rossi S.r.l.' });
+  ok(polRange.coperturaAl === '2022-12-31',
+    'verifica doc: polizza con periodo per anni (2021/2022) -> copertura fine anno');
+  const polOpaca = vd.verificaTesto('polizza senza date.pdf', 'Attestazione di copertura responsabilita\u2019 civile professionale.', { azienda: 'Rossi S.r.l.' });
+  ok(polOpaca.coperturaAl === null && polOpaca.controlli.some((c) => c.id === 'copertura' && c.esito === 'avviso'),
+    'verifica doc: polizza senza copertura leggibile -> avviso esplicito (rinnovo da verificare)');
 
   ok(vd.sceglieFonte('chiave-salvata', 'chiave-env', false).chiave === 'chiave-salvata'
     && vd.sceglieFonte('chiave-salvata', 'chiave-env', false).fonte === 'dashboard',

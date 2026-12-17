@@ -93,6 +93,9 @@ const PATTERN_FILE = [
   { parole: ['direttore dei lavori', 'direttore lavori'], voci: ['sb-as-tecnica'], kyc: [] },
   { parole: ['proroga'], voci: ['sb-evidenza-credito'], kyc: [] },
   { parole: ['pec'], voci: ['sb-evidenza-credito'], kyc: [] },
+  { parole: ['fine lavori', 'everienza', 'deposito finale'], voci: ['sb-fine-lavori'], kyc: [] },
+  { parole: ['asl', 'spisal', 'notifica preventiva', 'ispettorato'], voci: ['sb-notifica-asl'], kyc: [] },
+  { parole: ['superbonus comunicazione', 'ricevuta di invio', 'ricevuta di accoglimento', 'ricevuta accoglimento'], voci: ['sb-opzione-ae'], kyc: [] },
   { parole: ['antiriciclaggio'], voci: ['sb-antiriciclaggio'], kyc: [] },
   { parole: ['liquidazione', 'protocollo', 'provvedimento'], voci: ['sb-evidenza-credito', 'sb-titolo-titolarita'], kyc: [] },
   { parole: ['cassetto fiscale', 'cassetto'], voci: [], kyc: ['kyc-cassetto-fiscale'] },
@@ -162,6 +165,71 @@ function nomeSenzaFirma(nome) {
   return String(nome || '').replace(/\.p7m(\.pdf)?$/i, '');
 }
 
+/* Un documento «aperto» e' uno che l'analisi puo' davvero leggere: un PDF,
+ * un'immagine, un testo. Un archivio (.zip/.rar) o una firma (.p7m) non
+ * certifica una voce da sola: dentro l'archivio puo' esserci tutto o
+ * niente, e il p7m va aperto col viewer. La voce resta «caricata» (documento
+ * arrivato, esito da confermare) finche' non arriva un file aperto o
+ * l'estrazione non tira fuori i documenti interni. */
+const CHIUSO_RE = /\.(zip|rar|7z|tgz|gz|p7m|p7m\.pdf)$/i;
+function fileAperto(nome) {
+  return !CHIUSO_RE.test(String(nome || ''));
+}
+
+/* Lettore ZIP minimo (solo librerie Node: zlib per deflate, nessuna
+ * dipendenza). Legge la central directory, estrae i file con metodo
+ * «stored» (0) e «deflate» (8), calcola lo SHA-256 per la dedup. Limiti
+ * difensivi: niente cifrati, max 300 voci, max 100 MB decompressi. */
+function leggiZip(buffer) {
+  try {
+    const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+    const EOCD = 0x06054b50;
+    let eocd = -1;
+    const da = Math.max(0, b.length - 22 - 65535);
+    for (let i = b.length - 22; i >= da; i--) {
+      if (b.readUInt32LE(i) === EOCD) { eocd = i; break; }
+    }
+    if (eocd < 0) return { ok: false, error: 'Struttura zip non riconosciuta' };
+    const nVoci = b.readUInt16LE(eocd + 10);
+    let off = b.readUInt32LE(eocd + 16);
+    const crypto = require('crypto');
+    const entries = [];
+    const fallite = [];
+    let totale = 0;
+    for (let i = 0; i < nVoci; i++) {
+      if (off + 46 > b.length || b.readUInt32LE(off) !== 0x02014b50) break;
+      const flag = b.readUInt16LE(off + 8);
+      const metodo = b.readUInt16LE(off + 10);
+      const dimCompressa = b.readUInt32LE(off + 20);
+      const dimNome = b.readUInt16LE(off + 28);
+      const dimExtra = b.readUInt16LE(off + 30);
+      const dimCommento = b.readUInt16LE(off + 32);
+      const offsetLocale = b.readUInt32LE(off + 42);
+      const nome = b.slice(off + 46, off + 46 + dimNome).toString('utf8');
+      off += 46 + dimNome + dimExtra + dimCommento;
+      if (nome.endsWith('/')) continue;
+      if (flag & 0x1) { fallite.push({ nome, motivo: 'Archivio cifrato: serve la password' }); continue; }
+      if (metodo !== 0 && metodo !== 8) { fallite.push({ nome, motivo: 'Compressione non supportata' }); continue; }
+      if (!Buffer.isBuffer(b) || offsetLocale + 30 > b.length || b.readUInt32LE(offsetLocale) !== 0x04034b50) { fallite.push({ nome, motivo: 'Intestazione locale non valida' }); continue; }
+      const dimNomeL = b.readUInt16LE(offsetLocale + 26);
+      const dimExtraL = b.readUInt16LE(offsetLocale + 28);
+      const inizio = offsetLocale + 30 + dimNomeL + dimExtraL;
+      const grezzo = b.slice(inizio, inizio + dimCompressa);
+      let dati;
+      if (metodo === 0) dati = Buffer.from(grezzo);
+      else dati = require('zlib').inflateRawSync(grezzo);
+      totale += dati.length;
+      if (totale > 100 * 1024 * 1024) return { ok: false, error: 'Archivio troppo grande (oltre 100 MB decompressi)' };
+      entries.push({ nome, dati, sha256: crypto.createHash('sha256').update(dati).digest('hex') });
+      if (entries.length >= 300) return { ok: false, error: 'Archivio con troppe voci (oltre 300)' };
+    }
+    if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
+    return { ok: true, entries, fallite };
+  } catch (err) {
+    return { ok: false, error: 'Archivio non leggibile: ' + err.message };
+  }
+}
+
 /* Riconoscimento dal TESTO del documento (OCR): il nome puo' non dire nulla
  * («NCV131.PDF»), il contenuto si. Vince il pattern con piu' termini presenti
  * nel testo (una fattura cita «fattura» molte volte, un bonifico «bonifico»);
@@ -210,6 +278,8 @@ const TEMPLATES = {
     },
     checklist: [
       { codice: 'sb-titolo-edilizio', titolo: 'Titolo abilitativo edilizio (CILA-Superbonus, SCIA, PdC o altra pratica edilizia)', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: true },
+      { codice: 'sb-fine-lavori', titolo: 'Comunicazione di fine lavori al comune (CER o deposito finale)', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: false },
+      { codice: 'sb-notifica-asl', titolo: 'Notifica preventiva ASL/SPISAL (e denuncia INAIL dove dovuta)', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: false },
       { codice: 'sb-dich-notoria', titolo: 'Dichiarazione sostitutiva dell\u2019atto di notoriet\u00e0 (data inizio lavori e descrizione intervento)', sezione: 'Edilizia e tecnica', obbligatoria: false },
       { codice: 'sb-delibera', titolo: 'Delibera assembleare di approvazione lavori', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: true, condizione: { campo: 'multiutenza', valori: [true] } },
       { codice: 'sb-millesimali', titolo: 'Tabelle millesimali con ripartizione delle spese', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: true, condizione: { campo: 'multiutenza', valori: [true] } },
@@ -250,6 +320,8 @@ const TEMPLATES = {
       'sb-as-fiscale': { famiglia: 'B', criterio: 'Asseverazione di congruita\u2019 coerente con computo metrico e fatture', difetto: 'da-rigenerare' },
       'sb-fideiussione': { famiglia: 'B', criterio: 'Polizza attiva alla data dell\u2019asseverazione, massimale adeguato', difetto: 'da-depurare' },
       'sb-titolo-edilizio': { famiglia: 'C', criterio: 'Protocollato al comune, data compatibile con l\u2019aliquota applicata', difetto: 'da-depurare' },
+      'sb-fine-lavori': { famiglia: 'C', criterio: 'Comunicazione di fine lavori (o CER) protocollata al comune entro i termini', difetto: 'incompleto' },
+      'sb-notifica-asl': { famiglia: 'C', criterio: 'Notifica preventiva ASL/SPISAL consegnata prima dell\u2019inizio lavori', difetto: 'incompleto' },
       'sb-delibera': { famiglia: 'C', criterio: 'Delibera approvata con maggioranze e millesimali coerenti con i lavori', difetto: 'incompleto' },
       'sb-millesimali': { famiglia: 'C', criterio: 'Tabelle millesimali coerenti con il riparto delle spese', difetto: 'incompleto' },
       'sb-piano-riparto': { famiglia: 'C', criterio: 'Firmato e coerente con millesimali, fatture e quote di ciascun beneficiario', difetto: 'da-rigenerare' },
@@ -1039,11 +1111,19 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const v = p.voci.find((x) => x.codice === item.codice);
     const file = trovaFile ? trovaFile(ref && ref.spedizioneId, ref && ref.fileId, p.tenant) : null;
     if (!file) return { ok: false, error: 'File non trovato nelle spedizioni certificate (serve un file gia\u2019 caricato in una spedizione)' };
-    const allegato = { spedizioneId: file.spedizioneId, fileId: String(ref.fileId), nome: file.nome, sha256: file.sha256, dimensione: file.dimensione, cid: file.cid, associatoAt: now() };
+    const entry = ref && ref.entry ? String(ref.entry) : null;
+    const allegato = {
+      spedizioneId: file.spedizioneId, fileId: String(ref.fileId),
+      nome: entry ? file.nome + '/' + entry : file.nome,
+      sha256: (ref && ref.sha256) || file.sha256,
+      dimensione: (ref && ref.dimensione) || file.dimensione,
+      cid: file.cid, associatoAt: now()
+    };
+    if (entry) allegato.entry = entry;
     const giaVista = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && x.verifica);
     if (giaVista) allegato.verifica = giaVista.verifica;
     if (item.multipla) {
-      v.files = (v.files || []).filter((f) => f.fileId !== allegato.fileId || f.spedizioneId !== allegato.spedizioneId);
+      v.files = (v.files || []).filter((f) => f.fileId !== allegato.fileId || f.spedizioneId !== allegato.spedizioneId || (f.entry || null) !== (allegato.entry || null));
       v.files.push(allegato);
     } else {
       v.files = [allegato];
@@ -1238,11 +1318,19 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       } else {
         const f = trovaFile ? trovaFile(patch.file.spedizioneId, patch.file.fileId, tenant) : null;
         if (!f) return { ok: false, error: 'File non trovato nelle spedizioni certificate' };
-        const allegato = { spedizioneId: f.spedizioneId, fileId: String(patch.file.fileId), nome: f.nome, sha256: f.sha256, dimensione: f.dimensione, cid: f.cid, associatoAt: now() };
+        const entry = patch.file.entry ? String(patch.file.entry) : null;
+        const allegato = {
+          spedizioneId: f.spedizioneId, fileId: String(patch.file.fileId),
+          nome: entry ? f.nome + '/' + entry : f.nome,
+          sha256: patch.file.sha256 || f.sha256,
+          dimensione: patch.file.dimensione || f.dimensione,
+          cid: f.cid, associatoAt: now()
+        };
+        if (entry) allegato.entry = entry;
         const giaVista = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && x.verifica);
         if (giaVista) allegato.verifica = giaVista.verifica;
         if (item.multipla) {
-          v.files = (v.files || []).filter((x) => x.fileId !== allegato.fileId || x.spedizioneId !== allegato.spedizioneId);
+          v.files = (v.files || []).filter((x) => x.fileId !== allegato.fileId || x.spedizioneId !== allegato.spedizioneId || (x.entry || null) !== (allegato.entry || null));
           v.files.push(allegato);
         } else {
           v.files = [allegato];
@@ -1284,6 +1372,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     let confermate = 0;
     for (const v of s.voci) {
       if (!(v.files || []).length || v.esito) continue;
+      if (!(v.files || []).some((f) => fileAperto(f.nome))) continue;
       if (voceCedente(tenant, v.codice, { esito: 'ok' }).ok) confermate++;
     }
     return { ok: true, confermate, scheda: viewScheda(scheda(tenant)) };
@@ -1298,6 +1387,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       if (!(v.files || []).length || v.esito) continue;
       const item = checklist.find((c) => c.codice === v.codice);
       if (item && !voceAttiva(item, p)) continue;
+      if (!(v.files || []).some((f) => fileAperto(f.nome))) continue;
       if (impostaVoce(id, tenant, v.codice, { esito: 'ok' }).ok) confermate++;
     }
     const dopo = mio(id, tenant);
@@ -1326,6 +1416,9 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const esamina = (v, dove) => {
       if (!(v.files || []).length || v.esito) return;
       if (!voceVerificataOk(v)) { ritenuti++; dove.attesa.push(v.codice); return; }
+      /* Solo archivi o firme digitali (zip/p7m): il documento e' arrivato ma
+       * non e' aperto, non certifica da solo. Resta all'operatore. */
+      if (!(v.files || []).some((f) => fileAperto(f.nome))) { ritenuti++; dove.attesa.push(v.codice); return; }
       v.esito = 'ok';
       v.stato = 'certificata';
       v.esitoAuto = true;
@@ -1387,6 +1480,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         aziendaTrovata: verifica.aziendaTrovata === true,
         controlli: Array.isArray(verifica.controlli) ? verifica.controlli : [],
         date: Array.isArray(verifica.date) ? verifica.date : [],
+        coperturaAl: verifica.coperturaAl || null,
         verificatoAt: verifica.verificatoAt || null
       };
       if (dataDoc) v.dataDocumento = dataDoc;
@@ -1517,6 +1611,27 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return page;
   }
 
+  /* Polizze degli asseveratori (KYC): il file arrivato non basta, conta la
+   * COPERTURA. Con l'OCR il documento polizza dice fino a quando copre
+   * (coperturaAl) e le asseverazioni ENEA portano le loro date: se un'
+   * asseverazione e' successiva alla fine della copertura, il rinnovo
+   * manca e la due diligence lo vede (esito: da rigenerare). */
+  function avvisiPolizza(kycVoci) {
+    const voci = Array.isArray(kycVoci) ? kycVoci : [];
+    const polizze = (voci.find((v) => v.codice === 'kyc-polizze-as') || { files: [] }).files || [];
+    const assev = (voci.find((v) => v.codice === 'kyc-enea') || { files: [] }).files || [];
+    const coperture = polizze.map((f) => f.verifica && f.verifica.coperturaAl).filter(Boolean).sort();
+    const alMax = coperture.length ? coperture[coperture.length - 1] : null;
+    const dateAssev = assev.flatMap((f) => (f.verifica && Array.isArray(f.verifica.date)) ? f.verifica.date : []).sort();
+    const ultimaAssev = dateAssev.length ? dateAssev[dateAssev.length - 1] : null;
+    const avvisi = [];
+    if (polizze.length && !alMax) avvisi.push('polizza presente ma periodo di copertura non riconosciuto: verificare che comprenda la data delle asseverazioni');
+    if (alMax && ultimaAssev && ultimaAssev > alMax) {
+      avvisi.push('copertura fino al ' + alMax + ' ma asseverazione del ' + ultimaAssev + ': rinnovo della polizza mancante, da rigenerare prima della proposta');
+    }
+    return avvisi;
+  }
+
   async function reportPdf(id, tenant) {
     const p = mio(id, tenant);
     if (!p) return null;
@@ -1579,6 +1694,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     }[ec.esito] || ''));
     if (ec.motivo.length) L.kv('Motivazioni', ec.motivo.slice(0, 8).join(' \u2022 '), true);
     L.kv('Completezza checklist', val.completezza + '% (copertura documentale ' + val.copertura + '%)');
+    /* Il cassetto in prima pagina: senza l'estratto la contabilita' del
+     * credito (quante quote, quali anni, sospesi/ceduti) non e' verificata
+     * e il lotto non parte. Bloccante esplicito, non una nota a fondo pagina. */
+    L.kv('Cassetto fiscale', (p.cassetto && p.cassetto.estratto) ? 'estratto ricevuto e riconciliato' : 'estratto NON ricevuto: crediti per anno e stati cassetto non verificabili (bloccante per la due diligence)', true);
     L.kv('Stato della pratica', p.stato + (p.spedizioneId ? ' \u2014 spedizione ' + p.spedizioneId : ''));
 
     /* ── 2. Tabella per credito ─────────────────────────── */
@@ -1686,6 +1805,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     /* ── 4. Allegati e tracciabilita' ───────────────────── */
     L.section((piano.applicabile ? '6. ALLEGATI E TRACCIABILITA\u2019' : '5. ALLEGATI E TRACCIABILITA\u2019'));
     L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
+    for (const avv of avvisiPolizza(kyc.voci)) L.kv('Polizza asseveratore', avv, true);
     const kycVoci = kyc.voci || [];
     const kycInAttesa = kycVoci.filter((v) => (v.files || []).length && v.stato !== 'certificata');
     const kycSenzaDoc = kyc.mancanti.filter((codice) => {
@@ -1818,7 +1938,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       shaPerVoce.get(codice).add(sha);
     };
     /* Il file gia' presente su una voce non viene riproposto: lo stesso
-     * documento puo' pero' servire sia il KYC che la checklist. */
+     * documento puo' pero' servire sia il KYC che la checklist. Il GEMELLO
+     * firmato di un documento gia' associato non riproposto su altre voci:
+     * «APE ANTE.pdf.p7m» e' la firma di «APE ANTE.pdf», non l'APE post. */
+    const baseGiaUsato = new Set();
     for (const f of elenco) {
       if (!f.fileId) continue;
       /* Gemello firmato: «contratto.pdf.p7m» si analizza come «contratto.pdf».
@@ -1829,6 +1952,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       const pat = (f.testo ? analizzaTesto(f.testo) : null) || analizzaNome(nomeBase) || analizzaNome(f.nome);
       if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId }); continue; }
       const gemelloDi = nomeBase !== f.nome ? nomeBase : null;
+      if (gemelloDi && baseGiaUsato.has(normaNome(gemelloDi))) continue;
       for (const codice of pat.kyc) {
         const item = KYC_CEDENTE.find((i) => i.codice === codice);
         const voce = (scheda(tenant).voci || []).find((x) => x.codice === codice);
@@ -1837,10 +1961,11 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
-        const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId } });
+        const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256 } });
         if (esito.ok && !prima) {
-          risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId });
+          risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined });
           segnaSha(codice, f.sha256);
+          baseGiaUsato.add(normaNome(nomeBase));
           break;
         }
       }
@@ -1858,10 +1983,11 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
-        const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId });
+        const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256 });
         if (esito.ok && !prima) {
-          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId });
+          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined });
           segnaSha(codice, f.sha256);
+          baseGiaUsato.add(normaNome(nomeBase));
           break;
         }
       }
@@ -2514,8 +2640,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
-    serialize, hydrate, stats
+    serialize, hydrate, stats, leggiZip
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip };
