@@ -301,8 +301,6 @@ async function pdfConCampi(testo) {
   });
   assert(presto.status === 409, 'B11 gate ordine: parte 2 prima della parte 1 -> 409');
 
-  const answersMostro = { token: tok1 };
-  for (let i = 0; i < 10000; i++) answersMostri: /* noop */;
   const answersEnormi = {};
   for (let i = 0; i < 5000; i++) answersEnormi['campo' + i] = 'v'.repeat(200);
   const firmaMostro = await req('POST', '/api/app/invite/signed', {
@@ -360,7 +358,7 @@ async function pdfConCampi(testo) {
   assert(noToken.status === 401, 'E1 gestione/documenti senza token -> 401');
   const tokenFalso = await req('GET', '/api/app/gestione/documenti', null, 'eyJhbGciOiJub25lIn0.{"sub":"admin"}.');
   assert(tokenFalso.status === 401, 'E2 JWT alg:none inventato -> 401');
-  const altraAz = await req('POST', '/api/saas/v1/registrazione', { azienda: 'Altra Azienda S.r.l.', email: 'altra@estremi.it' });
+  await req('POST', '/api/saas/v1/registrazione', { azienda: 'Altra Azienda S.r.l.', email: 'altra@estremi.it' });
   const codAltra = await req('POST', '/api/app/login/email', { email: 'altra@estremi.it' });
   const loginAltra = await req('POST', '/api/app/login', { method: 'email', email: 'altra@estremi.it', code: codAltra.json().code });
   const tokAltra = loginAltra.json().token;
@@ -514,13 +512,13 @@ async function pdfConCampi(testo) {
 
   console.log('\nESTREMI OK: ' + passati + ' scenari superati — il server non è stato piegato.');
   srv.kill(); srv2.kill();
-  try { fs.rmSync(dati2, { recursive: true, force: true }); } catch (_) {}
+  try { fs.rmSync(dati2, { recursive: true, force: true }); } catch (_) { /* cartella già assente */ }
   sink.close();
   process.exit(0);
 })().catch((e) => {
   console.error('ERRORE: ' + (e && e.message ? e.message : e) + '\nlog:\n' + log.slice(-2500) + '\nlog2:\n' + log2.slice(-2500));
   srv.kill(); srv2.kill();
-  try { fs.rmSync(dati2, { recursive: true, force: true }); } catch (_) {}
+  try { fs.rmSync(dati2, { recursive: true, force: true }); } catch (_) { /* cartella già assente */ }
   sink.close();
   process.exit(1);
 });

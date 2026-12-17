@@ -167,7 +167,6 @@ const exportsTail = `
 `;
 
 try {
-  // eslint-disable-next-line no-eval
   eval(prelude + '\n' + defs + '\n' + exportsTail);
 } catch (err) {
   console.error('Estrazione funzioni da app.js fallita: ' + err.message);
@@ -1353,7 +1352,6 @@ ok(regKeyless.attivaChiavi(recKeyless.partner.partnerId, chiaviAtt).keyHash === 
 const agClock = [T0];
 const agentiStore = saas.createAgentiStore(() => agClock[0]);
 const MX_A = '@mario.rossi:v6chat-synapse.onrender.com';
-const MX_B = '@anna.bianchi:v6chat-synapse.onrender.com';
 ok(agentiStore.get('rossi', MX_A) === null, 'agenti: nessun grant all inizio');
 ok(agentiStore.imposta({ partnerId: 'rossi', mxid: 'javascript:alert(1)', email: 'm@x.it', abilitato: true }) === null, 'agenti: mxid non valido rifiutato');
 ok(agentiStore.imposta({ partnerId: 'rossi', mxid: MX_A, email: 'non-e-email', abilitato: true }) === null, 'agenti: email non valida rifiutata');
@@ -1437,7 +1435,7 @@ const tAgentiGateAsync = (async () => {
 
 /* Verifica della grafia dell'azienda: stessa normalizzazione del gate,
  * match solo su registrazioni attive, mai un elenco. */
-const tAziendaVerifica = (() => {
+(() => {
   const verifica = saas.createAziendaVerifica({
     registrazioni: () => [
       { partnerId: 'rossi', azienda: 'Rossi & Figli S.r.l.', email: 'titolo@rossi.it', stato: 'attiva' },
@@ -1457,7 +1455,7 @@ const tAziendaVerifica = (() => {
 
 /* Azienda con piu' registrazioni attive: il partner di riferimento e'
  * deterministico (piano migliore, poi piu' recente, poi partnerId minore). */
-const tPartnerRiferimento = (async () => {
+(async () => {
   const MX = '@paolo.bianchi:v6chat-synapse.onrender.com';
   const base = { partnerId: 'rossi', azienda: 'Rossi & Figli', email: 'titolo@rossi.it', stato: 'attiva' };
   function creaGate(registrazioniFinte) {
@@ -1718,7 +1716,7 @@ ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, SW(Math.floor(T0 / 1000) - 1
 ok(saas.verificaFirmaStripe('whsec_x', corpoStripe, 't=abc,v1=zz', T0).reason === 'header', 'stripe: header malformato rifiutato');
 
 const t22cAsync = (async () => {
-  const httpMod = { request: (opts, cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
+  const httpMod = { request: (_opts, _cb) => ({ on() {}, end() {}, destroy() {}, setTimeout() {} }) };
   const r1 = await saas.dispatchWebhook('http://insicuro.example/hook', corpoHook, 'v6wh_seg1', httpMod);
   ok(r1.reason === 'protocollo', 'saas: dispatch su http rifiutato prima della connessione');
   const r2 = await saas.dispatchWebhook('non-un-url', corpoHook, 'v6wh_seg1', httpMod);
@@ -1726,7 +1724,7 @@ const t22cAsync = (async () => {
   const r3 = await saas.dispatchWebhook('https://127.0.0.1:1/hook', corpoHook, 'v6wh_seg1');
   ok(r3.ok === false, 'saas: dispatch verso destinazione irraggiungibile fallisce senza lanciare');
   const richieste = [];
-  const httpsFake = { request: (opts, cb) => { richieste.push(opts); return { on(ev, fn) { if (ev === 'error') setImmediate(() => fn(new Error('fake'))); }, end() {}, destroy() {}, setTimeout() {} }; } };
+  const httpsFake = { request: (opts, _cb) => { richieste.push(opts); return { on(ev, fn) { if (ev === 'error') setImmediate(() => fn(new Error('fake'))); }, end() {}, destroy() {}, setTimeout() {} }; } };
   const dnsPriv = { lookup: (h, o, cb) => cb(null, [{ address: '169.254.169.254', family: 4 }]) };
   const r4 = await saas.dispatchWebhook('https://metadata.example/hook', corpoHook, 'v6wh_seg1', httpsFake, dnsPriv);
   ok(r4.ok === false && r4.reason === 'host', 'saas: DNS che risolve a IP privato -> bloccato prima di aprire la connessione');
@@ -2579,7 +2577,6 @@ console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgen
   ok(evSorg.ok === false && evSorg.codice === 'sorgente_non_valida', 'sorgente non valida \u2192 400 sorgente_non_valida');
 
   /* Sfida scaduta: numero giusto ma fuori tempo = fallita */
-  const cp2 = s.checkpoints[1];
   const f2 = s.sfidaNumeri.find((f) => f.n === 2);
   tempo = f2.scadenzaTs + 1000;
   const evTardi = engine.registraEvidenza(tokLuigi, { checkpoint: 2, numero: f2.target, sorgente: 'pc' }, tempo);
@@ -2931,7 +2928,7 @@ const mirrorAsync = (async () => {
 const certificatoAsync = (async () => {
   console.log('\n[41] Pagina di certificato del documento finale (V6 Sign)');
   let pdfLib;
-  try { pdfLib = require(path.join(ROOT, 'server', 'node_modules', 'pdf-lib')); } catch (_) {}
+  try { pdfLib = require(path.join(ROOT, 'server', 'node_modules', 'pdf-lib')); } catch (_) { /* pdf-lib opzionale */ }
   if (!pdfLib) { ok(true, 'pdf-lib non installata: sezione saltata'); return; }
   const certificato = require(path.join(ROOT, 'server', 'certificato-pagina.js'));
   const doc = await pdfLib.PDFDocument.create();

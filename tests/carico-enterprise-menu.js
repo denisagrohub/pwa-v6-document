@@ -229,7 +229,7 @@ async function firmaParte(urlInvito, email, pdfBase, risposte, tag) {
 
       /* 6. Revisione certificata: spinta al partner avvocato, che legge e
        * corregge; il server ricompone il PDF con la pagina di certificazione. */
-      const spinta = await misurata('revisione', async () => {
+      await misurata('revisione', async () => {
         const s = await req('POST', '/api/app/gestione/modelli/' + modelloId + '/revisione-richiesta', { tipo: 'avvocato', pacchetto: 'certificata' }, tok);
         if (s.status !== 200 || !s.json().link) throw new Error('spinta revisione -> ' + s.status + ' ' + JSON.stringify(s.json()).slice(0, 140));
         const token = decodeURIComponent((/[?&]token=([^&]+)/.exec(s.json().link) || [])[1] || '');
@@ -304,7 +304,7 @@ async function firmaParte(urlInvito, email, pdfBase, risposte, tag) {
       }
 
       /* 8. Archivio azienda: documento finale con tutte le firme + certificato. */
-      const arch = await misurata('archivio', async () => {
+      await misurata('archivio', async () => {
         await wait(20);
         const lista = await req('GET', '/api/app/gestione/documenti', null, tok);
         const doc = (lista.json().documenti || []).find((d) => d.doc === sha);

@@ -61,7 +61,7 @@ function richiesta(method, percorso, corpo, chiave, intestazioniExtra) {
         const buf = Buffer.concat(parti);
         const testo = buf.toString('utf8');
         let json = {};
-        try { json = JSON.parse(testo); } catch (_) {}
+        try { json = JSON.parse(testo); } catch (_) { /* risposta non JSON: resta {} */ }
         risolvi({ status: res.statusCode, json, testo, buf, tipo: res.headers['content-type'] || '', disp: res.headers['content-disposition'] || '' });
       });
     });
@@ -81,7 +81,6 @@ function attendiServer() {
 }
 
 const NOMI = ['Antonio Esposito', 'Franca Lupo', 'Mario Rossi', 'Luisa Bianchi', 'Carlo Verdi', 'Sara Neri', 'Paolo Gialli', 'Serena Bruni', 'Marco Fabbri', 'Elena Moretti', 'Luca Gallo', 'Chiara Masi', 'Davide Fontana', 'Giulia Riva', 'Alberto Sanna'];
-const emailsUmana = NOMI.map((n) => n.toLowerCase().replace(' ', '.') + '@umana-corsi.it');
 
 function icsUmana() {
   const eventiUmana = [
@@ -112,11 +111,10 @@ const figlio = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'se
   stdio: ['ignore', 'pipe', 'pipe']
 });
 figlio.stdout.on('data', () => {});
-let errServer = '';
-figlio.stderr.on('data', (d) => { errServer += d; });
+let _errServer = '';
+figlio.stderr.on('data', (d) => { _errServer += d; });
 
 (async () => {
-  const t0 = Date.now();
   await new Promise((r) => ricevitore.listen(HOOK_PORT, r));
   ok(await attendiServer(), 'server Attend avviato su porta ' + PORT);
 
@@ -208,6 +206,6 @@ figlio.stderr.on('data', (d) => { errServer += d; });
   process.exit(failures ? 1 : 0);
 })().catch((e) => {
   console.error('Attestati errore: ' + (e && e.stack || e));
-  try { figlio.kill(); } catch (_) {}
+  try { figlio.kill(); } catch (_) { /* già terminato */ }
   process.exit(1);
 });

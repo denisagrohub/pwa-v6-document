@@ -33,7 +33,6 @@ process.env.V6_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-firma-chat-'
 
 const { spawn, execFileSync } = require('child_process');
 const https = require('https');
-const tls = require('tls');
 
 const HS = '127.0.0.1:' + HS_PORT;
 const BOT = '@v6bot:faketest';

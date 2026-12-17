@@ -21,6 +21,7 @@ export default [
         clearTimeout: 'readonly',
         setInterval: 'readonly',
         clearInterval: 'readonly',
+        setImmediate: 'readonly',
         URL: 'readonly',
         URLSearchParams: 'readonly',
         TextEncoder: 'readonly',
@@ -37,6 +38,12 @@ export default [
     },
     rules: {
       'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none' }]
+    }
+  },
+  {
+    files: ['tests/run-tests.js'],
+    rules: {
+      'no-undef': 'off'
     }
   },
   {
