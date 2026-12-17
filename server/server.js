@@ -2788,6 +2788,154 @@ async function handleGestioneDocumentiInvia(req, res) {
   return sendJson(res, 200, esito);
 }
 
+/* Firma diretta dall'azienda, senza invito né email agli altri: dal wizard
+ * della dashboard il PDF arriva qui con le aree firma posizionate e la firma
+ * (disegnata ora o campione salvato dell'azienda) e il server appone le
+ * firme, la pagina di certificato (stesso modulo degli inviti), chiede la
+ * marca temporale e registra il certificato nel registro pubblico. Il
+ * documento finale torna alla dashboard come base64. */
+async function handleAutoFirmaDocumenti(req, res) {
+  if (!accessOk(req, res)) return;
+  const miaEmail = emailAzienda(req);
+  if (!miaEmail) {
+    return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server (manca APP_LOGIN_EMAIL)' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let bytes;
+  try {
+    bytes = invite.decodePdfBase64(String((payload && payload.pdfBase64) || ''));
+  } catch (_) {
+    bytes = null;
+  }
+  if (!bytes || !bytes.length) {
+    return sendJson(res, 400, { ok: false, error: 'PDF mancante o non valido' });
+  }
+  const firme = invite.normalizzaFirme(payload && payload.firme);
+  if (!firme.length) {
+    return sendJson(res, 400, { ok: false, error: 'Nessuna area firma: clicca sul documento dove deve finire la firma dell\u2019azienda' });
+  }
+  let png;
+  const pngBase64 = String((payload && payload.firmaPngBase64) || '').trim();
+  if (pngBase64) {
+    try {
+      png = Buffer.from(pngBase64, 'base64');
+    } catch (_) {
+      png = null;
+    }
+    if (!png || !png.length || png.length > invite.PNG_MAX_BYTES || png[0] !== 0x89) {
+      return sendJson(res, 400, { ok: false, error: 'Firma disegnata non valida (PNG richiesto)' });
+    }
+  } else {
+    const tipoCampione = ['firma', 'iniziali', 'timbro'].includes(String(payload && payload.campione)) ? String(payload.campione) : 'firma';
+    const campione = campioniDi(miaEmail)[tipoCampione];
+    if (!campione) {
+      return sendJson(res, 400, { ok: false, error: 'Nessuna firma disponibile: disegna la firma nel wizard o salva un campione firma nelle Impostazioni' });
+    }
+    png = Buffer.from(campione, 'base64');
+  }
+  const nome = invite.safePdfFilename(String((payload && payload.nome) || 'documento.pdf'));
+  const codice = String((payload && payload.codice) || '').trim().slice(0, 80);
+  let pdfLib;
+  try {
+    pdfLib = require('pdf-lib');
+  } catch (_) {
+    return sendJson(res, 503, { ok: false, error: 'pdf-lib non installata sul server' });
+  }
+  const { StandardFonts, rgb } = pdfLib;
+  let doc;
+  try {
+    doc = await pdfLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+  } catch (_) {
+    return sendJson(res, 400, { ok: false, error: 'PDF non leggibile dal server' });
+  }
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  let img;
+  try {
+    img = await doc.embedPng(png);
+  } catch (_) {
+    return sendJson(res, 400, { ok: false, error: 'Firma non valida: serve un PNG' });
+  }
+  const adesso = Date.now();
+  const stampData = new Date(adesso).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  for (const f of firme) {
+    const pagina = doc.getPages()[f.p];
+    if (!pagina) continue;
+    const pad = Math.max(Math.min(f.w, f.h) * 0.06, 1);
+    pagina.drawImage(img, { x: f.x + pad, y: f.y + pad, width: Math.max(f.w - pad * 2, 1), height: Math.max(f.h - pad * 2, 1) });
+    pagina.drawText('Firmato elettronicamente con V6 Sign - ' + miaEmail + ' - ' + stampData, {
+      x: 40, y: 24, size: 7.5, font, color: rgb(0.45, 0.45, 0.55)
+    });
+  }
+  const finalBytes = Buffer.from(await doc.save());
+  const signedSha = crypto.createHash('sha256').update(finalBytes).digest('hex');
+  let tsaInfo = null;
+  let tsaNota = { tipo: 'non-richiesto' };
+  if (tsa.urlTsa(configurazioneTsa())) {
+    try {
+      const t = await tsa.richiediTimestamp(finalBytes, null, configurazioneTsa());
+      if (t.ok) {
+        tsaInfo = { tsaUrl: t.tsaUrl, at: adesso, tsr: t.tsr.toString('base64') };
+        tsaNota = { tipo: 'ottenuto', tsaUrl: t.tsaUrl, qualificata: tsa.qualificata(configurazioneTsa()) };
+      } else {
+        tsaNota = { tipo: 'rifiutato', motivo: t.reason };
+      }
+    } catch (e) {
+      tsaNota = { tipo: 'fallito', motivo: e.message };
+    }
+  }
+  const reg = partnerDiEmailDepositi(miaEmail)[0] || null;
+  const nomeAzienda = (impostazioniDi(miaEmail).nome) || (reg && reg.azienda) || miaEmail;
+  const certificato = await certificatoPagina.aggiungiPaginaCertificato({
+    doc,
+    pdfLib,
+    docName: nome,
+    codice,
+    signedSha,
+    eventi: [{
+      n: 1,
+      name: nomeAzienda,
+      email: miaEmail,
+      signed_at: new Date(adesso).toISOString(),
+      method: 'firma-elettronica',
+      ip: clientIp(req)
+    }],
+    tsaInfo,
+    tsaNota,
+    baseUrl: basePubblico()
+  });
+  const outBytes = Buffer.from(await doc.save());
+  salvaCertificatoRilasciato({
+    tipo: 'firma', cid: certificato.cid, root: certificato.root, issued: certificato.issued,
+    docSha: signedSha, nome, tsa: tsaInfo, tsaNota
+  });
+  audit.append(miaEmail, 'auto-firma-dashboard', { cid: certificato.cid, sha256: signedSha, aree: firme.length });
+  chatMod.scriviAudit(process.env, 'documenti', 'auto-firma', 'Documento firmato direttamente dalla dashboard: ' + nome + ' (' + firme.length + ' aree firma, certificato ' + certificato.cid + ')').catch(() => null);
+  if (EMAIL_READY) {
+    sendEmail({
+      from: SMTP_FROM,
+      to: miaEmail,
+      subject: 'V6 Sign \u2014 documento firmato: ' + nome + ' (certificato ' + certificato.cid + ')',
+      text: 'Il documento "' + nome + '" e\u2019 stato firmato dalla dashboard con ' + firme.length + ' aree firma.\n'
+        + 'Numero certificato: ' + certificato.cid + '\n'
+        + 'Impronta SHA-256: ' + signedSha + '\n'
+        + 'In allegato il PDF firmato con la pagina di certificato.',
+      attachments: [{ filename: invite.safePdfFilename(nome.replace(/\.pdf$/i, '')) + '-firmato.pdf', content: outBytes }]
+    }).catch((err) => console.warn('Auto-firma: email di ricevuta non inviata (' + err.message + ')'));
+  }
+  return sendJson(res, 200, {
+    ok: true,
+    cid: certificato.cid,
+    sha256: signedSha,
+    areeFirmate: firme.length,
+    pdfBase64: outBytes.toString('base64')
+  });
+}
+
 /* Agenti con potere di firma (firma da V6 Chat): la pagina "Agenti" della
  * dashboard aziendale. L'elenco NON e' configurabile a mano: sono le voci del
  * registro chat con l'azienda dell'azienda che chiede (chi non ha installato
@@ -4496,6 +4644,15 @@ function registraDeposito({ tenant, azienda, nome, bytes }) {
   });
 }
 
+function registraDepositoLotto({ tenant, azienda, nome, dichiarati, note, files }) {
+  const esito = depositiStore.creaLotto({ tenant, azienda, nome, dichiarati, note, files });
+  if (!esito.ok) return esito;
+  return depositiStore.ancoraTsa(esito.deposito.id).then((tsa) => {
+    salvaDepositi();
+    return Object.assign(esito, { tsa: tsa.tsa || null });
+  });
+}
+
 function depositoWebhook(reg, rec) {
   if (!reg || !reg.callbackUrl || !rec) return;
   saasWebhookQueue.accoda({
@@ -4671,11 +4828,62 @@ async function handleGestioneDepositoCrea(req, res) {
   return sendJson(res, 200, { ok: true, deposito: depositiStore.lista(tenant)[0] || null });
 }
 
+/* Lotto di depositi: un insieme di file (pdf, word, excel, ...) certificato
+ * in un solo atto come attestazione di ricevimento. Il server calcola l'hash
+ * di ogni file e conserva solo il manifesto: i contenuti non restano sul
+ * server e il certificato lo dichiara. */
+async function handleGestioneDepositoLottoCrea(req, res) {
+  if (!accessOk(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const mail = emailAzienda(req);
+  if (!mail) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const rawFiles = Array.isArray(payload && payload.files) ? payload.files : [];
+  if (!rawFiles.length) return sendJson(res, 400, { ok: false, error: 'Nessun file nel lotto' });
+  const files = [];
+  for (const f of rawFiles) {
+    let bytes;
+    try {
+      bytes = Buffer.from(String((f && f.pdfBase64) || ''), 'base64');
+    } catch (_) {
+      return sendJson(res, 400, { ok: false, error: 'File non valido nel lotto' });
+    }
+    files.push({ nome: f && f.nome, bytes });
+  }
+  const reg = partnerDiEmailDepositi(mail)[0] || null;
+  const tenant = reg ? reg.partnerId : 'email:' + mail;
+  const esito = await registraDepositoLotto({
+    tenant,
+    azienda: reg ? reg.azienda : 'V6 Impresa',
+    nome: payload && payload.nome,
+    dichiarati: payload && payload.dichiarati,
+    note: payload && payload.note,
+    files
+  });
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  audit.append(mail, 'deposito-lotto-creato', { cid: esito.deposito.cid, fileCount: esito.deposito.files.length, manifestHash: esito.deposito.manifestHash });
+  return sendJson(res, 200, { ok: true, lotto: depositiStore.lista(tenant)[0] || null });
+}
+
+async function handleGestioneDepositoLottoCertificato(req, res, id) {
+  if (!accessOk(req, res)) return;
+  const rec = depositiStore.get(id);
+  if (!rec || rec.tipo !== 'lotto') return sendJson(res, 404, { ok: false, error: 'Lotto non trovato' });
+  const pdf = await depositiStore.certificato(id);
+  if (!pdf) return sendJson(res, 404, { ok: false, error: 'Certificato non disponibile' });
+  return sendPdf(res, pdf, 'certificato-' + rec.cid + '.pdf');
+}
+
 async function handleGestioneDepositoPdf(req, res, id, tipo) {
   if (!accessOk(req, res)) return;
   const rec = depositiStore.get(id);
   if (!rec) return sendJson(res, 404, { ok: false, error: 'Deposito non trovato' });
   if (tipo === 'documento') {
+    if (rec.tipo === 'lotto') return sendJson(res, 400, { ok: false, error: 'I lotti non hanno un documento scaricabile: il server conserva solo il manifesto, scarica il certificato' });
     const bytes = await depositiStore.documentoConCertificato(id);
     if (!bytes) return sendJson(res, 404, { ok: false, error: 'Documento non piu conservato' });
     return sendPdf(res, bytes, rec.nome);
@@ -6515,6 +6723,13 @@ const server = http.createServer((req, res) => {
   if (gestDepPdf && req.method === 'GET') {
     return handleGestioneDepositoPdf(req, res, gestDepPdf[1], gestDepPdf[2]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/depositi-lotto') {
+    return handleGestioneDepositoLottoCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const gestLottoPdf = /^\/api\/app\/gestione\/depositi-lotto\/([a-f0-9]{6,40})\/certificato$/.exec(pathname);
+  if (gestLottoPdf && req.method === 'GET') {
+    return handleGestioneDepositoLottoCertificato(req, res, gestLottoPdf[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -6529,6 +6744,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/documenti/invia') {
     return handleGestioneDocumentiInvia(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/app/gestione/documenti/auto-firma') {
+    return handleAutoFirmaDocumenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/revisione-esterna/leggi') {
     return handleRevisioneEsternaLeggi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
