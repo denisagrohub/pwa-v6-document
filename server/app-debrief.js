@@ -1018,7 +1018,6 @@ function pdfCertificatoSync(dati) {
     const fontBold = await documento.embedFont(StandardFonts.HelveticaBold);
     const pagina = documento.getPage(0);
     const scuro = rgb(0.07, 0.14, 0.28);
-    const grigio = rgb(0.35, 0.38, 0.45);
 
     /* Taglia il testo alla larghezza disponibile. */
     const taglia = (testo, larghezza, fnt, size) => {

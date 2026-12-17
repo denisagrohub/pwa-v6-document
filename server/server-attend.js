@@ -100,7 +100,6 @@ function leggiCorpo(req, maxBytes) {
  * Env: V6_ATTEND_PARTNERS = "id:apiKey:webhookSecret[,altro...]". L'API key
  * vive solo come hash (come per le v6sk_ di V6 Sign); il webhook secret resta
  * in chiaro: serve per firmare HMAC. */
-const WEBHOOK_SECRET_PREFIX = attend.WEBHOOK_SECRET_PREFIX;
 
 function parsePiattaformeEnv(raw) {
   const piattaforme = new Map();
@@ -698,7 +697,6 @@ async function route(req, res) {
     const p = auth.piattaforma;
     if (req.method === 'GET' && percorso === '/api/v1/attend/dashboard') {
       const piani = impostazioni.piani();
-      const piano = piani[p.piano] || attendSaas.PIANI_DEFAULT.pilota;
       const quota = attendSaas.controlloQuota(engine.lista(p.id), p, Date.now(), piani);
       return sendJson(res, 200, {
         ok: true,
@@ -1050,7 +1048,7 @@ async function route(req, res) {
       if (chiaveIdem) {
         idempotenza[chiaveIdem] = { partnerId: auth.piattaforma.id, corpoHash: ingress.hashFile(JSON.stringify(corpo)), risposta, createdAt: Date.now() };
         const chiavi = Object.keys(idempotenza);
-        if (chiavi.length > 1000) delete idempotenza[chiavi[0]];
+        if (chiavi.length > IDEMPOTENZA_MAX) delete idempotenza[chiavi[0]];
         salvaIdempotenza();
       }
       return sendJson(res, 201, risposta, cors);

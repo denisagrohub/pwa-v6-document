@@ -42,7 +42,7 @@ const ORDINE_PIANI = ['pilota', 'starter', 'business', 'enterprise'];
  * Il listino NON e' da env: il gestore lo cambia dalle impostazioni della
  * dashboard amministrativa e la scelta resta persistita (store cifrato a
  * cura del server). I default valgono solo finche' il gestore non salva. */
-function createImpostazioniStore({ load, save, clock } = {}) {
+function createImpostazioniStore({ save, clock } = {}) {
   const now = typeof clock === 'function' ? clock : Date.now;
   let piani = normalizza(PIANI_DEFAULT);
   let aggiornatoAt = now();
