@@ -256,6 +256,10 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
   async function chiudi(spedId, tenant) {
     const rec = mio(spedId, tenant);
     if (!rec) return { ok: false, error: 'Spedizione non trovata' };
+    /* Idempotente: richiudere una spedizione gia' chiusa non e' un errore —
+     * la certificazione e' la stessa (stesso CID, stessa catena) e chi chiama
+     * puo' semplicemente riprendere l'analisi dei documenti. */
+    if (rec.stato === 'chiusa') return { ok: true, spedizione: rec, giaChiusa: true };
     if (rec.stato !== 'aperta') return { ok: false, error: 'La spedizione e\u2019 gia\u2019 chiusa e certificata' };
     if (!rec.files.length) return { ok: false, error: 'Nessun file nella spedizione' };
     /* Prima TUTTI gli hash (in streaming dai chunk decifrati), poi — solo se

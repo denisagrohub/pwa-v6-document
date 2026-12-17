@@ -95,6 +95,29 @@ const PATTERN_FILE = [
   { parole: ['presentazione', 'brochure', 'company profile'], voci: [], kyc: ['kyc-presentazione'] }
 ];
 
+function normaNome(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ');
+}
+
+/* Le parole dei documenti non sono nomi di cantiere: «bonifici» in un'etichetta
+ * non deve rubare i file bonifico alle pratiche vere, e il nome del cedente
+ * (comune a tutte le pratiche) non instrada nulla. */
+const PAROLE_DOCUMENTO = new Set(PATTERN_FILE.flatMap((p) => p.parole));
+const PAROLE_GENERICHE = new Set(['superbonus', 'ecobonus', 'sismabonus', 'barriere', 'fotovoltaico', 'industria', 'bonus', 'credito', 'crediti', 'pratica', 'pratiche', 'cantiere', 'cantieri', 'edilizia', 'impresa', 'azienda', 'cedente', 'documento', 'documenti', 'prova']);
+
+function tokensCantiere(pratica) {
+  const out = new Set();
+  for (const t of normaNome(pratica && pratica.etichetta).split(' ')) {
+    if (t.length < 4 || /^\d+$/.test(t) || PAROLE_DOCUMENTO.has(t) || PAROLE_GENERICHE.has(t)) continue;
+    out.add(t);
+  }
+  return out;
+}
+
 /* Il termine compare come parola intera (o come prefisso condiviso di almeno
  * 6 lettere, per gli steli: "asseveraz" copre "asseverazione", "bilancio"
  * copre "bilanci"). I termini corti esigono la parola intera: "sal" non deve
@@ -108,11 +131,7 @@ function termineIn(testoNorm, termine) {
 }
 
 function analizzaNome(nome) {
-  const n = String(nome || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ');
+  const n = normaNome(nome);
   for (const pat of PATTERN_FILE) {
     if (!pat.parole.some((par) => termineIn(n, par))) continue;
     /* Stessa tipologia in versione ante e post (visura, APE): il nome del
@@ -1687,9 +1706,13 @@ function createCreditiStore({ clock, spedizioni } = {}) {
 
   /* Analisi automatica: prende l'elenco dei file delle spedizioni del
    * cedente e collega ciascuno alla voce giusta (KYC prima, poi checklist).
-   * File gia' associati vengono saltati; i non riconosciuti finiscono in
-   * 'ambigui' per la classifica manuale. L'esito non tocca: resta
-   * 'caricata' finche' l'operatore non lo conferma. */
+   * Il nome e l'INTERO percorso del file parlano: le cartelle di un archivio
+   * annidato dicono il cantiere e la famiglia («.../Mason Gino/Catasto/Ante»).
+   * File gia' associati (stesso fileId o stesso SHA-256: le cartelle
+   * duplicate non devono associare due volte lo stesso documento) vengono
+   * saltati; i non riconosciuti finiscono in 'ambigui' per la classifica
+   * manuale. L'esito non tocca: resta 'caricata' finche' l'operatore non lo
+   * conferma. */
   function proponiAnalisi(tenant, files) {
     if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
     const elenco = Array.isArray(files) ? files : [];
@@ -1706,6 +1729,51 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         perSuffisso.get(s).push(i.codice);
       }
     }
+    /* Instradamento per cantiere: nello stesso cedente ogni pratica e' un
+     * cantiere (Mason, Montegrappa, ...); un file che cita il nome del
+     * cantiere nel percorso o nel nome deve finire li', non sulla prima
+     * pratica del tenant. Contano solo i token che appartengono a UNA pratica
+     * sola: a parita' (o senza match) resta il comportamento precedente. */
+    const tokenPratica = new Map();
+    const conteggioToken = new Map();
+    for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+      for (const t of tokensCantiere(p)) {
+        if (!conteggioToken.has(t)) conteggioToken.set(t, new Set());
+        conteggioToken.get(t).add(p.id);
+      }
+    }
+    for (const [t, ids] of conteggioToken) if (ids.size === 1) tokenPratica.set(t, [...ids][0]);
+
+    function praticaCantiere(f) {
+      const paroleFile = (normaNome(f.nome) + ' ' + normaNome(f.spedizioneNome)).split(' ').filter(Boolean);
+      const punteggi = new Map();
+      for (const [t, id] of tokenPratica) {
+        for (const w of paroleFile) {
+          if (w === t || (t.length >= 5 && w.startsWith(t)) || (w.length >= 5 && t.startsWith(w))) {
+            punteggi.set(id, (punteggi.get(id) || 0) + 1);
+            break;
+          }
+        }
+      }
+      let migliore = null;
+      let max = 0;
+      let pari = false;
+      for (const [id, c] of punteggi) {
+        if (c > max) { migliore = id; max = c; pari = false; }
+        else if (c === max) pari = true;
+      }
+      return pari ? null : migliore;
+    }
+
+    /* Dedup per SHA-256, per voce: lo stesso documento arrivato in cartelle
+     * duplicate (o in spedizioni diverse) non entra due volte. */
+    const shaPerVoce = new Map();
+    const shaGiaVista = (codice, sha) => !!sha && (shaPerVoce.get(codice) || new Set()).has(sha);
+    const segnaSha = (codice, sha) => {
+      if (!sha) return;
+      if (!shaPerVoce.has(codice)) shaPerVoce.set(codice, new Set());
+      shaPerVoce.get(codice).add(sha);
+    };
     /* Il file gia' presente su una voce non viene riproposto: lo stesso
      * documento puo' pero' servire sia il KYC che la checklist. */
     for (const f of elenco) {
@@ -1716,26 +1784,33 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         const item = KYC_CEDENTE.find((i) => i.codice === codice);
         const voce = (scheda(tenant).voci || []).find((x) => x.codice === codice);
         if (!item || !voce) continue;
+        if ((voce.files || []).some((x) => x.sha256 && x.sha256 === f.sha256) || shaGiaVista(codice, f.sha256)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId } });
         if (esito.ok && !prima) {
           risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId });
+          segnaSha(codice, f.sha256);
           break;
         }
       }
       const candidati = pat.voci.flatMap((c) => perSuffisso.get(c.slice(c.indexOf('-') + 1)) || [c]);
+      const cantiere = praticaCantiere(f);
       for (const codice of candidati) {
-        const p = pratiche.find((x) => x.tenant === tenant && (x.voci || []).some((v) => v.codice === codice));
+        const conVoce = pratiche.filter((x) => x.tenant === tenant && (x.voci || []).some((v) => v.codice === codice));
+        let p = cantiere ? conVoce.find((x) => x.id === cantiere) || null : null;
+        if (!p) p = conVoce[0] || null;
         if (!p) continue;
         const item = template(p.tipologia).checklist.find((i) => i.codice === codice);
         const voce = p.voci.find((v) => v.codice === codice);
         if (!item || !voce) continue;
+        if ((voce.files || []).some((x) => x.sha256 && x.sha256 === f.sha256) || shaGiaVista(codice, f.sha256)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId });
         if (esito.ok && !prima) {
           risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId });
+          segnaSha(codice, f.sha256);
           break;
         }
       }

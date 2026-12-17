@@ -776,7 +776,9 @@ function assert(cond, msg) {
     && verSped.json().hash === spedChiusa.sha256 && !JSON.stringify(verSped.json()).includes('tsr'),
     'spedizioni: verifica pubblica del certificato di spedizione (senza token TSA)');
   const spedChiudi2 = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/chiudi', {}, tok);
-  assert(spedChiudi2.status === 400, 'spedizioni: doppia chiusura -> 400 (il certificato non si tocca)');
+  assert(spedChiudi2.status === 200 && spedChiudi2.json().ok && spedChiudi2.json().spedizione
+    && spedChiudi2.json().spedizione.cid === spedChiusa.cid,
+    'spedizioni: doppia chiusura idempotente -> 200 con lo stesso certificato (cid invariato)');
   // isolamento tenant: l'altra azienda non vede la spedizione dell'operatore
   const spedForma = await req('GET', '/api/app/gestione/spedizioni', null, loginForma.json().token);
   assert(spedForma.status === 200 && !(spedForma.json().miei || []).some((s) => s.id === spedId),

@@ -2609,6 +2609,10 @@ const depositiAsync = (async () => {
     'spedizioni: sha256 in streaming dai chunk decifrati = hash del contenuto esatto');
   const catenaSped = spedizioniMod.sha256hex((spedCh.spedizione.catena.prev || '') + '|' + spedCh.spedizione.cid + '|' + spedCh.spedizione.manifestHash);
   ok(spedCh.spedizione.catena.entry === catenaSped, 'spedizioni: il manifesto entra nella stessa catena di hash dei depositi e lotti');
+  const spedRich = await storeSped.chiudi(spedC.spedizione.id, 't1');
+  ok(spedRich.ok === true && spedRich.giaChiusa === true && spedRich.spedizione.cid === spedCh.spedizione.cid
+    && spedRich.spedizione.catena.entry === spedCh.spedizione.catena.entry,
+    'spedizioni: richiusura di una spedizione gia\u2019 chiusa idempotente (ok, stesso cid e stessa catena, nessun errore)');
   await storeSped.ancoraTsa(spedC.spedizione.id, 't1');
   ok(tsaSped === 1 && spedCh.spedizione.tsa.ok === true, 'spedizioni: marca temporale ancorata alla chiusura');
   let scarico = Buffer.alloc(0);
@@ -3029,6 +3033,45 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(an2.ok && an2.analisi.associazioni.length === 0 && an2.analisi.kyc.length === 0 && an2.analisi.ambigui.length === 1,
     'crediti analisi: seconda passata idempotente (nessuna doppia associazione)');
   ok(!storeCr.proponiAnalisi('', fileAnalisi).ok, 'crediti analisi: analisi senza tenant rifiutata');
+
+  /* Instradamento per cantiere: nello stesso cedente ogni pratica e' un
+   * cantiere; il file che cita il cantiere nel percorso finisce lì, non
+   * sulla prima pratica del tenant (il falso positivo del test reale Deste). */
+  const pMa = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Superbonus Mason Gino-Silvia', sottotipologia: 'ecobonus', annoCredito: 2023 });
+  const pMo = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Superbonus Montegrappa', sottotipologia: 'ecobonus', annoCredito: 2023 });
+  ok(pMa.ok && pMo.ok, 'crediti instradamento: pratiche Mason e Montegrappa dello stesso cedente create');
+  const anMa = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f3', nome: 'Cessione cedente/Superbonus Mason Gino-Silvia/bonifico ft 131 Mason Gino.pdf', sha256: 'c'.repeat(64) }
+  ]);
+  const asMa = anMa.analisi.associazioni.find((a) => a.voce === 'sb-bonifici');
+  ok(asMa && asMa.pratica === pMa.pratica.codice,
+    'crediti instradamento: il bonifico del cantiere Mason finisce sulla pratica Mason, non sulla prima');
+  const anMo = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f3', nome: 'Cessione cedente/Superbonus Montegrappa/bonifico 12 Montegrappa.pdf', sha256: 'c'.repeat(64) }
+  ]);
+  const asMo = anMo.analisi.associazioni.find((a) => a.voce === 'sb-bonifici');
+  ok(asMo && asMo.pratica === pMo.pratica.codice,
+    'crediti instradamento: il bonifico di Montegrappa finisce sulla pratica Montegrappa');
+  const anFb = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f2', nome: 'Cessione cedente/documenti pratiche/dichiarazione sostitutiva di notoria.pdf', sha256: 'b'.repeat(64) }
+  ]);
+  const asFb = anFb.analisi.associazioni[0];
+  ok(anFb.analisi.associazioni.length === 1 && asFb && asFb.pratica === p1.pratica.codice,
+    'crediti instradamento: file senza nome di cantiere -> comportamento precedente (prima pratica con la voce)');
+
+  /* Dedup SHA-256: la stessa fattura arrivata in due cartelle duplicate non
+   * entra due volte nella stessa voce (anche con fileId diversi); una
+   * fattura diversa (sha diverso) passa comunque, la voce e' multipla. */
+  const anDup = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f4', nome: 'Cessione cedente/Rossi/fatture copia 1.pdf', sha256: 'a'.repeat(64) },
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f5', nome: 'Cessione cedente/Rossi/fatture copia 2.pdf', sha256: 'a'.repeat(64) },
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f4', nome: 'Cessione cedente/Rossi/fatture nuova.pdf', sha256: 'd'.repeat(64) }
+  ]);
+  const dupFatture = anDup.analisi.associazioni.filter((a) => a.voce === 'sb-fatture');
+  const voceFattureP1 = storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id).voci.find((v) => v.codice === 'sb-fatture');
+  ok(dupFatture.length === 1 && dupFatture[0].file === 'Cessione cedente/Rossi/fatture nuova.pdf'
+    && voceFattureP1.files.every((x, i, a) => a.findIndex((y) => y.sha256 === x.sha256) === i),
+    'crediti dedup: lo stesso SHA-256 (cartelle duplicate) non associa due volte la fattura, una fattura diversa passa');
 
   /* Conferma in batch: le voci con documento e nessun esito passano a ok */
   const batchKyc = storeCr.confermaTuttoCedente('t1');
