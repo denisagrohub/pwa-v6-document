@@ -1052,10 +1052,13 @@
         box.style.flexDirection = 'column';
         box.style.alignItems = 'stretch';
         var righe = miei.map(function (l) {
-          return '<div class="riga"><div class="principale"><strong>📦 ' + (l.tipo === 'npl' ? '⚖️ ' : '') + esc(l.nome) + ' (' + esc(l.codice) + ')' + (l.tipo === 'npl' ? ' · NPL' : '') + '</strong>' +
-            '<span class="dettaglio">' + (l.quote || []).length + ' quote · cedibile ' + fmtEuro(l.cedibile) +
+          var go = l.tipoBene === 'go';
+          var fmtQ = function (n) { return (n || 0).toLocaleString('it-IT') + ' MWh'; };
+          return '<div class="riga"><div class="principale"><strong>📦 ' + (l.tipo === 'npl' ? '⚖️ ' : '') + (go ? '🌱 ' : '') + esc(l.nome) + ' (' + esc(l.codice) + ')' + (l.tipo === 'npl' ? ' · NPL' : go ? ' · GO' : '') + '</strong>' +
+            '<span class="dettaglio">' + (l.quote || []).length + ' quote · ' + (go ? 'cedibile ' + fmtQ(l.cedibile) : 'cedibile ' + fmtEuro(l.cedibile)) +
             ' · prezzo ' + (l.prezzoProposto == null ? '—' : fmtEuro(l.prezzoProposto)) +
             (l.sconto != null ? ' · sconto ' + l.sconto + '%' : '') +
+            (l.mercato ? ' · mercato: ' + l.mercato.min + '-' + l.mercato.max + ' ' + esc(l.mercato.unita) + ' (mediana ' + l.mercato.mediana + ' su ' + l.mercato.n + ' quotazioni, rif. ' + fmtEuro(Math.round(l.cedibile * l.mercato.mediana)) + ')' : '') +
             (l.forbice ? ' · mercato: sconto ' + l.forbice.scontoMin + '-' + l.forbice.scontoMax + '% (rif. ' + fmtEuro(l.forbice.prezzoMin) + ' - ' + fmtEuro(l.forbice.prezzoMax) + ')' : '') +
             (l.reportCid ? ' · report ' + esc(l.reportCid) : '') + '</span></div>' +
             '<div class="azioni"></div></div>';
@@ -1285,6 +1288,74 @@
         });
       }).catch(gestisci);
   }
+  function apriQuotazioni() {
+    richiedi('/api/app/gestione/crediti-quotazioni')
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Quotazioni non disponibili');
+        var vecchio = $('quotazioni-box');
+        if (vecchio) vecchio.remove();
+        var box = document.createElement('div');
+        box.className = 'modulo';
+        box.id = 'quotazioni-box';
+        box.style.flexDirection = 'column';
+        box.style.alignItems = 'stretch';
+        var righe = (r.d.quotazioni || []).map(function (q) {
+          return '<div class="riga"><div class="principale"><strong>' + (q.tipoBene === 'tee' ? 'TEE' : 'GO') + (q.anno ? ' · ' + q.anno : '') + ' · ' + q.importoUnitario + ' ' + esc(q.unita) + (q.asta ? ' · 🏛 asta GME' : ' · OTC') + '</strong>' +
+            '<span class="dettaglio">' + (q.default ? 'esempio pubblico: ' : 'fonte: ') + esc(q.fonte) +
+            (q.nota ? ' · ' + esc(q.nota) : '') + '</span></div>' +
+            '<div class="azioni"></div></div>';
+        }).join('');
+        var fb = r.d.forbiceGo;
+        box.innerHTML = '<strong>📈 Quotazioni unitarie di mercato (GO in ' + String.fromCharCode(8364) + '/MWh, TEE in ' + String.fromCharCode(8364) + '/TEE)</strong>' +
+          '<p class="vuoto" style="display:block">I lotti di Garanzie d\u2019Origine si prezzano a unita\u2019, non in sconto sul nominale: qui si registrano i prezzi osservati, con la fonte. Le aste del Mercato TEE di GME e i deal OTC documentati sono le fonti valide: il sistema non inventa prezzi.</p>' +
+          (fb ? '<p class="vuoto" style="display:block"><strong>Forbice GO attuale:</strong> ' + fb.min + '-' + fb.max + ' ' + esc(fb.unita) + ' · mediana ' + fb.mediana + ' su ' + fb.n + ' quotazioni' + (fb.aste ? ' (' + fb.aste + ' da asta GME)' : '') + '</p>' : '') +
+          (righe || '<p class="vuoto" style="display:block">Nessuna quotazione.</p>') +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="quotazioni-aggiungi" type="button">➕ Aggiungi quotazione osservata</button>' +
+          '<button class="btn mini ghost" id="quotazioni-chiudi" type="button">Chiudi</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#quotazioni-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#quotazioni-aggiungi').addEventListener('click', function () {
+          var tipoBene = window.prompt('Tipo di bene (go | tee):', 'go');
+          if (tipoBene === null) return;
+          var anno = window.prompt('Anno (vuoto per non filtrare):', '2026');
+          if (anno === null) return;
+          var importoUnitario = window.prompt('Prezzo unitario osservato (' + String.fromCharCode(8364) + '):', '');
+          if (importoUnitario === null) return;
+          var asta = window.confirm('Il prezzo viene da un\u2019asta GME (Mercato TEE)? OK = si, Annulla = no (deal OTC)');
+          var fonte = window.prompt('Fonte (asta GME con data, broker, contratto):', '');
+          if (fonte === null) return;
+          richiedi('/api/app/gestione/crediti-quotazioni', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tipoBene: tipoBene.trim(), anno: anno.trim(), importoUnitario: importoUnitario.trim(), asta: asta, fonte: fonte.trim() })
+          }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+            .then(function (r2) {
+              if (!r2.ok) throw new Error(r2.d.error || 'Aggiunta non riuscita');
+              stato('📈 Quotazione aggiunta: ' + r2.d.quotazione.tipoBene + ' · ' + r2.d.quotazione.importoUnitario + ' ' + r2.d.quotazione.unita + '.');
+              apriQuotazioni();
+            }).catch(gestisci);
+        });
+        var azioni = box.querySelectorAll('.azioni');
+        (r.d.quotazioni || []).forEach(function (q, i) {
+          if (q.default) return;
+          var x = document.createElement('button');
+          x.className = 'btn mini ghost';
+          x.type = 'button';
+          x.textContent = '🗑';
+          x.addEventListener('click', function () {
+            richiedi('/api/app/gestione/crediti-quotazioni/' + encodeURIComponent(q.id), { method: 'DELETE' })
+              .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+              .then(function (r2) {
+                if (!r2.ok) throw new Error(r2.d.error || 'Eliminazione non riuscita');
+                stato('🗑 Quotazione eliminata.');
+                apriQuotazioni();
+              }).catch(gestisci);
+          });
+          azioni[i].appendChild(x);
+        });
+      }).catch(gestisci);
+  }
   function apriComparabili() {
     richiedi('/api/app/gestione/crediti-comparabili')
       .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
@@ -1479,12 +1550,14 @@
           '<button class="btn mini" id="portafoglio-lotti" type="button">📦 Lotti</button>' +
           '<button class="btn mini ghost" id="portafoglio-norme" type="button">⚖️ Norme</button>' +
           '<button class="btn mini ghost" id="portafoglio-prezzi" type="button">💹 Prezzi</button>' +
+          '<button class="btn mini ghost" id="portafoglio-quotazioni" type="button">📈 Quotazioni GO/TEE</button>' +
           '<button class="btn mini ghost" id="portafoglio-chiudi" type="button">Chiudi</button></div>';
         $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
         box.querySelector('#portafoglio-chiudi').addEventListener('click', function () { box.remove(); });
         box.querySelector('#portafoglio-lotti').addEventListener('click', function () { apriLotti(tenant); });
         box.querySelector('#portafoglio-norme').addEventListener('click', function () { apriNorme(); });
         box.querySelector('#portafoglio-prezzi').addEventListener('click', function () { apriComparabili(); });
+        box.querySelector('#portafoglio-quotazioni').addEventListener('click', function () { apriQuotazioni(); });
         var btnRiconf = box.querySelector('#portafoglio-riconferma');
         if (btnRiconf) {
           btnRiconf.addEventListener('click', function () {

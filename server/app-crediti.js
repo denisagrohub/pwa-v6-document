@@ -43,6 +43,12 @@ const KYC_CEDENTE = [
 const PATTERN_FILE = [
   /* Crediti IVA e Industria 5.0: pattern specifici prima dei generici,
    * cosi' «visura catastale» non finisce sulla visura camerala e viceversa. */
+  /* Garanzie d\u2019Origine: prima dei generici, cosi' i file del registro
+   * GSE non finiscono sulle voci fiscali o sulle visure. */
+  { parole: ['registro go', 'registro-gse', 'garanzia origine', 'garanzie origine'], voci: ['go-registro-gse'], kyc: [] },
+  { parole: ['movimenti go', 'estratto movimenti', 'go annullate', 'go cedute'], voci: ['go-titolarita'], kyc: [] },
+  { parole: ['dati impianto', 'impianto rinnovabile', 'attestato immissione', 'pod impianto'], voci: ['go-impianto'], kyc: [] },
+  { parole: ['cessione go', 'contratto go', 'contratto cessione go'], voci: ['go-contratto'], kyc: [] },
   { parole: ['opzione iva', 'iva opzione', 'opzione cessione iva'], voci: ['iva-opzione-ae'], kyc: [] },
   { parole: ['riscontro iva', 'crediti iva', 'credito iva'], voci: ['iva-evidenza-credito'], kyc: [] },
   { parole: ['visto iva', 'conformita iva'], voci: ['iva-visto-conformita'], kyc: [] },
@@ -296,6 +302,48 @@ const TEMPLATES = {
       'i5-antiriciclaggio': { famiglia: 'F', criterio: 'Verifica clientela, titolarita\u2019 effettiva e tracciabilita\u2019 dei pagamenti', difetto: 'non-depurabile' },
       'i5-contratto-cessione': { famiglia: 'F', criterio: 'Catena di titolarita\u2019 senza buchi (obbligatoria se il credito e\u2019 gia\u2019 stato ceduto)', difetto: 'non-depurabile' }
     }
+  },
+  'garanzie-origine': {
+    id: 'garanzie-origine',
+    nome: 'Garanzie d\u2019Origine (GO)',
+    famiglia: 'energia',
+    perimetro: 'certificati energetici (1 GO = 1 MWh di elettricita\u2019 rinnovabile), cedibili sul registro GSE o annullabili per il claim green',
+    sottotipologie: ['solare', 'eolico', 'idroelettrico', 'altro-rinnovabile'],
+    campi: ['sottotipologia', 'annoCredito'],
+    fiscale: {
+      imposta: 'energia',
+      cedibilita: 'piena',
+      condizione: null,
+      uso: 'Cessione sul registro GSE o annullamento per il claim green: certificato energetico, NON credito d\u2019imposta (IVA applicabile sulla cessione, niente compensazione F24)',
+      imposteCompensabili: [],
+      codiciTributo: [],
+      fonte: 'Direttiva (UE) 2018/2001 art. 19; regole GSE sul registro delle Garanzie d\u2019Origine',
+      nota: 'Validita\u2019 limitata (norma go-validita-mesi): verifica il quadro GSE vigente prima della cessione'
+    },
+    checklist: [
+      { codice: 'go-registro-gse', titolo: 'Estratto del registro delle Garanzie d\u2019Origine (GSE): quantita\u2019 in MWh, impianto, periodo di produzione', sezione: 'Registro e titolarita\u2019', obbligatoria: true, critica: true },
+      { codice: 'go-titolarita', titolo: 'Titolarita\u2019: estratto movimenti che esclude GO gia\u2019 cedute o annullate', sezione: 'Registro e titolarita\u2019', obbligatoria: true, critica: true },
+      { codice: 'go-validita', titolo: 'Verifica di validita\u2019: GO entro i termini dalla produzione (vedi norma go-validita-mesi)', sezione: 'Registro e titolarita\u2019', obbligatoria: true, critica: true },
+      { codice: 'go-impianto', titolo: 'Dati dell\u2019impianto: POD, fonte rinnovabile, ubicazione, potenza, attestato di immissione', sezione: 'Impianto', obbligatoria: true, critica: true },
+      { codice: 'go-contratto', titolo: 'Contratto di cessione: quantita\u2019 in MWh, prezzo, modalita\u2019 di trasferimento sul registro', sezione: 'Cessione', obbligatoria: true, critica: true },
+      { codice: 'go-fattura', titolo: 'Fattura con IVA applicabile (cessione di bene, non cessione di credito)', sezione: 'Cessione', obbligatoria: true },
+      { codice: 'go-consegna', titolo: 'Conferma del trasferimento sul registro GSE al conto dell\u2019acquirente', sezione: 'Cessione', obbligatoria: true, critica: true },
+      { codice: 'go-visura', titolo: 'Visura camerale del possessore con attivita\u2019 coerente con la produzione di energia', sezione: 'Soggetto', obbligatoria: true, critica: true },
+      { codice: 'go-identita', titolo: 'Documento di identita\u2019 del legale rappresentante e verifiche antiriciclaggio', sezione: 'Soggetto', obbligatoria: true, critica: true },
+      { codice: 'go-integrita', titolo: 'Dichiarazione di integrita\u2019 aziendale e assenza di procedure concorsuali', sezione: 'Soggetto', obbligatoria: true, critica: true }
+    ],
+    matrice: {
+      'go-registro-gse': { famiglia: 'A', criterio: 'Estratto del registro leggibile: MWh, impianto e periodo coerenti con la pratica', difetto: 'incompleto' },
+      'go-titolarita': { famiglia: 'A', criterio: 'GO non gia\u2019 cedute ne\u2019 annullate: catena di titolarita\u2019 senza buchi', difetto: 'non-depurabile' },
+      'go-validita': { famiglia: 'A', criterio: 'GO entro la validita\u2019 dalla produzione secondo il quadro GSE vigente', difetto: 'da-depurare' },
+      'go-impianto': { famiglia: 'E', criterio: 'POD, fonte rinnovabile e dati d\u2019impianto coerenti con l\u2019estratto del registro', difetto: 'incompleto' },
+      'go-contratto': { famiglia: 'C', criterio: 'Quantita\u2019, prezzo e modalita\u2019 di trasferimento pattuiti e coerenti col registro', difetto: 'incompleto' },
+      'go-fattura': { famiglia: 'D', criterio: 'Fattura con IVA applicabile, importo coerente col contratto', difetto: 'incompleto' },
+      'go-consegna': { famiglia: 'D', criterio: 'Trasferimento eseguito sul registro al conto dell\u2019acquirente', difetto: 'da-depurare' },
+      'go-visura': { famiglia: 'F', criterio: 'Attivita\u2019 ATECO coerente con la produzione o il commercio di energia', difetto: 'da-depurare' },
+      'go-identita': { famiglia: 'F', criterio: 'Poteri di firma verificati, antiriciclaggio e titolarita\u2019 effettiva', difetto: 'non-depurabile' },
+      'go-integrita': { famiglia: 'F', criterio: 'Dichiarazione di integrita\u2019 valida, nessuna procedura in corso', difetto: 'non-depurabile' }
+    }
   }
 };
 
@@ -333,7 +381,10 @@ const NORME_DEFAULT = [
   { id: 'massimale-superbonus', tema: 'massimale', anno: null, valore: 96000, fonte: 'Art. 119 comma 2 DL 34/2020 e DM 327/2022', nota: 'Spese agevolabili massime 96.000 \u20ac (48.000 x 2); il credito dipende dall\u2019aliquota applicata' },
   { id: 'cedibilita-iva', tema: 'cedibilita', anno: null, valore: 1, fonte: 'Art. 58 L. 111/2023', nota: 'Credito IVA ristrutturazioni: cedibile (1 = cedibile, 0 = non cedibile)' },
   { id: 'cedibilita-5-0', tema: 'cedibilita', anno: null, valore: 0, fonte: 'Art. 1, commi 2-9, L. 213/2023 (Bilancio 2024); FAQ MIMIT Transizione 5.0', nota: 'Transizione 5.0: NON cedibile, compensazione IRES/IRAP a 3 quote dal beneficiario' },
-  { id: 'tetto-compensazione', tema: 'compensazione', anno: null, valore: 350000, fonte: 'Art. 17 DL 95/2012', nota: 'Compensazione orizzontale con crediti diversi da IVA: tetto 350.000 \u20ac per anno' }
+  { id: 'tetto-compensazione', tema: 'compensazione', anno: null, valore: 350000, fonte: 'Art. 17 DL 95/2012', nota: 'Compensazione orizzontale con crediti diversi da IVA: tetto 350.000 \u20ac per anno' },
+  { id: 'go-unita', tema: 'garanzie-origine', anno: null, valore: 1, fonte: 'Direttiva (UE) 2018/2001 art. 19; regole GSE', nota: '1 GO = 1 MWh di elettricita\u2019 rinnovabile prodotta e immessa' },
+  { id: 'go-validita-mesi', tema: 'garanzie-origine', anno: null, valore: 12, fonte: 'Direttiva (UE) 2018/2001 art. 19; quadro GSE da verificare alla riconferma', nota: 'Validita\u2019 della GO in mesi dalla produzione: oltre, non e\u2019 piu\u2019 cedibile' },
+  { id: 'tee-mercato', tema: 'mercato', anno: null, valore: 1, fonte: 'GME \u2014 Mercato dei TEE (aste regolari)', nota: 'I TEE si scambiano in aste sul Mercato TEE di GME; le GO prevalentemente OTC o sul registro GSE: gli esiti d\u2019asta si registrano nella tabella quotazioni' }
 ];
 
 /* ── Comparabili di mercato (prezzi osservati di cessione) ──
@@ -347,6 +398,15 @@ const COMPARABILI_DEFAULT = [
   { id: 'cmp-pubblico-4', anno: 2024, esito: 'incompleto', sconto: 40, fonte: 'LavoriPubblici (2023): sconti fino al 50% su crediti con rischio documentale e responsabilita\u2019 solidale', nota: 'Crediti con carte da completare' },
   { id: 'cmp-pubblico-5', anno: 2024, esito: 'non-depurabile', sconto: 50, fonte: 'LavoriPubblici (2023): estremi fino al 50% di sconto su crediti a rischio', nota: 'Trattamento tipo NPL, lotto separato' },
   { id: 'cmp-pubblico-6', anno: 2025, esito: 'completo', sconto: 16, fonte: 'GrifoFinance (2025): range 12-20% in stabilizzazione post-Superbonus', nota: 'Centro del range per crediti documentati' }
+];
+/* ── Quotazioni di mercato per beni unitari (GO, TEE) ──
+ * A differenza dei crediti (sconto sul nominale), GO e TEE si prezzano a
+ * unita\u2019 (\u20ac/MWh, \u20ac/TEE). Default ESEMPLICATIVI da sostituire con
+ * rilevazioni reali: aste GME (Mercato TEE) o deal OTC documentati:
+ * il sistema non inventa prezzi, fotografa quelli citati con fonte. */
+const MERCATI_DEFAULT = [
+  { id: 'mkt-go-esempio', tipoBene: 'go', anno: 2025, importoUnitario: 2, unita: '\u20ac/MWh', asta: false, fonte: 'Esempio da sostituire: rilevazione OTC indicativa \u2014 NON usare come dato reale', nota: 'GO italiana solare/eolico, consegna immediata' },
+  { id: 'mkt-tee-esempio', tipoBene: 'tee', anno: 2025, importoUnitario: 250, unita: '\u20ac/TEE', asta: true, fonte: 'Esempio da sostituire: esito indicativo d\u2019asta GME Mercato TEE \u2014 NON usare come dato reale', nota: 'TEE \u2014 registrare gli esiti d\u2019asta reali dalla console' }
 ];
 const ESITO_CREDITO_LABEL = {
   completo: 'Completo: tutte le voci conformi, cedibile subito al prezzo pieno',
@@ -588,7 +648,9 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       if (!qe.ok) return qe;
       quoteIniziali = qe.quote;
     } else if (anno && importi.snRiconosciuto != null && importi.snRiconosciuto !== '') {
-      quoteIniziali = [{ anno, importoNominale: Number(importi.snRiconosciuto), importoCedibile: importi.prezzoRichiesto != null && importi.prezzoRichiesto !== '' ? Number(importi.prezzoRichiesto) : null, protocolloOpzione: null, statoCassetto: null }];
+      /* Per le GO la quantita' cedibile e' tutta la quota in MWh: il
+       * prezzoRichiesto e' in euro e non entra nella quantita'. */
+      quoteIniziali = [{ anno, importoNominale: Number(importi.snRiconosciuto), importoCedibile: t.id !== 'garanzie-origine' && importi.prezzoRichiesto != null && importi.prezzoRichiesto !== '' ? Number(importi.prezzoRichiesto) : null, protocolloOpzione: null, statoCassetto: null }];
     }
     const at = now();
     const rec = {
@@ -1784,6 +1846,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   let lotti = [];
   let norme = [];
   let comparabili = [];
+  let quotazioni = [];
   let proposteNorme = [];
 
   /* ── Porta V6norme&circolari ─────────────────────────────
@@ -1860,15 +1923,19 @@ function createCreditiStore({ clock, spedizioni } = {}) {
 
   function viewLotto(l) {
     const tipo = l.tipo || 'vendibile';
+    const go = l.tipoBene === 'go';
     return {
-      id: l.id, codice: l.codice, tenant: l.tenant, nome: l.nome, tipo, stato: l.stato,
+      id: l.id, codice: l.codice, tenant: l.tenant, nome: l.nome, tipo, tipoBene: l.tipoBene || null, stato: l.stato,
       quote: l.quote, crediti: new Set(l.quote.map((q) => q.praticaCodice)).size,
       difetti: l.difetti || [],
       nominale: l.nominale, cedibile: l.cedibile,
-      prezzoProposto: l.prezzoProposto, sconto: l.cedibile ? Math.round(((l.cedibile - (l.prezzoProposto || l.cedibile)) / l.cedibile) * 100) : 0,
+      prezzoProposto: l.prezzoProposto,
+      sconto: go || !l.cedibile ? null : Math.round(((l.cedibile - (l.prezzoProposto || l.cedibile)) / l.cedibile) * 100),
+      mercato: go ? forbiceUnitaria('go') : null,
       forbice: (() => {
+        if (go || !l.cedibile) return null;
         const f = forbicePrezzo(l.quote.map((q) => q.anno), tipo === 'npl' ? 'non-depurabile' : 'completo');
-        if (!f || !l.cedibile) return null;
+        if (!f) return null;
         return Object.assign({}, f, {
           prezzoMin: Math.round(l.cedibile * (1 - f.scontoMax / 100)),
           prezzoMax: Math.round(l.cedibile * (1 - f.scontoMin / 100))
@@ -1922,7 +1989,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       const anno = Number(r.anno);
       const q = (pr.quote || []).find((x) => x.anno === anno);
       if (!q) return { ok: false, error: 'La pratica ' + pr.codice + ' non ha la quota ' + anno + ': le quote annuali si vedono nella pratica' };
-      quote.push({ praticaId: pr.id, praticaCodice: pr.codice, etichetta: pr.etichetta, anno: q.anno, importoNominale: q.importoNominale, importoCedibile: q.importoCedibile, statoCassetto: q.statoCassetto });
+      quote.push({ praticaId: pr.id, praticaCodice: pr.codice, etichetta: pr.etichetta, anno: q.anno, importoNominale: q.importoNominale, importoCedibile: q.importoCedibile != null ? q.importoCedibile : (pr.tipologia === 'garanzie-origine' ? q.importoNominale : null), statoCassetto: q.statoCassetto, tipoBene: pr.tipologia === 'garanzie-origine' ? 'go' : null });
     }
     const at = now();
     const rec = {
@@ -1931,6 +1998,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       tenant,
       nome,
       tipo,
+      /* Le GO non si prezzano in sconto sul nominale ma a unita' (\u20ac/MWh):
+       * se tutte le quote del lotto sono GO, il lotto usa la forbice
+       * unitaria di mercato invece della forbice-sconto dei crediti. */
+      tipoBene: quote.length && quote.every((q) => q.tipoBene === 'go') ? 'go' : null,
       stato: 'proposto',
       quote,
       difetti: tipo === 'npl' ? difetti : [],
@@ -1959,6 +2030,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   async function lottoReportPdf(id, tenant) {
     const l = lottoMio(id, tenant);
     if (!l) return null;
+    /* Le GO si misurano in MWh, non in euro: nominale e cedibile del lotto
+     * sono quantita', il prezzo e' unitario di mercato. */
+    const go = l.tipoBene === 'go';
+    const fmtQ = (n) => (n || 0).toLocaleString('it-IT') + ' MWh';
     const pdfLib = require('pdf-lib');
     const pagina = require('./certificato-pagina.js');
     const kyc = viewScheda(scheda(l.tenant));
@@ -1968,7 +2043,9 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       titolo: 'Report di lotto \u2014 ' + l.nome,
       sottotitolo: tipo === 'npl'
         ? 'Crediti non depurabili: motivo del difetto dichiarato per iscritto per ogni credito, senza omissioni: la proposta all\u2019acquirente a prezzo pieno di informazione'
-        : 'Crediti inclusi con quote annuali, importi fotografati alla creazione e prezzo proposto: la proposta all\u2019acquirente',
+        : go
+          ? 'Garanzie d\u2019Origine (1 GO = 1 MWh): quantita\u2019 fotografate alla creazione, prezzo unitario di mercato osservato e fonti citate. Certificati energetici, NON crediti d\u2019imposta'
+          : 'Crediti inclusi con quote annuali, importi fotografati alla creazione e prezzo proposto: la proposta all\u2019acquirente',
       issued: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z',
       tsaOk: false
     });
@@ -1976,19 +2053,30 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const manifestHash = sha256hex(Buffer.from(JSON.stringify({ quote: l.quote, prezzoProposto: l.prezzoProposto })));
     L.section('1. SINTESI DEL LOTTO');
     L.kv('Codice lotto', l.codice);
-    L.kv('Tipo di lotto', tipo === 'npl' ? 'NPL \u2014 crediti non depurabili, valutati a parte' : 'vendibile \u2014 crediti completi', true);
+    L.kv('Tipo di lotto', tipo === 'npl' ? 'NPL \u2014 crediti non depurabili, valutati a parte' : go ? 'vendibile \u2014 garanzie d\u2019Origine: certificati energetici (1 GO = 1 MWh), NON crediti d\u2019imposta: IVA sulla cessione, niente compensazione F24' : 'vendibile \u2014 crediti completi', true);
     L.kv('Nome', l.nome);
     L.kv('Cedente', nomeCedente(l.tenant));
     L.kv('Crediti inclusi', String(new Set(l.quote.map((q) => q.praticaCodice)).size) + ' (quote annuali: ' + l.quote.length + ')');
-    L.kv('Importo nominale', fmtEuro(l.nominale), true);
-    L.kv('Importo cedibile', fmtEuro(l.cedibile), true);
+    L.kv(go ? 'Quantita\u2019 totale' : 'Importo nominale', fmtQ(l.nominale), true);
+    L.kv(go ? 'Quantita\u2019 cedibile' : 'Importo cedibile', fmtQ(l.cedibile), true);
     L.kv('Prezzo proposto', l.prezzoProposto != null ? fmtEuro(l.prezzoProposto) : 'da definire', true);
-    if (l.prezzoProposto != null && l.cedibile) L.kv('Sconto implicito', Math.round(((l.cedibile - l.prezzoProposto) / l.cedibile) * 100) + '%', true);
-    const fb = forbicePrezzo(l.quote.map((q) => q.anno), tipo === 'npl' ? 'non-depurabile' : 'completo');
-    if (fb) {
-      L.kv('Forbice di mercato', 'sconto osservato ' + fb.scontoMin + '-' + fb.scontoMax + '% (mediana ' + fb.mediana + '% su ' + fb.n + ' comparabili)', true);
-      L.kv('Prezzo di riferimento', fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMax / 100))) + ' - ' + fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMin / 100))), true);
-      L.kv('Fonti dei comparabili', fb.fonti.join(' | '), true);
+    if (!go && l.prezzoProposto != null && l.cedibile) L.kv('Sconto implicito', Math.round(((l.cedibile - l.prezzoProposto) / l.cedibile) * 100) + '%', true);
+    if (go) {
+      /* Prezzo unitario di mercato osservato: aste e deal OTC documentati
+       * con fonte, come per i TEE sul Mercato GME. Nessun prezzo inventato. */
+      const mu = forbiceUnitaria('go');
+      if (mu) {
+        L.kv('Prezzo unitario di mercato', mu.min.toLocaleString('it-IT') + ' - ' + mu.max.toLocaleString('it-IT') + ' ' + mu.unita + ' (mediana ' + mu.mediana.toLocaleString('it-IT') + ' su ' + mu.n + ' quotazioni' + (mu.aste ? ', di cui ' + mu.aste + ' da asta GME' : '') + ')', true);
+        L.kv('Prezzo di riferimento', fmtEuro(Math.round(l.cedibile * mu.mediana)) + ' (quantita\u2019 cedibile al prezzo unitario mediano)', true);
+        L.kv('Fonti delle quotazioni', mu.fonti.join(' | '), true);
+      }
+    } else {
+      const fb = forbicePrezzo(l.quote.map((q) => q.anno), tipo === 'npl' ? 'non-depurabile' : 'completo');
+      if (fb) {
+        L.kv('Forbice di mercato', 'sconto osservato ' + fb.scontoMin + '-' + fb.scontoMax + '% (mediana ' + fb.mediana + '% su ' + fb.n + ' comparabili)', true);
+        L.kv('Prezzo di riferimento', fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMax / 100))) + ' - ' + fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMin / 100))), true);
+        L.kv('Fonti dei comparabili', fb.fonti.join(' | '), true);
+      }
     }
     L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
     if (l.note) L.kv('Note', l.note, true);
@@ -2012,9 +2100,9 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     }
     L.section(tipo === 'npl' ? '3. CREDITI INCLUSI' : '2. CREDITI INCLUSI');
     for (const q of l.quote) {
-      const riga = q.praticaCodice + ' \u2014 ' + q.etichetta + ' \u2014 anno ' + q.anno + ': nominale ' + fmtEuro(q.importoNominale)
-        + (q.importoCedibile != null ? ', cedibile ' + fmtEuro(q.importoCedibile) : '')
-        + (q.statoCassetto ? ', cassetto: ' + q.statoCassetto : '');
+      const riga = q.praticaCodice + ' \u2014 ' + q.etichetta + ' \u2014 anno ' + q.anno + ': ' + (go ? 'quantita\u2019 ' + fmtQ(q.importoNominale) : 'nominale ' + fmtEuro(q.importoNominale))
+        + (q.importoCedibile != null ? ', ' + (go ? 'cedibile ' + fmtQ(q.importoCedibile) : 'cedibile ' + fmtEuro(q.importoCedibile)) : '')
+        + (go ? '' : q.statoCassetto ? ', cassetto: ' + q.statoCassetto : '');
       if (L.y < M + 60) L.newPage();
       L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
       const righe = L.wrapTesto(L.pulito(riga), (t2) => L.tw(t2, 7.8), W - M * 2 - 14);
@@ -2186,8 +2274,67 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return { scontoMin: sconti[0], scontoMax: sconti[sconti.length - 1], mediana, n: righe.length, fonti: Array.from(new Set(righe.map((c) => c.fonte))) };
   }
 
+  /* \u2500\u2500 Quotazioni di mercato: prezzo UNITARIO osservato \u2500\u2500
+   * GO e TEE non si prezzano in sconto sul nominale ma a unita' (\u20ac/MWh,
+   * \u20ac/TEE): la forbice unitaria e' il riferimento di prezzo dei lotti GO,
+   * citando le fonti e distinguendo le aste (GME Mercato TEE) dai deal OTC. */
+  function aggiungiQuotazione(dati) {
+    const tipoBene = String((dati && dati.tipoBene) || '');
+    if (tipoBene !== 'go' && tipoBene !== 'tee') return { ok: false, error: 'Tipo bene non valido: go (garanzie d\u2019origine) o tee (titoli efficienza energetica)' };
+    const importoUnitario = Number(dati && dati.importoUnitario);
+    if (!Number.isFinite(importoUnitario) || importoUnitario <= 0) return { ok: false, error: 'Prezzo unitario non valido' };
+    let anno = null;
+    if (dati && dati.anno !== undefined && dati.anno !== null && dati.anno !== '') {
+      anno = Number(dati.anno);
+      if (!Number.isInteger(anno) || anno < 2020 || anno > 2035) return { ok: false, error: 'Anno non valido (2020-2035)' };
+    }
+    const fonte = pulisci(dati && dati.fonte, 200);
+    if (!fonte) return { ok: false, error: 'Indica la fonte della quotazione (asta GME, broker, contratto)' };
+    const rec = {
+      id: 'mkt-' + now().toString(36) + Math.floor(Math.random() * 1000),
+      tipoBene, anno, importoUnitario,
+      unita: tipoBene === 'tee' ? '\u20ac/TEE' : '\u20ac/MWh',
+      asta: Boolean(dati && dati.asta),
+      fonte, nota: pulisci(dati && dati.nota, 300) || null, createdAt: now()
+    };
+    quotazioni.push(rec);
+    return { ok: true, quotazione: rec };
+  }
+  function listaQuotazioni(filtro) {
+    const tb = filtro && filtro.tipoBene ? String(filtro.tipoBene) : null;
+    const miei = quotazioni
+      .filter((q) => tb === null || q.tipoBene === tb)
+      .map((q) => Object.assign({}, q));
+    const predefinite = MERCATI_DEFAULT
+      .filter((q) => tb === null || q.tipoBene === tb)
+      .map((q) => Object.assign({}, q, { default: true }));
+    return miei.concat(predefinite).sort((a, b) => a.tipoBene.localeCompare(b.tipoBene) || b.importoUnitario - a.importoUnitario);
+  }
+  function eliminaQuotazione(id) {
+    const i = quotazioni.findIndex((q) => q.id === String(id || ''));
+    if (i < 0) return false;
+    quotazioni.splice(i, 1);
+    return true;
+  }
+  function forbiceUnitaria(tipoBene) {
+    /* Le quotazioni di default sono segnaposto da sostituire: la forbice
+     * reale nasce solo dai prezzi documentati dall'operatore. */
+    const righe = listaQuotazioni({ tipoBene }).filter((q) => !q.default);
+    if (!righe.length) return null;
+    const prezzi = righe.map((q) => q.importoUnitario).sort((a, b) => a - b);
+    const mediana = prezzi.length % 2
+      ? prezzi[(prezzi.length - 1) / 2]
+      : Math.round(((prezzi[prezzi.length / 2 - 1] + prezzi[prezzi.length / 2]) / 2) * 100) / 100;
+    return {
+      min: prezzi[0], max: prezzi[prezzi.length - 1], mediana, n: righe.length,
+      unita: righe[0].unita,
+      aste: righe.filter((q) => q.asta).length,
+      fonti: Array.from(new Set(righe.map((q) => q.fonte)))
+    };
+  }
+
   function serialize() {
-    return { pratiche, schede, cedenti, lotti, norme, comparabili, proposteNorme, contatore };
+    return { pratiche, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -2219,12 +2366,13 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     lotti = Array.isArray(dati.lotti) ? dati.lotti : [];
     norme = Array.isArray(dati.norme) ? dati.norme : [];
     comparabili = Array.isArray(dati.comparabili) ? dati.comparabili : [];
+    quotazioni = Array.isArray(dati.quotazioni) ? dati.quotazioni : [];
     proposteNorme = Array.isArray(dati.proposteNorme) ? dati.proposteNorme : [];
     contatore = Number(dati.contatore) || 0;
   }
 
   function stats() {
-    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, norme: norme.length, comparabili: comparabili.length, contatore };
+    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, norme: norme.length, comparabili: comparabili.length, quotazioni: quotazioni.length, contatore };
   }
 
   return {
@@ -2237,6 +2385,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     listaNorme, aggiornaNorma, normaDi, profiloFiscale, pianoConsumo,
     propostaNorma, listaProposteNorme, accettaPropostaNorma, scartaPropostaNorma,
     aggiungiComparabile, listaComparabili, eliminaComparabile, forbicePrezzo,
+    aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
     serialize, hydrate, stats

@@ -5977,6 +5977,43 @@ async function handleGestioneComparabileElimina(req, res, id) {
   return sendJson(res, 200, { ok: true });
 }
 
+async function handleGestioneQuotazioni(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') {
+    const url = new URL(req.url, 'http://x');
+    const tipoBene = url.searchParams.get('tipoBene');
+    return sendJson(res, 200, {
+      ok: true,
+      quotazioni: creditiStore.listaQuotazioni(tipoBene ? { tipoBene } : {}),
+      forbiceGo: creditiStore.forbiceUnitaria('go')
+    });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = creditiStore.aggiungiQuotazione(payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-quotazione-aggiunta', {
+    tipoBene: esito.quotazione.tipoBene, anno: esito.quotazione.anno,
+    importoUnitario: esito.quotazione.importoUnitario, asta: esito.quotazione.asta, fonte: esito.quotazione.fonte
+  });
+  return sendJson(res, 200, esito);
+}
+
+async function handleGestioneQuotazioneElimina(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (!creditiStore.eliminaQuotazione(id)) return sendJson(res, 404, { ok: false, error: 'Quotazione non trovata (i dati di default non si toccano)' });
+  salvaCrediti();
+  audit.append('operatore', 'credito-quotazione-eliminata', { id });
+  return sendJson(res, 200, { ok: true });
+}
+
 async function handleGestioneScadenzeRimedio(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -7998,6 +8035,14 @@ const server = http.createServer((req, res) => {
   const credComparabile = /^\/api\/app\/gestione\/crediti-comparabili\/([a-z0-9-]{6,60})$/.exec(pathname);
   if (credComparabile && req.method === 'DELETE') {
     return handleGestioneComparabileElimina(req, res, credComparabile[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* Quotazioni unitarie di mercato: GO (\u20ac/MWh) e TEE (\u20ac/TEE, aste GME). */
+  if (pathname === '/api/app/gestione/crediti-quotazioni' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneQuotazioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credQuotazione = /^\/api\/app\/gestione\/crediti-quotazioni\/([a-z0-9-]{6,60})$/.exec(pathname);
+  if (credQuotazione && req.method === 'DELETE') {
+    return handleGestioneQuotazioneElimina(req, res, credQuotazione[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-cedenti/conferma' && req.method === 'POST') {
     return handleGestioneCedenteConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
