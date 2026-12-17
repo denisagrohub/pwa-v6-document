@@ -983,6 +983,7 @@ function assert(cond, msg) {
   const kycVisOcr = kycDopoOcr.json().scheda.voci.find((v) => v.codice === 'kyc-visura');
   assert(kycVisOcr.files[0].verifica && kycVisOcr.files[0].verifica.esito === 'ok' && kycVisOcr.scadeIl && !kycVisOcr.scaduta,
     'crediti OCR: l\u2019allegato KYC porta la verifica e la scadenza reale dal documento (12/03/2099 + 90 giorni)');
+
   const praticaDopoAnalisi = (await req('GET', '/api/app/gestione/crediti', null, tok)).json().registro.find((p) => p.id === pratCed.json().pratica.id);
   assert(praticaDopoAnalisi && praticaDopoAnalisi.reportCid && praticaDopoAnalisi.reportCid === analisiOp.json().analisi.report[0].reportCid,
     'crediti console: la bozza di report e\u2019 registrata sulla pratica');
@@ -993,6 +994,37 @@ function assert(cond, msg) {
     'crediti console: documento della spedizione del cedente associato con sha256 e cid');
   const pratCedElim = await req('DELETE', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok);
   assert(pratCedElim.status === 200, 'crediti console: pulizia pratica di prova');
+  /* Impostazioni OCR dalla console V6crediti: chiave salvata e mai restituita,
+   * precedenza sulla variabile d'ambiente, contatore di pagine processate. */
+  const ocrImp = await req('GET', '/api/app/gestione/crediti-impostazioni', null, tok);
+  assert(ocrImp.status === 200 && ocrImp.json().ocr.attiva === true && ocrImp.json().ocr.fonte === 'ambiente' && ocrImp.json().ocr.pagine >= 1,
+    'crediti impostazioni: stato OCR fotografato (fonte ambiente, pagine contate) senza mai restituire la chiave');
+  const ocrImpAzienda = await req('GET', '/api/app/gestione/crediti-impostazioni', null, loginForma.json().token);
+  assert(ocrImpAzienda.status === 403, 'crediti impostazioni: l\u2019azienda non tocca le impostazioni OCR');
+  const ocrCorta = await req('POST', '/api/app/gestione/crediti-impostazioni', { chiave: 'corta' }, tok);
+  assert(ocrCorta.status === 400, 'crediti impostazioni: chiave troppo corta rifiutata');
+  const ocrSalva = await req('POST', '/api/app/gestione/crediti-impostazioni', { chiave: 'chiave-dash-e2e-12345678' }, tok);
+  assert(ocrSalva.status === 200 && ocrSalva.json().ocr.fonte === 'dashboard' && !JSON.stringify(ocrSalva.json()).includes('chiave-dash-e2e'),
+    'crediti impostazioni: chiave salvata dalla console con precedenza sull\u2019ambiente, mai restituita nella risposta');
+  const paginePrima = ocrSalva.json().ocr.pagine;
+  const spedDurc = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'durc-rossi', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  assert(spedDurc.status === 200 && spedDurc.json().ok, 'crediti impostazioni: nuova spedizione per il cedente');
+  const spedDurcId = spedDurc.json().spedizione.id;
+  const spedDurcFile = await req('POST', '/api/app/gestione/spedizioni/' + spedDurcId + '/files',
+    { nome: 'durc-rossi.pdf', dimensione: corpoA.length }, tok);
+  const spedDurcChunk = await spedRaw('/api/app/gestione/spedizioni/' + spedDurcId + '/files/' + spedDurcFile.json().file.id + '/0', corpoA, tok);
+  assert(spedDurcFile.status === 200 && spedDurcChunk.status === 200, 'crediti impostazioni: file DURC caricato per il cedente');
+  const spedDurcChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedDurcId + '/chiudi', {}, tok);
+  const verDurc = spedDurcChiudi.json().analisi && spedDurcChiudi.json().analisi.verifiche;
+  assert(spedDurcChiudi.status === 200 && verDurc && verDurc.attiva === true && verDurc.pagine >= 1,
+    'crediti impostazioni: l\u2019analisi alla chiusura usa la chiave salvata e conta le pagine OCR');
+  const ocrDopo = await req('GET', '/api/app/gestione/crediti-impostazioni', null, tok);
+  assert(ocrDopo.status === 200 && ocrDopo.json().ocr.pagine > paginePrima,
+    'crediti impostazioni: il contatore di pagine OCR cresce con le analisi');
+  const ocrRim = await req('POST', '/api/app/gestione/crediti-impostazioni', { chiave: '' }, tok);
+  assert(ocrRim.status === 200 && ocrRim.json().ocr.fonte === 'ambiente',
+    'crediti impostazioni: chiave rimossa -> il sistema ripiega sulla variabile d\u2019ambiente');
 
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
