@@ -3446,6 +3446,70 @@ console.log('\n[39g] V6crediti: il sistema compila gli esiti, l\u2019operatore r
   ok(ric2.ok === true && ric2.riconfermate === 0, 'crediti riconferma: riconfermare due volte non fa nulla la seconda');
 })();
 
+/* ---------- 39h. V6crediti fase 6: crediti IVA e 5.0, riconferme in portafoglio, lotto NPL ---------- */
+
+console.log('\n[39h] V6crediti: crediti IVA e Industria 5.0, quadro riconferme, lotto NPL');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const tempo = 1765000000000;
+  const store = creditiMod.createCreditiStore({
+    spedizioni: { mio: (id, tenant) => (id === 'spIva' && tenant === 'tIva')
+      ? { id: 'spIva', tenant: 'tIva', cid: 'V6X-IVA', nome: 'Pacchetto IVA', files: [
+        { id: 'v1', nome: 'opzione-iva-rossi.pdf', sha256: 'a'.repeat(64), dimensione: 10 },
+        { id: 'v2', nome: 'fatture-lavori-rossi.pdf', sha256: 'b'.repeat(64), dimensione: 20 }] }
+      : null },
+    clock: () => tempo
+  });
+
+  /* Template IVA e Industria 5.0 con matrice A-F completa */
+  ok(creditiMod.TEMPLATES['crediti-iva'] && creditiMod.TEMPLATES['crediti-iva'].checklist.length >= 12, 'crediti iva: template con checklist completa');
+  ok(creditiMod.TEMPLATES['industria-50'] && creditiMod.TEMPLATES['industria-50'].checklist.length >= 10, 'crediti 5.0: template con checklist completa');
+  const famIva = new Set(Object.values(creditiMod.TEMPLATES['crediti-iva'].matrice).map((m) => m.famiglia));
+  const famI5 = new Set(Object.values(creditiMod.TEMPLATES['industria-50'].matrice).map((m) => m.famiglia));
+  ok(['A', 'B', 'C', 'D', 'E', 'F'].every((f) => famIva.has(f) && famI5.has(f)), 'crediti iva e 5.0: matrice di controllo con famiglie A-F');
+
+  /* Riconoscimento dei file delle nuove tipologie */
+  ok(creditiMod.analizzaNome('opzione-iva-rossi.pdf').voci.includes('iva-opzione-ae'), 'crediti iva: la comunicazione di opzione viene riconosciuta');
+  ok(creditiMod.analizzaNome('visura-camerala-rossi.pdf').voci.includes('i5-visura-camerala'), 'crediti 5.0: la visura camerala viene riconosciuta');
+  ok(creditiMod.analizzaNome('relazione-consumi-rossi.pdf').voci.includes('i5-relazione-consumi'), 'crediti 5.0: la relazione dei consumi viene riconosciuta');
+
+  /* Pratica IVA: analisi con matching per suffisso e auto-conferma */
+  const pIva = store.creaPratica({ tenant: 'tIva', azienda: 'Iva S.r.l.', tipologia: 'crediti-iva', etichetta: 'Cessione IVA Rossi', sottotipologia: 'recupero-patrimonio', annoCredito: 2024, importi: { snRiconosciuto: 60000 } });
+  ok(pIva.ok === true && pIva.pratica.voci.length === creditiMod.TEMPLATES['crediti-iva'].checklist.length, 'crediti iva: pratica creata con la checklist IVA');
+  const subIva = store.creaPratica({ tenant: 'tIva', azienda: 'x', tipologia: 'crediti-iva', etichetta: 'x', sottotipologia: 'superbonus' });
+  ok(subIva.ok === false, 'crediti iva: sottotipologia fuori template rifiutata');
+  const analisi = store.proponiAnalisi('tIva', [
+    { fileId: 'v1', nome: 'opzione-iva-rossi.pdf', spedizioneId: 'spIva' },
+    { fileId: 'v2', nome: 'fatture-lavori-rossi.pdf', spedizioneId: 'spIva' }
+  ]);
+  ok(analisi.ok && analisi.analisi.associazioni.some((a) => a.voce === 'iva-opzione-ae'), 'crediti iva: la comunicazione di opzione arriva sulla voce IVA');
+  ok(analisi.ok && analisi.analisi.associazioni.some((a) => a.voce === 'iva-fatture'), 'crediti iva: il matching per suffisso porta le fatture sulla pratica IVA');
+  const autoIva = store.autoConferma('tIva');
+  ok(autoIva.ok && autoIva.auto === 2, 'crediti iva: le voci riconosciute vengono compilate in automatico');
+
+  /* Portafoglio: cosa manca solo alla firma */
+  const pf1 = store.portafoglio('tIva').portafoglio;
+  ok(pf1.autoInAttesa && pf1.autoInAttesa.totale === 2 && pf1.autoInAttesa.pratiche.length === 1
+    && pf1.autoInAttesa.pratiche[0].codice === pIva.pratica.codice, 'crediti portafoglio: il quadro conta gli esiti in attesa di riconferma');
+  store.riconfermaTutto('tIva');
+  const pf2 = store.portafoglio('tIva').portafoglio;
+  ok(pf2.autoInAttesa.totale === 0, 'crediti portafoglio: dopo la riconferma il quadro torna a zero');
+
+  /* Lotto NPL: solo crediti non depurabili, col motivo del difetto */
+  const pNpl = store.creaPratica({ tenant: 'tIva', azienda: 'Iva S.r.l.', tipologia: 'crediti-iva', etichetta: 'Cessione IVA seconda', annoCredito: 2023, importi: { snRiconosciuto: 20000 } });
+  const lottoNeg = store.creaLotto('tIva', { nome: 'Lotto incompleto', quote: [{ praticaCodice: pIva.pratica.codice, anno: 2024 }] });
+  ok(lottoNeg.ok === false && /completa/.test(lottoNeg.error), 'crediti lotti: il lotto vendibile rifiuta un credito incompleto');
+  const lottoNplErr = store.creaLotto('tIva', { nome: 'NPL sbagliato', tipo: 'npl', quote: [{ praticaCodice: pNpl.pratica.codice, anno: 2023 }] });
+  ok(lottoNplErr.ok === false && /non depurabile/.test(lottoNplErr.error), 'crediti NPL: nel lotto NPL non entra un credito senza difetto insanabile');
+  store.voceCedente('tIva', 'kyc-insolvenze', { esito: 'bloccante', note: 'fallimento in corso' });
+  ok(store.listaPratiche('tIva').find((x) => x.id === pNpl.pratica.id).esitoCredito.esito === 'non-depurabile', 'crediti NPL: la procedura concorsuale rende il credito non-depurabile');
+  const lottoNpl = store.creaLotto('tIva', { nome: 'NPL Rossi', tipo: 'npl', quote: [{ praticaCodice: pNpl.pratica.codice, anno: 2023 }, { praticaCodice: pIva.pratica.codice, anno: 2024 }], prezzoProposto: 8000 });
+  ok(lottoNpl.ok === true && lottoNpl.lotto.tipo === 'npl' && lottoNpl.lotto.difetti.length === 2
+    && lottoNpl.lotto.difetti.every((d) => d.motivo.some((m) => /fallimenti/i.test(m))), 'crediti NPL: lotto separato col motivo del difetto dichiarato per ogni credito');
+  const lottoNplRep = await store.lottoReportPdf(lottoNpl.lotto.id, 'tIva');
+  ok(lottoNplRep && Buffer.isBuffer(lottoNplRep.pdf) && lottoNplRep.pdf.length > 1000, 'crediti NPL: il report del lotto NPL si genera con la informativa dei difetti');
+})();
+
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
 
 console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');
