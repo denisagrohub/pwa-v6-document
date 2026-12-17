@@ -3615,6 +3615,115 @@ console.log('\n[39i] V6crediti: profilo fiscale, blocco lotti non cedibili, pian
   ok(store2.profiloFiscale('industria-50').cedibilita === 'nessuna', 'profilo: il profilo fiscale resta dopo il riavvio');
 })();
 
+/* ---------- 39l. V6crediti Garanzie d’Origine: template, quotazioni unitarie (€/MWh), lotto GO ---------- */
+
+console.log('\n[39l] V6crediti: Garanzie d’Origine (GO), quotazioni di mercato e lotto in €/MWh');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const tempo = 1766000000000;
+  const store = creditiMod.createCreditiStore({
+    spedizioni: { mio: (id, tenant) => ({ id, tenant, cid: 'V6X-TEST', nome: 'spedizione test', files: [
+      { id: 'f1', nome: 'documento.pdf', sha256: 'd'.repeat(64), dimensione: 10 }] }) },
+    clock: () => tempo
+  });
+  const zlibGo = require('zlib');
+  function testoPdfGo(bytesPdf) {
+    const raw = bytesPdf.toString('latin1');
+    let testo = raw;
+    for (const m of raw.matchAll(/stream\r?\n/g)) {
+      const start = m.index + m[0].length;
+      const end = raw.indexOf('endstream', start);
+      if (end < 0) continue;
+      try {
+        const stream = zlibGo.inflateSync(Buffer.from(raw.slice(start, end), 'latin1')).toString('latin1');
+        testo += stream;
+        for (const t of stream.matchAll(/\(([^)]*)\)\s*Tj/g)) testo += t[1];
+        for (const h of stream.matchAll(/<([0-9A-Fa-f]+)>\s*Tj/g)) testo += Buffer.from(h[1], 'hex').toString('latin1');
+      } catch (_) { /* stream binario */ }
+    }
+    return testo;
+  }
+
+  /* Template, profilo fiscale e natura: certificato energetico, NON credito d’imposta */
+  const tGo = store.template('garanzie-origine');
+  ok(tGo && tGo.famiglia === 'energia' && tGo.checklist.length === 10 && tGo.checklist.every((v) => tGo.matrice[v.codice]),
+    'GO: template con 10 voci di checklist, tutte mappate nella matrice di conformita’');
+  ok(tGo.matrice['go-titolarita'].difetto === 'non-depurabile' && tGo.matrice['go-consegna'].difetto === 'da-depurare',
+    'GO: la matrice sa che le GO gia’ cedute sono insanabili e la consegna sul registro e’ sanabile');
+  const fisGo = store.profiloFiscale('garanzie-origine');
+  ok(fisGo.cedibilita === 'piena' && fisGo.imposta === 'energia' && /NON credito/.test(fisGo.uso || ''),
+    'GO: cedibile piena ma natura dichiarata: certificato energetico, NON credito d’imposta');
+  ok(store.pianoConsumo({ tipologia: 'garanzie-origine', quote: [] }).applicabile === false,
+    'GO: niente piano di consumo: non si compensa, si cede sul registro o si annulla per il claim');
+  const normeGo = store.listaNorme();
+  ok(normeGo.some((n) => n.id === 'go-unita' && n.valore === 1) && normeGo.some((n) => n.id === 'go-validita-mesi' && n.valore === 12)
+    && normeGo.some((n) => n.id === 'tee-mercato'),
+    'GO: norme in tabella — 1 GO = 1 MWh, validita’ 12 mesi, mercato TEE di GME citato con fonte');
+
+  /* Pattern file: i documenti del registro GSE finiscono sulle voci giuste */
+  ok(creditiMod.analizzaNome('registro-go-gse-2025.pdf').voci[0] === 'go-registro-gse'
+    && creditiMod.analizzaNome('estratto-movimenti-gse.pdf').voci[0] === 'go-titolarita'
+    && creditiMod.analizzaNome('attestato-immissione-impianto.pdf').voci[0] === 'go-impianto',
+    'GO: il riconoscimento file manda registro, movimenti e impianto sulle voci del template');
+
+  /* Pratica GO completa: la quantita’ e’ in MWh */
+  const pGo = store.creaPratica({ tenant: 'tGo', azienda: 'Energia Rinnovabile S.r.l.', tipologia: 'garanzie-origine', etichetta: 'GO parco eolico 2025', sottotipologia: 'eolico', annoCredito: 2025, importi: { snRiconosciuto: 5000, prezzoRichiesto: 12000 } });
+  ok(pGo.ok === true && pGo.pratica.quote.length === 1 && pGo.pratica.quote[0].importoNominale === 5000,
+    'GO: pratica creata, quota 2025 da 5.000 MWh');
+  for (const v of pGo.pratica.voci) {
+    store.associaFile(pGo.pratica.id, 'tGo', v.codice, { spedizioneId: 'sp', fileId: 'f1' });
+    store.impostaVoce(pGo.pratica.id, 'tGo', v.codice, { esito: 'ok' });
+  }
+  const vGo = store.listaPratiche('tGo').find((x) => x.id === pGo.pratica.id);
+  ok(vGo.esitoCredito.esito === 'completo', 'GO: checklist completa -> certificato completo e cedibile');
+
+  /* Quotazioni unitarie: validazioni, forbice in €/MWh, esiti d’asta TEE */
+  ok(store.aggiungiQuotazione({ tipoBene: 'oro', importoUnitario: 1, fonte: 'x' }).ok === false,
+    'quotazioni: tipo bene non valido rifiutato (solo go e tee)');
+  ok(store.aggiungiQuotazione({ tipoBene: 'go', importoUnitario: -1, fonte: 'x' }).ok === false,
+    'quotazioni: prezzo unitario non valido rifiutato');
+  ok(store.aggiungiQuotazione({ tipoBene: 'go', importoUnitario: 2 }).ok === false,
+    'quotazioni: senza fonte rifiutata — il sistema non inventa prezzi');
+  const qGo1 = store.aggiungiQuotazione({ tipoBene: 'go', anno: 2025, importoUnitario: 2.5, fonte: 'Broker GO, contratto 03/2025' });
+  const qGo2 = store.aggiungiQuotazione({ tipoBene: 'go', anno: 2025, importoUnitario: 2, fonte: 'Deal OTC con utility, 02/2025' });
+  const qTee = store.aggiungiQuotazione({ tipoBene: 'tee', anno: 2025, importoUnitario: 260, asta: true, fonte: 'GME Mercato TEE, asta 15/01/2026' });
+  ok(qGo1.ok && qGo2.ok && qTee.ok && qTee.quotazione.unita === '€/TEE' && qGo1.quotazione.unita === '€/MWh',
+    'quotazioni: GO in €/MWh, TEE in €/TEE con il flag asta GME');
+  const fbGo = store.forbiceUnitaria('go');
+  ok(fbGo && fbGo.min === 2 && fbGo.max === 2.5 && fbGo.mediana === 2.25 && fbGo.n === 2 && fbGo.aste === 0,
+    'quotazioni: forbice unitaria GO = 2-2,5 €/MWh con mediana 2,25');
+  const fbTee = store.forbiceUnitaria('tee');
+  ok(fbTee && fbTee.aste >= 1 && fbTee.max === 260,
+    'quotazioni: la forbice TEE include gli esiti d’asta GME');
+  ok(store.eliminaQuotazione(qGo2.quotazione.id) === true && store.forbiceUnitaria('go').n === 1,
+    'quotazioni: la quotazione dell’operatore si elimina e la forbice si aggiorna');
+
+  /* Lotto GO: nominale e cedibile sono quantita’, il prezzo e’ unitario di mercato */
+  const lottoGo = store.creaLotto('tGo', { nome: 'Lotto GO eolico', quote: [{ praticaCodice: pGo.pratica.codice, anno: 2025 }], prezzoProposto: 12500 });
+  ok(lottoGo.ok && lottoGo.lotto.tipoBene === 'go', 'GO: il lotto riconosce le Garanzie d’Origine (tipoBene go)');
+  ok(lottoGo.lotto.nominale === 5000 && lottoGo.lotto.cedibile === 5000,
+    'GO: nominale e cedibile del lotto sono quantita’ (5.000 MWh), non euro');
+  ok(lottoGo.lotto.sconto === null && lottoGo.lotto.forbice === null && lottoGo.lotto.mercato
+    && lottoGo.lotto.mercato.mediana === 2.5 && lottoGo.lotto.mercato.fonti[0] === 'Broker GO, contratto 03/2025',
+    'GO: il riferimento di prezzo e’ la forbice unitaria (€/MWh) con le fonti, non lo sconto sul nominale');
+
+  /* Report di lotto: MWh, prezzo unitario, natura NON credito d’imposta */
+  const repGo = await store.lottoReportPdf(lottoGo.lotto.id, 'tGo');
+  ok(repGo && Buffer.isBuffer(repGo.pdf) && repGo.pdf.subarray(0, 5).toString() === '%PDF-' && repGo.pdf.length > 10000,
+    'GO: il report di lotto si genera come PDF');
+  const testoGo = testoPdfGo(repGo.pdf);
+  ok(/MWh/.test(testoGo) && /Prezzo unitario di mercato/.test(testoGo) && /NON credit/.test(testoGo),
+    'GO: il report parla di MWh, prezzo unitario di mercato e dichiara che NON e’ un credito d’imposta');
+  ok(!/Sconto implicito/.test(testoGo), 'GO: il report non parla di sconto sul nominale (senso vuoto per le GO)');
+
+  /* Persistenza: le quotazioni sopravvivono al riavvio */
+  const snapGo = store.serialize();
+  const storeGo2 = creditiMod.createCreditiStore({ spedizioni: { mio: () => null }, clock: () => tempo });
+  storeGo2.hydrate(JSON.parse(JSON.stringify(snapGo)));
+  ok(storeGo2.forbiceUnitaria('go') && storeGo2.forbiceUnitaria('go').n === 1,
+    'GO: le quotazioni sono persistenti (serialize/hydrate)');
+})();
+
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
 
 console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');

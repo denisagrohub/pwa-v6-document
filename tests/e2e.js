@@ -1356,6 +1356,78 @@ function assert(cond, msg) {
     && testoNpl.includes('Trattamento'),
     'crediti NPL: la informativa dei difetti e nel report, col motivo per iscritto');
 
+  /* ---------- Acquisto di Garanzie d\u2019Origine: registro GSE, quotazioni
+   * unitarie in \u20ac/MWh (aste come per i TEE) e report che dice la natura. ---------- */
+  const cedGo = await req('POST', '/api/app/gestione/crediti-cedenti', { nome: 'Rossi Costruzioni Srl', email: 'go@e2e.it' }, tok);
+  assert(cedGo.status === 200, 'crediti GO: cedente energetico registrato nel registro');
+  const pratGo = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:go@e2e.it', tipologia: 'garanzie-origine', etichetta: 'GO parco eolico Rossi', sottotipologia: 'eolico', annoCredito: 2025, importi: { snRiconosciuto: 5000, prezzoRichiesto: 12000 } }, tok);
+  assert(pratGo.status === 200 && pratGo.json().pratica.voci.some((v) => v.codice === 'go-registro-gse'),
+    'crediti GO: pratica aperta sul template Garanzie d\u2019Origine con la quota da 5.000 MWh');
+  const pratGoId = pratGo.json().pratica.id;
+  const detGo0 = (await req('GET', '/api/app/gestione/crediti/' + pratGoId, null, tok)).json().pratica;
+  assert(detGo0.fiscale && detGo0.fiscale.cedibilita === 'piena' && /NON credito/.test(detGo0.fiscale.uso || ''),
+    'crediti GO: il profilo dice cedibile piena ma con natura dichiarata: certificato energetico, NON credito d\u2019imposta');
+  const spedGo = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'registro-gse-go', dichiarati: 2, conservazione: true, tenant: 'email:go@e2e.it' }, tok);
+  const spedGoId = spedGo.json().spedizione.id;
+  const fileReg = await req('POST', '/api/app/gestione/spedizioni/' + spedGoId + '/files',
+    { nome: 'registro-go-gse-rossi.pdf', dimensione: corpoA.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedGoId + '/files/' + fileReg.json().file.id + '/0', corpoA, tok);
+  const fileMov = await req('POST', '/api/app/gestione/spedizioni/' + spedGoId + '/files',
+    { nome: 'estratto-movimenti-gse-rossi.pdf', dimensione: corpoA.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedGoId + '/files/' + fileMov.json().file.id + '/0', corpoA, tok);
+  const chiudiGo = await req('POST', '/api/app/gestione/spedizioni/' + spedGoId + '/chiudi', {}, tok);
+  const assGo = (chiudiGo.json().analisi || {}).associazioni || [];
+  assert(chiudiGo.status === 200 && assGo.some((a) => a.voce === 'go-registro-gse') && assGo.some((a) => a.voce === 'go-titolarita'),
+    'crediti GO: registro GSE ed estratto movimenti riconosciuti e proposti sulle voci giuste');
+
+  /* Quotazioni di mercato: solo operatore, GO in \u20ac/MWh, esiti d'asta citati con fonte. */
+  const quotAzienda = await req('GET', '/api/app/gestione/crediti-quotazioni', null, loginForma.json().token);
+  assert(quotAzienda.status === 403, 'crediti quotazioni: l\u2019azienda non tocca la tabella dei prezzi');
+  const quotNoFonte = await req('POST', '/api/app/gestione/crediti-quotazioni',
+    { tipoBene: 'go', anno: 2025, importoUnitario: 2.4 }, tok);
+  assert(quotNoFonte.status === 400 && /fonte/.test(quotNoFonte.json().error),
+    'crediti quotazioni: senza fonte rifiutata — il sistema non inventa prezzi');
+  const quotOk = await req('POST', '/api/app/gestione/crediti-quotazioni',
+    { tipoBene: 'go', anno: 2025, importoUnitario: 2.4, fonte: 'Asta GME prova e2e 10/01/2026', asta: true }, tok);
+  assert(quotOk.status === 200 && quotOk.json().quotazione.unita === '\u20ac/MWh' && quotOk.json().quotazione.asta === true,
+    'crediti quotazioni: quotazione GO registrata in \u20ac/MWh con flag asta (come gli esiti GME dei TEE)');
+  const quotOk2 = await req('POST', '/api/app/gestione/crediti-quotazioni',
+    { tipoBene: 'go', anno: 2025, importoUnitario: 2.2, fonte: 'Deal OTC prova e2e 02/2026' }, tok);
+  assert(quotOk2.status === 200 && quotOk2.json().quotazione.asta === false,
+    'crediti quotazioni: anche i deal OTC documentati entrano nella forbice');
+  const quotGet = await req('GET', '/api/app/gestione/crediti-quotazioni?tipoBene=go', null, tok);
+  assert(quotGet.status === 200 && quotGet.json().forbiceGo && quotGet.json().forbiceGo.n >= 2,
+    'crediti quotazioni: la forbice GO unisce le quotazioni dell\u2019operatore ai riferimenti pubblici');
+
+  const detGo1 = (await req('GET', '/api/app/gestione/crediti/' + pratGoId, null, tok)).json().pratica;
+  for (const v of detGo1.voci) {
+    if (v.esito === 'ok') continue;
+    await req('POST', '/api/app/gestione/crediti/' + pratGoId + '/voci/' + v.codice + '/associa',
+      { spedizioneId: spedGoId, fileId: fileReg.json().file.id }, tok);
+    await req('POST', '/api/app/gestione/crediti/' + pratGoId + '/voci/' + v.codice, { esito: 'ok' }, tok);
+  }
+  const riconfGo = await req('POST', '/api/app/gestione/crediti-riconferma', { tenant: 'email:go@e2e.it' }, tok);
+  assert(riconfGo.status === 200 && riconfGo.json().riconfermate >= 1,
+    'crediti GO: riconferma del quadro compilato dal sistema');
+  const detGo2 = (await req('GET', '/api/app/gestione/crediti/' + pratGoId, null, tok)).json().pratica;
+  assert(detGo2.esitoCredito.esito === 'completo',
+    'crediti GO: checklist completa -> credito (certificato) completo, pronto alla vendita');
+
+  const lottoGo = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:go@e2e.it', nome: 'Lotto GO eolico', quote: [{ praticaCodice: pratGo.json().pratica.codice, anno: 2025 }], prezzoProposto: 12000 }, tok);
+  assert(lottoGo.status === 200 && lottoGo.json().lotto.tipoBene === 'go' && lottoGo.json().lotto.cedibile === 5000
+    && lottoGo.json().lotto.sconto === null && lottoGo.json().lotto.mercato && lottoGo.json().lotto.mercato.n >= 2,
+    'crediti GO: acquisto — lotto in quantita\u2019 (5.000 MWh) con prezzo unitario di mercato osservato, non sconto sul nominale');
+  const repGo = await req('POST', '/api/app/gestione/crediti-lotti/' + lottoGo.json().lotto.id + '/report', {}, tok);
+  assert(repGo.status === 200 && repGo.json().reportPdf, 'crediti GO: report dell\u2019offerta generato');
+  const testoGoE2e = await testoPdf(Buffer.from(repGo.json().reportPdf, 'base64'));
+  assert(/MWh/.test(testoGoE2e) && /Prezzo unitario di mercato/.test(testoGoE2e) && /NON credit/.test(testoGoE2e),
+    'crediti GO: il report parla di MWh, prezzo unitario di mercato e dichiara che NON e\u2019 un credito d\u2019imposta');
+  await req('DELETE', '/api/app/gestione/crediti-lotti/' + lottoGo.json().lotto.id, null, tok);
+  await req('DELETE', '/api/app/gestione/crediti/' + pratGoId, null, tok);
+
   /* Il motore osservatore V6norme&circolari: deposita proposte, l'operatore
    * firma. Nessuna norma cambia senza riconferma. */
   const ingestNoTok = await req('POST', '/api/app/gestione/crediti-norme/ingest',
