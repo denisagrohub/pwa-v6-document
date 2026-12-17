@@ -2656,6 +2656,137 @@ const depositiAsync = (async () => {
   ok(store.elimina(r2.deposito.id, 't2') === true && store.lista().length === primaDi - 1, 'depositi: eliminazione del proprio deposito riuscita');
 })();
 
+/* ---------- 39c. V6crediti: template, checklist certificata, KYC cedente ---------- */
+
+console.log('\n[39c] V6crediti: template tipologia, checklist certificata e scheda cedente');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  let tempo = 1750000000000;
+  const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }] }
+    : null };
+  const storeCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+
+  /* Template: la tipologia e' configurazione, con condizioni e validita' */
+  ok(creditiMod.TEMPLATES.superbonus110.checklist.length >= 24, 'crediti: template superbonus110 con checklist completa');
+  ok(creditiMod.KYC_CEDENTE.length >= 15 && creditiMod.KYC_CEDENTE.some((i) => i.validitaGiorni === 90), 'crediti: scheda cedente KYC con voci a scadenza');
+  const sb = storeCr.tipologie().find((t) => t.id === 'superbonus110');
+  ok(!!sb && sb.checklist.length === creditiMod.TEMPLATES.superbonus110.checklist.length, 'crediti: la lista tipologie include la checklist del template');
+
+  /* Creazione pratica: validazioni e campi */
+  const rifiutata = storeCr.creaPratica({ tenant: 't1', tipologia: 'inesistente', etichetta: 'x' });
+  ok(rifiutata.ok === false, 'crediti: tipologia non valida rifiutata');
+  const subErr = storeCr.creaPratica({ tenant: 't1', tipologia: 'superbonus110', etichetta: 'x', sottotipologia: 'nope' });
+  ok(subErr.ok === false && /Sottotipologia/.test(subErr.error), 'crediti: sottotipologia fuori template rifiutata');
+  const impErr = storeCr.creaPratica({ tenant: 't1', tipologia: 'superbonus110', etichetta: 'x', importi: { snRiconosciuto: 'abc' } });
+  ok(impErr.ok === false, 'crediti: importo non numerico rifiutato');
+  const p1 = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', sottotipologia: 'ecobonus', multiutenza: true, annoCredito: 2023, importi: { snRiconosciuto: 120000, prezzoRichiesto: 95000 } });
+  ok(p1.ok === true && /^VC-\d{4}-\d{4}$/.test(p1.pratica.codice) && p1.pratica.voci.length === sb.checklist.length,
+    'crediti: pratica creata con codice VC- e una voce per item del template');
+  ok(p1.pratica.voci.some((v) => v.codice === 'sb-delibera') && p1.pratica.voci.some((v) => v.codice === 'sb-millesimali'),
+    'crediti: condizioni multiutenza -> delibera e tabelle millesimali presenti');
+  ok(p1.pratica.voci.some((v) => v.codice === 'sb-ape-ante'), 'crediti: condizione sottotipologia ecobonus -> APE presente');
+  ok(p1.pratica.completezza === 0 && p1.pratica.pronta === false && p1.pratica.bloccanti.length > 0,
+    'crediti: pratica nuova incompleta con critiche aperte');
+
+  /* Voce senza file non si certifica; il file arriva da una spedizione certificata */
+  const senzaFile = storeCr.impostaVoce(p1.pratica.id, 't1', 'sb-visura-pre', { esito: 'ok' });
+  ok(senzaFile.ok === false && /documento/i.test(senzaFile.error), 'crediti: esito ok senza documento rifiutato');
+  const stErr = storeCr.impostaVoce(p1.pratica.id, 't1', 'sb-visura-pre', { stato: 'caricata' });
+  ok(stErr.ok === false, 'crediti: stato caricata senza file rifiutato');
+  const assErr = storeCr.associaFile(p1.pratica.id, 't2', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
+  ok(assErr.ok === false, 'crediti: file di un altro tenant non associabile (isolamento)');
+  const ass = storeCr.associaFile(p1.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
+  ok(ass.ok === true && ass.voce.stato === 'caricata' && ass.voce.files[0].sha256 === 'b'.repeat(64) && ass.voce.files[0].cid === 'V6X-FINTO',
+    'crediti: file certificato associato con sha256 e cid della spedizione');
+  const fileMulti = storeCr.associaFile(p1.pratica.id, 't1', 'sb-fatture', { spedizioneId: 'sp1', fileId: 'f1' });
+  const fileMulti2 = storeCr.associaFile(p1.pratica.id, 't1', 'sb-fatture', { spedizioneId: 'sp1', fileId: 'f2' });
+  ok(fileMulti.ok && fileMulti2.ok && fileMulti2.voce.files.length === 2, 'crediti: voce multipla raccoglie piu\u2019 documenti');
+  const rim = storeCr.rimuoviFile(p1.pratica.id, 't1', 'sb-visura-pre', { fileId: 'f2', spedizioneId: 'sp1' });
+  ok(rim.ok === true && rim.pratica.voci.find((v) => v.codice === 'sb-visura-pre').stato === 'mancante',
+    'crediti: rimozione file torna alla voce mancante');
+  storeCr.associaFile(p1.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
+
+  /* Esiti: certificata con ok, bloccante resta caricata */
+  const esitoOk = storeCr.impostaVoce(p1.pratica.id, 't1', 'sb-visura-pre', { esito: 'ok' });
+  ok(esitoOk.ok && esitoOk.pratica.voci.find((v) => v.codice === 'sb-visura-pre').stato === 'certificata',
+    'crediti: esito ok certifica la voce');
+  const esitoBlocco = storeCr.impostaVoce(p1.pratica.id, 't1', 'sb-visura-pre', { esito: 'bloccante' });
+  ok(esitoBlocco.ok && esitoBlocco.pratica.voci.find((v) => v.codice === 'sb-visura-pre').stato === 'caricata' && esitoBlocco.pratica.voci.find((v) => v.codice === 'sb-visura-pre').esito === 'bloccante',
+    'crediti: esito bloccante de-certifica la voce e resta segnalata');
+
+  /* Pronta solo a checklist completa */
+  const prontaNegata = storeCr.impostaStato(p1.pratica.id, 't1', 'pronta');
+  ok(prontaNegata.ok === false, 'crediti: stato pronta rifiutato con voci obbligatorie mancanti');
+  for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+    if (!item.obbligatoria) continue;
+    const fileId = item.codice === 'sb-ape-ante' ? 'f1' : 'f2';
+    storeCr.associaFile(p1.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId });
+    storeCr.impostaVoce(p1.pratica.id, 't1', item.codice, { esito: 'ok' });
+  }
+  const completa = storeCr.get ? null : storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id);
+  ok(completa.completezza === 100 && completa.pronta === true, 'crediti: tutte le obbligatorie certificate -> completezza 100 e pronta');
+  const prontaOk = storeCr.impostaStato(p1.pratica.id, 't1', 'pronta');
+  ok(prontaOk.ok === true && prontaOk.pratica.stato === 'pronta', 'crediti: stato pronta assegnato a pratica completa');
+
+  /* Aggiornamento campi: importi e immobile con validazione */
+  const agg = storeCr.aggiornaPratica(p1.pratica.id, 't1', { importi: { liquidato: 120000 }, immobile: { comune: 'Roma', prov: 'RM' } });
+  ok(agg.ok && agg.pratica.importi.liquidato === 120000 && agg.pratica.immobile.comune === 'Roma', 'crediti: aggiornamento importi e immobile');
+  const annoErr = storeCr.aggiornaPratica(p1.pratica.id, 't1', { annoCredito: 1990 });
+  ok(annoErr.ok === false, 'crediti: anno credito fuori range rifiutato');
+
+  /* Scheda cedente (KYC): validita', scadenza e verificata */
+  const k1 = storeCr.schedaCedente('t1');
+  ok(k1.ok && k1.scheda.voci.length === creditiMod.KYC_CEDENTE.length && k1.scheda.verificata === false,
+    'crediti: scheda cedente creata al primo accesso, non verificata');
+  const kv = storeCr.voceCedente('t1', 'kyc-visura', { file: { spedizioneId: 'sp1', fileId: 'f2' } });
+  ok(kv.ok && kv.scheda.voci.find((v) => v.codice === 'kyc-visura').stato === 'caricata' && kv.scheda.voci.find((v) => v.codice === 'kyc-visura').scadeIl,
+    'crediti: voce KYC con file e scadenza a 90 giorni');
+  for (const item of creditiMod.KYC_CEDENTE) {
+    if (!item.obbligatoria) continue;
+    storeCr.voceCedente('t1', item.codice, { file: { spedizioneId: 'sp1', fileId: 'f2' } });
+    storeCr.voceCedente('t1', item.codice, { esito: 'ok' });
+  }
+  const k2 = storeCr.schedaCedente('t1');
+  ok(k2.scheda.verificata === true && k2.scheda.completezza === 100, 'crediti: KYC completo -> verificata');
+
+  /* Scadenza: con l'orologio avanzato la visura scaduta torna da rifare */
+  const storeTempo = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  storeTempo.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
+  const sT = storeTempo.schedaCedente('t1');
+  const visuraT = sT.scheda.voci.find((v) => v.codice === 'kyc-visura');
+  ok(visuraT.scaduta === false, 'crediti: visura appena associata non scaduta');
+  const storeDopo = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo + 91 * 86400000 });
+  storeDopo.hydrate(JSON.parse(JSON.stringify(storeTempo.serialize())));
+  const visuraDopo = storeDopo.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-visura');
+  ok(visuraDopo.scaduta === true, 'crediti: dopo 91 giorni la visura e\u2019 scaduta (torna da richiedere)');
+
+  /* Report di due diligence con la grafica V6 Sign */
+  const report = await storeCr.reportPdf(p1.pratica.id, 't1');
+  const pdfLibDep2 = !!(() => { try { require('pdf-lib'); return true; } catch (_) { return false; } })();
+  if (pdfLibDep2) {
+    ok(Buffer.isBuffer(report.pdf) && report.pdf.subarray(0, 5).toString() === '%PDF-' && /^[0-9a-f]{64}$/.test(report.manifestHash),
+      'crediti: report di due diligence PDF con impronta del manifesto');
+    const reg = storeCr.registraReport(p1.pratica.id, 't1', 'V6X-REPORT', report.manifestHash);
+    ok(reg.ok && reg.pratica.reportCid === 'V6X-REPORT', 'crediti: report certificato registrato sulla pratica');
+  } else {
+    ok(true, 'pdf-lib non installata: report della pratica saltato');
+  }
+
+  /* Persistenza: serialize/hydrate roundtrip */
+  const cloneCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  cloneCr.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
+  ok(cloneCr.listaPratiche('t1')[0].codice === storeCr.listaPratiche('t1')[0].codice
+    && cloneCr.schedaCedente('t1').scheda.verificata === true && cloneCr.stats().contatore === storeCr.stats().contatore,
+    'crediti: serialize/hydrate roundtrip (pratiche, KYC, contatore codici)');
+
+  /* Isolamento: il tenant vede solo le sue pratiche */
+  ok(storeCr.listaPratiche('t2').length === 0 && storeCr.schedaCedente('t2').scheda.verificata === false,
+    'crediti: pratiche e KYC di un altro tenant invisibili (isolamento)');
+  ok(storeCr.eliminaPratica(p1.pratica.id, 't2') === false && storeCr.eliminaPratica(p1.pratica.id, 't1') === true,
+    'crediti: eliminazione solo dal proprio tenant');
+})();
+
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
 
 console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');

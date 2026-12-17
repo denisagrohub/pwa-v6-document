@@ -811,6 +811,87 @@ function assert(cond, msg) {
   assert(spedApiIsol.status === 200 && !(spedApiIsol.json().miei || []).some((s) => s.id === spedApiId),
     'spedizioni API: la spedizione di un altro partner non esce fuori (isolamento)');
 
+  /* V6crediti: operativa di due diligence — l'operatore apre e verifica le
+   * pratiche scegliendo l'azienda cedente; l'azienda vede solo la sua e non
+   * puo' mutare nulla; i documenti arrivano dalle spedizioni certificate. */
+  const credNoTok = await req('GET', '/api/app/gestione/crediti');
+  assert(credNoTok.status === 401, 'crediti: lista senza token -> 401');
+  const credLista = await req('GET', '/api/app/gestione/crediti', null, tok);
+  assert(credLista.status === 200 && credLista.json().addon === true
+    && credLista.json().tipologie.some((t) => t.id === 'superbonus110' && t.checklist.length >= 24),
+    'crediti: la lista dichiara l\u2019add-on e il template superbonus110 con la checklist');
+  const credCreaAzienda = await req('POST', '/api/app/gestione/crediti',
+    { tenant: partnerId, tipologia: 'superbonus110', etichetta: 'pratica azienda' }, loginForma.json().token);
+  assert(credCreaAzienda.status === 403, 'crediti: l\u2019azienda NON puo\u2019 aprire pratiche (operativa dell\u2019operatore)');
+  const credCreaNoTenant = await req('POST', '/api/app/gestione/crediti',
+    { tipologia: 'superbonus110', etichetta: 'senza cedente' }, tok);
+  assert(credCreaNoTenant.status === 400, 'crediti: apertura senza cedente rifiutata');
+  const credCrea = await req('POST', '/api/app/gestione/crediti',
+    { tenant: partnerId, tipologia: 'superbonus110', etichetta: 'Superbonus Formanext', sottotipologia: 'ecobonus', multiutenza: true, annoCredito: 2023, importi: { snRiconosciuto: 250000 } }, tok);
+  assert(credCrea.status === 200 && credCrea.json().ok && /^VC-\d{4}-\d{4}$/.test(credCrea.json().pratica.codice)
+    && credCrea.json().pratica.azienda === 'Formanext E2E S.r.l.',
+    'crediti: l\u2019operatore apre la pratica sul tenant del cedente (nome azienda risolto)');
+  const credId = credCrea.json().pratica.id;
+  const credAziendaVede = await req('GET', '/api/app/gestione/crediti', null, loginForma.json().token);
+  assert(credAziendaVede.status === 200 && (credAziendaVede.json().miei || []).some((p) => p.id === credId),
+    'crediti: la pratica compare nella dashboard dell\u2019azienda cedente');
+  const credDelibera = credCrea.json().pratica.voci.some((v) => v.codice === 'sb-delibera')
+    && credCrea.json().pratica.voci.some((v) => v.codice === 'sb-ape-ante');
+  assert(credDelibera, 'crediti: condizioni del template applicate (multiutenza + ecobonus)');
+  const credAssocAzienda = await req('POST', '/api/app/gestione/crediti/' + credId + '/voci/sb-visura-pre/associa',
+    { spedizioneId: spedApiId, fileId: spedApiReg.json().file.id }, loginForma.json().token);
+  assert(credAssocAzienda.status === 403, 'crediti: l\u2019azienda non puo\u2019 associare documenti alla checklist');
+  const credEsitoNoFile = await req('POST', '/api/app/gestione/crediti/' + credId + '/voci/sb-ape-ante',
+    { esito: 'ok' }, tok);
+  assert(credEsitoNoFile.status === 400, 'crediti: esito ok senza documento certificato rifiutato');
+  const credAssoc = await req('POST', '/api/app/gestione/crediti/' + credId + '/voci/sb-visura-pre/associa',
+    { spedizioneId: spedApiId, fileId: spedApiReg.json().file.id }, tok);
+  const voceAssoc = credAssoc.status === 200 ? credAssoc.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre') : null;
+  assert(credAssoc.status === 200 && voceAssoc && voceAssoc.stato === 'caricata'
+    && voceAssoc.files[0].sha256 === require('crypto').createHash('sha256').update(corpoA).digest('hex'),
+    'crediti: file della spedizione certificata associato con sha256 e cid');
+  const credEsitoOk = await req('POST', '/api/app/gestione/crediti/' + credId + '/voci/sb-visura-pre',
+    { esito: 'ok' }, tok);
+  const voceOk = credEsitoOk.status === 200 ? credEsitoOk.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre') : null;
+  assert(credEsitoOk.status === 200 && voceOk.stato === 'certificata' && credEsitoOk.json().pratica.completezza > 0,
+    'crediti: esito ok certifica la voce e alza la completezza');
+  const credProntaNegata = await req('POST', '/api/app/gestione/crediti/' + credId,
+    { stato: 'pronta' }, tok);
+  assert(credProntaNegata.status === 400, 'crediti: pratica incompleta non puo\u2019 essere marcata pronta');
+  const kycAzienda = await req('GET', '/api/app/gestione/crediti-cedente', null, loginForma.json().token);
+  assert(kycAzienda.status === 200 && kycAzienda.json().scheda.voci.length >= 15
+    && kycAzienda.json().scheda.voci.every((v) => v.titolo),
+    'crediti: l\u2019azienda vede la sua scheda KYC con le voci del template');
+  const kycOp = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent(partnerId), null, tok);
+  assert(kycOp.status === 200 && kycOp.json().scheda.tenant === partnerId,
+    'crediti: l\u2019operatore legge il KYC del cedente (?tenant=)');
+  const kycVoceAzienda = await req('POST', '/api/app/gestione/crediti-cedente/kyc-visura',
+    { tenant: partnerId, file: { spedizioneId: spedApiId, fileId: spedApiReg.json().file.id } }, loginForma.json().token);
+  assert(kycVoceAzienda.status === 403, 'crediti: l\u2019azienda non puo\u2019 modificare il KYC');
+  const kycVoceOp = await req('POST', '/api/app/gestione/crediti-cedente/kyc-visura',
+    { tenant: partnerId, file: { spedizioneId: spedApiId, fileId: spedApiReg.json().file.id } }, tok);
+  const kycVisura = kycVoceOp.status === 200 ? kycVoceOp.json().scheda.voci.find((v) => v.codice === 'kyc-visura') : null;
+  assert(kycVoceOp.status === 200 && kycVisura && kycVisura.stato === 'caricata' && kycVisura.scadeIl,
+    'crediti: voce KYC con documento certificato e scadenza a 90 giorni');
+  const credReport = await req('POST', '/api/app/gestione/crediti/' + credId + '/report', {}, tok);
+  const credReportBuf = credReport.status === 200 && credReport.json().reportPdf ? Buffer.from(credReport.json().reportPdf, 'base64') : null;
+  assert(credReport.status === 200 && credReportBuf && credReportBuf.subarray(0, 5).toString() === '%PDF-'
+    && credReport.json().reportCid && credReport.json().pratica.reportCid === credReport.json().reportCid,
+    'crediti: report di due diligence generato e certificato come lotto (cid)');
+  const credReportAzienda = await req('GET', '/api/app/gestione/crediti/' + credId + '/report', null, loginForma.json().token);
+  assert(credReportAzienda.status === 200 && credReportAzienda.buf.subarray(0, 5).toString() === '%PDF-',
+    'crediti: l\u2019azienda scarica il report della sua pratica');
+  const credVerifica = await req('GET', '/api/verifica/' + credReport.json().reportCid);
+  assert(credVerifica.status === 200 && credVerifica.json().ok,
+    'crediti: il report certificato si verifica pubblicamente col cid');
+  const credElimAzienda = await req('DELETE', '/api/app/gestione/crediti/' + credId, null, loginForma.json().token);
+  assert(credElimAzienda.status === 403, 'crediti: l\u2019azienda non puo\u2019 eliminare la pratica');
+  const credElim = await req('DELETE', '/api/app/gestione/crediti/' + credId, null, tok);
+  assert(credElim.status === 200 && credElim.json().ok, 'crediti: l\u2019operatore elimina la pratica');
+  const credDopo = await req('GET', '/api/app/gestione/crediti', null, loginForma.json().token);
+  assert(credDopo.status === 200 && !(credDopo.json().miei || []).some((p) => p.id === credId),
+    'crediti: dopo l\u2019eliminazione la pratica non compare piu\u2019');
+
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
   const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);
