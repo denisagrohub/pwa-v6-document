@@ -3395,6 +3395,57 @@ console.log('\n[39f] V6crediti: tabella norme, prezzi di mercato, KYC famiglia F
     'crediti OCR: parser legge euro, migliaia senza decimali e anno con prefisso «anno»');
 })();
 
+/* ---------- 39g. V6crediti fase 5: auto-conferma e riconferma ---------- */
+
+console.log('\n[39g] V6crediti: il sistema compila gli esiti, l\u2019operatore riconferma');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const tempo = 1760000000000;
+  const storeAu = creditiMod.createCreditiStore({
+    spedizioni: { mio: (id, tenant) => (id === 'spA' && tenant === 'tAuto')
+      ? { id: 'spA', tenant: 'tAuto', cid: 'V6X-AUTO', nome: 'Pacchetto auto', files: [
+        { id: 'a1', nome: 'visura-camerale.pdf', sha256: '1'.repeat(64), dimensione: 10 },
+        { id: 'a2', nome: 'fatture-lavori.pdf', sha256: '2'.repeat(64), dimensione: 20 },
+        { id: 'a3', nome: 'durc-rossi.pdf', sha256: '3'.repeat(64), dimensione: 30 }] }
+      : null },
+    clock: () => tempo
+  });
+
+  const pAuto = storeAu.creaPratica({ tenant: 'tAuto', azienda: 'Auto S.r.l.', tipologia: 'superbonus110', etichetta: 'Auto flusso', multiutenza: false });
+  ok(pAuto.ok === true, 'crediti auto: pratica di prova creata');
+  const pid = pAuto.pratica.id;
+  ok(storeAu.associaFile(pid, 'tAuto', 'sb-visura-pre', { spedizioneId: 'spA', fileId: 'a1' }).ok === true, 'crediti auto: visura associata');
+  ok(storeAu.associaFile(pid, 'tAuto', 'sb-fatture', { spedizioneId: 'spA', fileId: 'a2' }).ok === true, 'crediti auto: fatture associate');
+  ok(storeAu.voceCedente('tAuto', 'kyc-durc', { file: { spedizioneId: 'spA', fileId: 'a3' } }).ok === true, 'crediti auto: DURC associato al KYC del cedente');
+
+  /* La fattura ha una verifica del contenuto non superata: resta all'operatore */
+  storeAu.registraVerifica('tAuto', 'spA', 'a2', { esito: 'avviso', aziendaTrovata: false, controlli: [{ id: 'azienda', esito: 'avviso', dettaglio: 'x' }], date: [], verificatoAt: 'x' });
+
+  const auto1 = storeAu.autoConferma('tAuto');
+  ok(auto1.ok === true && auto1.auto === 2 && auto1.ritenuti === 1, 'crediti auto: il sistema compila le voci riconosciute (2) e ritiene quella con verifica non superata (1)');
+  const vVis = storeAu.listaPratiche('tAuto').find((x) => x.id === pid).voci.find((v) => v.codice === 'sb-visura-pre');
+  ok(vVis.esito === 'ok' && vVis.stato === 'certificata' && vVis.esitoAuto === true && vVis.esitoAutoAt === tempo, 'crediti auto: la voce riconosciuta e compilata a "ok" col segno automatico');
+  const vFat = storeAu.listaPratiche('tAuto').find((x) => x.id === pid).voci.find((v) => v.codice === 'sb-fatture');
+  ok(vFat.esito === '' && vFat.stato === 'caricata' && auto1.quadro.pratiche[0].attesa.includes('sb-fatture'), 'crediti auto: la voce con contenuto non verificato resta all\u2019operatore ed e nel quadro');
+  const vKyc = storeAu.schedaCedente('tAuto').scheda.voci.find((v) => v.codice === 'kyc-durc');
+  ok(vKyc.esito === 'ok' && vKyc.esitoAuto === true, 'crediti auto: anche il KYC del cedente viene compilato in automatico');
+
+  /* L'esito impostato a mano e' una riconferma: sostituisce il segno auto */
+  storeAu.impostaVoce(pid, 'tAuto', 'sb-visura-pre', { esito: 'da-approfondire', note: 'controllo a occhio' });
+  const vMan = storeAu.listaPratiche('tAuto').find((x) => x.id === pid).voci.find((v) => v.codice === 'sb-visura-pre');
+  ok(vMan.esitoAuto === false && vMan.riconfermatoAt === tempo, 'crediti auto: l\u2019esito manuale sostituisce il segno automatico ed e tracciato');
+
+  /* Riconferma in blocco: le voci auto tornano firmate dall'operatore */
+  const ricErr = storeAu.riconfermaTutto('');
+  ok(ricErr.ok === false, 'crediti riconferma: senza tenant rifiutata');
+  const ric = storeAu.riconfermaTutto('tAuto');
+  ok(ric.ok === true && ric.riconfermate === 1, 'crediti riconferma: in un colpo solo le voci auto rimaste (il DURC) passano all\u2019operatore');
+  const vKyc2 = storeAu.schedaCedente('tAuto').scheda.voci.find((v) => v.codice === 'kyc-durc');
+  ok(vKyc2.esito === 'ok' && vKyc2.esitoAuto === false && vKyc2.riconfermatoAt === tempo, 'crediti riconferma: la voce riconfermata mantiene l\u2019esito con la firma umana');
+  const ric2 = storeAu.riconfermaTutto('tAuto');
+  ok(ric2.ok === true && ric2.riconfermate === 0, 'crediti riconferma: riconfermare due volte non fa nulla la seconda');
+})();
+
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
 
 console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');

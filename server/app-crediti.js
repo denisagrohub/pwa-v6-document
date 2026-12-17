@@ -750,6 +750,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       v.esito = patch.esito;
       if (patch.esito === 'ok') v.stato = 'certificata';
       else if (patch.esito && v.stato === 'certificata') v.stato = 'caricata';
+      /* Un esito impostato a mano e' una riconferma (o una correzione):
+       * sostituisce il segno automatico lasciato dall'analisi. */
+      v.esitoAuto = false;
+      v.riconfermatoAt = now();
     }
     if (patch.note !== undefined) v.note = pulisci(patch.note, 300) || null;
     v.aggiornataAt = now();
@@ -906,6 +910,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       v.esito = patch.esito;
       if (patch.esito === 'ok') v.stato = 'certificata';
       else if (patch.esito && v.stato === 'certificata') v.stato = 'caricata';
+      v.esitoAuto = false;
+      v.riconfermatoAt = now();
     }
     if (patch && patch.note !== undefined) v.note = pulisci(patch.note, 300) || null;
     v.aggiornataAt = now();
@@ -945,6 +951,73 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     }
     const dopo = mio(id, tenant);
     return { ok: true, confermate, pratica: view(dopo) };
+  }
+
+  /* ── Auto-conferma e riconferma ───────────────────────────
+   * Il flusso e' invertito: al posto di proporre e attendere, il sistema
+   * COMPILA da solo gli esiti di tutto cio' che riconosce (documento
+   * arrivato e, quando l'OCR e' attivo, contenuto verificato), marcando
+   * le voci come "auto". L'operatore non conferma piu' una a una: da
+   * console riconferma (o corregge) in un colpo solo cio' che la macchina
+   * ha pre-compilato. La proposta la fa la macchina, la responsabilita'
+   * resta a una persona: nel report e in audit si vede sempre chi ha
+   * firmato l'esito. Le voci il cui contenuto non passa la verifica OCR
+   * restano all'operatore, che deve guardarle. */
+  function voceVerificataOk(v) {
+    const verifiche = (v.files || []).map((f) => f.verifica).filter(Boolean);
+    return !verifiche.length || verifiche.every((x) => x.esito === 'ok');
+  }
+
+  function autoConferma(tenant) {
+    if (!tenant) return { ok: false, error: 'Tenant mancante' };
+    let auto = 0, ritenuti = 0;
+    const quadro = { kyc: { auto: [], attesa: [] }, pratiche: [] };
+    const esamina = (v, dove) => {
+      if (!(v.files || []).length || v.esito) return;
+      if (!voceVerificataOk(v)) { ritenuti++; dove.attesa.push(v.codice); return; }
+      v.esito = 'ok';
+      v.stato = 'certificata';
+      v.esitoAuto = true;
+      v.esitoAutoAt = now();
+      auto++;
+      dove.auto.push(v.codice);
+    };
+    const s = scheda(tenant);
+    for (const v of s.voci) esamina(v, quadro.kyc);
+    for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+      const checklist = template(p.tipologia) ? template(p.tipologia).checklist : [];
+      const dove = { pratica: p.codice, etichetta: p.etichetta, auto: [], attesa: [] };
+      for (const v of p.voci) {
+        const item = checklist.find((c) => c.codice === v.codice);
+        if (item && !voceAttiva(item, p)) continue;
+        esamina(v, dove);
+      }
+      p.aggiornataAt = now();
+      if (dove.auto.length || dove.attesa.length) quadro.pratiche.push(dove);
+    }
+    if (auto) s.aggiornataAt = now();
+    return { ok: true, auto, ritenuti, quadro };
+  }
+
+  function riconfermaTutto(tenant) {
+    if (!tenant) return { ok: false, error: 'Tenant mancante' };
+    const s = scheda(tenant);
+    let riconfermate = 0;
+    const marchia = (v) => {
+      if (!v.esitoAuto) return;
+      v.esitoAuto = false;
+      v.riconfermatoAt = now();
+      v.aggiornataAt = now();
+      riconfermate++;
+    };
+    for (const v of s.voci) marchia(v);
+    for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+      let toccata = false;
+      for (const v of p.voci) { if (v.esitoAuto) toccata = true; marchia(v); }
+      if (toccata) p.aggiornataAt = now();
+    }
+    s.aggiornataAt = now();
+    return { ok: true, riconfermate, scheda: viewScheda(s) };
   }
 
   function registraVerifica(tenant, spedizioneId, fileId, verifica) {
@@ -1010,12 +1083,19 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     };
     const v = p.voci.find((x) => x.codice === item.codice);
     const files = ((v && v.files) || []).map((f) => f.nome + ' (SHA-256 ' + String(f.sha256).slice(0, 16) + '\u2026' + (f.cid ? ', cert. ' + f.cid : '') + ')').join('; ');
+    /* Esito compilato dalla macchina e non ancora riconfermato: nel report
+     * si legge subito che la firma umana non e' ancora passata di li'. */
+    const auto = !!(v && v.esitoAuto);
+    const stato = v && v.stato === 'certificata' && auto
+      ? 'certificata automaticamente, in attesa di riconferma'
+      : (STATO_LABEL[v ? v.stato : 'mancante'] || ('stato: ' + (v ? v.stato : 'mancante')));
     return {
       item,
       v: v || { stato: 'mancante', esito: '', files: [] },
-      stato: STATO_LABEL[v ? v.stato : 'mancante'] || ('stato: ' + (v ? v.stato : 'mancante')),
+      stato,
       files,
       esito: v && v.esito ? v.esito : '',
+      esitoAuto: auto,
       note: v && v.note ? v.note : ''
     };
   }
@@ -1032,6 +1112,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const page = L.doc.addPage([AL, AH]);
     const COL = {
       ok: { color: L.rgb(0.13, 0.55, 0.30), op: 0.20, label: 'OK', azione: 'cedibile' },
+      auto: { color: L.rgb(0.13, 0.55, 0.30), op: 0.10, label: 'AUTO', azione: 'riconferma o correggi' },
       conferma: { color: L.rgb(0.95, 0.72, 0.15), op: 0.24, label: 'DA CONFERMARE', azione: 'conferma l\u2019esito' },
       difetto: { color: L.rgb(0.90, 0.45, 0.10), op: 0.26, label: 'DIFETTOSO', azione: 'rigenera o approfondisci' },
       manca: { color: L.rgb(0.80, 0.15, 0.15), op: 0.20, label: 'MANCA', azione: 'recupera dal cedente' },
@@ -1040,7 +1121,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const colVoce = (item, v) => {
       if (v.esito === 'bloccante') return COL.difetto;
       if (v.esito === 'da-approfondire') return COL.difetto;
-      if (v.esito === 'ok' && v.stato === 'certificata') return COL.ok;
+      if (v.esito === 'ok' && v.stato === 'certificata') return v.esitoAuto ? COL.auto : COL.ok;
       if ((v.files || []).length) return COL.conferma;
       if (item.obbligatoria) return COL.manca;
       return COL.facoltativa;
@@ -1049,7 +1130,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     page.drawText(L.pulito('ALLEGATO \u2014 TABELLA DOCUMENTI (A3)'), { x: MX, y: AH - 46, size: 14, font: L.bold, color: L.NAVY });
     page.drawText(L.pulito(p.codice + ' \u2014 ' + p.etichetta + ' \u2014 ' + p.azienda + ' \u2014 esito del credito: ' + (val.esitoCredito.esito || 'incompleto').toUpperCase() + ' \u2014 completezza ' + val.completezza + '%'), { x: MX, y: AH - 62, size: 9, color: L.MUTED });
     let lx = MX;
-    for (const k of ['ok', 'conferma', 'difetto', 'manca', 'facoltativa']) {
+    for (const k of ['ok', 'auto', 'conferma', 'difetto', 'manca', 'facoltativa']) {
       const c = COL[k];
       page.drawRectangle({ x: lx, y: AH - 82, width: 12, height: 12, color: c.color, opacity: c.op, borderWidth: 0.5, borderColor: L.LINE });
       page.drawText(c.label, { x: lx + 16, y: AH - 81, size: 7.5, color: L.INK });
@@ -1079,9 +1160,9 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       y -= alt + 2;
       if (y < 40) break;
     }
-    const conta = { ok: 0, conferma: 0, difetto: 0, manca: 0, facoltativa: 0 };
-    for (const { item, r } of righe) conta[colVoce(item, r.v) === COL.ok ? 'ok' : colVoce(item, r.v) === COL.conferma ? 'conferma' : colVoce(item, r.v) === COL.difetto ? 'difetto' : colVoce(item, r.v) === COL.manca ? 'manca' : 'facoltativa']++;
-    page.drawText(L.pulito('Riepilogo: ' + COL.ok.label + ' ' + conta.ok + ' \u2022 ' + COL.conferma.label + ' ' + conta.conferma + ' \u2022 ' + COL.difetto.label + ' ' + conta.difetto + ' \u2022 ' + COL.manca.label + ' ' + conta.manca + ' \u2022 ' + COL.facoltativa.label + ' ' + conta.facoltativa + '   \u2014   le famiglie A\u2013F senza righe verdi non passano la due diligence'), { x: MX, y: 12, size: 8, color: L.INK });
+    const conta = { ok: 0, auto: 0, conferma: 0, difetto: 0, manca: 0, facoltativa: 0 };
+    for (const { item, r } of righe) conta[colVoce(item, r.v) === COL.ok ? 'ok' : colVoce(item, r.v) === COL.auto ? 'auto' : colVoce(item, r.v) === COL.conferma ? 'conferma' : colVoce(item, r.v) === COL.difetto ? 'difetto' : colVoce(item, r.v) === COL.manca ? 'manca' : 'facoltativa']++;
+    page.drawText(L.pulito('Riepilogo: ' + COL.ok.label + ' ' + conta.ok + ' \u2022 ' + COL.auto.label + ' ' + conta.auto + ' \u2022 ' + COL.conferma.label + ' ' + conta.conferma + ' \u2022 ' + COL.difetto.label + ' ' + conta.difetto + ' \u2022 ' + COL.manca.label + ' ' + conta.manca + ' \u2022 ' + COL.facoltativa.label + ' ' + conta.facoltativa + '   \u2014   le famiglie A\u2013F senza righe verdi non passano la due diligence'), { x: MX, y: 12, size: 8, color: L.INK });
     return page;
   }
 
@@ -1742,7 +1823,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   return {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
-    schedaCedente, voceCedente, confermaTuttoCedente, portafoglio,
+    schedaCedente, voceCedente, confermaTuttoCedente, autoConferma, riconfermaTutto, portafoglio,
     parsaCassetto, riconciliaCassetto, confermaCassetto,
     creaLotto, listaLotti, lottoMio, lottoReportPdf, registraReportLotto, eliminaLotto,
     scadenzeRimedio, segnaAvvisoRimedio,

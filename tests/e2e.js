@@ -1022,6 +1022,22 @@ function assert(cond, msg) {
   const praticaDopoAnalisi = (await req('GET', '/api/app/gestione/crediti', null, tok)).json().registro.find((p) => p.id === pratCed.json().pratica.id);
   assert(praticaDopoAnalisi && praticaDopoAnalisi.reportCid && praticaDopoAnalisi.reportCid === analisiOp.json().analisi.report[0].reportCid,
     'crediti console: la bozza di report e\u2019 registrata sulla pratica');
+  /* Auto-conferma: il sistema compila gli esiti riconosciuti e li marca
+   * come automatici; l'operatore riconferma in un colpo solo. */
+  const voceAutoAnalisi = praticaDopoAnalisi.voci.find((v) => v.codice === 'sb-visura-pre');
+  assert(voceAutoAnalisi && voceAutoAnalisi.esito === 'ok' && voceAutoAnalisi.esitoAuto === true,
+    'crediti auto: dopo l\u2019analisi la voce riconosciuta e\u2019 compilata a "ok" col segno automatico');
+  const autoRiepilogo = analisiOp.json().analisi.auto;
+  assert(autoRiepilogo && autoRiepilogo.certificati >= 1,
+    'crediti auto: l\u2019analisi riporta il quadro degli esiti compilati in automatico');
+  const riconfAzienda = await req('POST', '/api/app/gestione/crediti-riconferma', { tenant: 'email:cedente@e2e.it' }, loginForma.json().token);
+  assert(riconfAzienda.status === 403, 'crediti auto: l\u2019azienda non riconferma (operativa dell\u2019operatore)');
+  const riconfOp = await req('POST', '/api/app/gestione/crediti-riconferma', { tenant: 'email:cedente@e2e.it' }, tok);
+  assert(riconfOp.status === 200 && riconfOp.json().ok && riconfOp.json().riconfermate >= 1,
+    'crediti auto: l\u2019operatore riconferma gli esiti compilati dal sistema in un colpo solo');
+  const voceRiconf = (await req('GET', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok)).json().pratica.voci.find((v) => v.codice === 'sb-visura-pre');
+  assert(voceRiconf && voceRiconf.esito === 'ok' && !voceRiconf.esitoAuto && voceRiconf.riconfermatoAt,
+    'crediti auto: la riconferma umana sostituisce il segno automatico (tracciata)');
   const pratCedAssoc = await req('POST', '/api/app/gestione/crediti/' + pratCed.json().pratica.id + '/voci/sb-visura-pre/associa',
     { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, tok);
   const voceCedAssoc = pratCedAssoc.json().pratica && pratCedAssoc.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre');
@@ -1068,9 +1084,9 @@ function assert(cond, msg) {
   const confKyc = await req('POST', '/api/app/gestione/crediti-cedenti/conferma', { tenant: 'email:cedente@e2e.it' }, tok);
   const kycDopoBatch = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
   const voceDurc = kycDopoBatch.json().scheda.voci.find((v) => v.codice === 'kyc-durc');
-  assert(confKyc.status === 200 && confKyc.json().ok && confKyc.json().confermate >= 1
-    && voceDurc && voceDurc.esito === 'ok' && voceDurc.stato === 'certificata',
-    'crediti batch: le proposte KYC (durc) passano a "ok" in un colpo solo');
+  assert(confKyc.status === 200 && confKyc.json().ok && confKyc.json().confermate === 0
+    && voceDurc && voceDurc.esito === 'ok' && voceDurc.stato === 'certificata' && voceDurc.esitoAuto === true,
+    'crediti auto: il DURC arriva gia\u2019 compilato dall\u2019analisi di chiusura (auto) e il batch non ha piu\u2019 nulla da confermare');
   const pratBatch = await req('POST', '/api/app/gestione/crediti',
     { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi batch', multiutenza: false }, tok);
   assert(pratBatch.status === 200, 'crediti batch: pratica di prova creata');
@@ -1085,13 +1101,14 @@ function assert(cond, msg) {
   assert(spedFatChiudi.status === 200 && (spedFatChiudi.json().analisi.associazioni || []).some((a) => a.voce === 'sb-fatture'),
     'crediti batch: le fatture vengono proposte sulla checklist della pratica');
   const dettaglioPrima = await req('GET', '/api/app/gestione/crediti/' + pratBatchId, null, tok);
-  assert(dettaglioPrima.status === 200 && (dettaglioPrima.json().pratica.inAttesa || []).includes('sb-fatture')
-    && dettaglioPrima.json().pratica.copertura >= 0,
-    'crediti lettura: il dettaglio distingue "in attesa di conferma" (documento arrivato) dai mancanti');
+  const voceFatBatch = dettaglioPrima.json().pratica.voci.find((v) => v.codice === 'sb-fatture');
+  assert(dettaglioPrima.status === 200 && voceFatBatch && voceFatBatch.esito === 'ok' && voceFatBatch.esitoAuto === true
+    && !(dettaglioPrima.json().pratica.inAttesa || []).includes('sb-fatture') && dettaglioPrima.json().pratica.copertura >= 0,
+    'crediti auto: le fatture arrivano gia\u2019 compilate in automatico, senza passare da "in attesa di conferma"');
   const confPratica = await req('POST', '/api/app/gestione/crediti/' + pratBatchId + '/conferma', {}, tok);
-  assert(confPratica.status === 200 && confPratica.json().ok && confPratica.json().confermate >= 1
+  assert(confPratica.status === 200 && confPratica.json().ok && confPratica.json().confermate === 0
     && confPratica.json().pratica.voci.find((v) => v.codice === 'sb-fatture').esito === 'ok',
-    'crediti batch: confermaTuttoPratica certifica le voci proposte');
+    'crediti auto: il batch non ha nulla da confermare perche\u2019 il sistema ha gia\u2019 compilato tutto');
   const pratBatchElim = await req('DELETE', '/api/app/gestione/crediti/' + pratBatchId, null, tok);
   assert(pratBatchElim.status === 200, 'crediti batch: pulizia pratica di prova');
 

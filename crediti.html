@@ -434,6 +434,10 @@
   /* ── Analisi automatica dei documenti ───────────────────────────────── */
   function descriviAnalisi(a) {
     var msg = a.associazioni.length + ' documenti in checklist, ' + a.kyc.length + ' nel KYC, ' + a.ambigui.length + ' da classificare a mano';
+    if (a.auto && (a.auto.certificati || a.auto.ritenuti)) {
+      msg += ' · 🤖 ' + a.auto.certificati + ' esiti compilati in automatico';
+      if (a.auto.ritenuti) msg += ', ' + a.auto.ritenuti + ' lasciati a te (contenuto non verificato)';
+    }
     if (a.report && a.report.length) msg += ', bozza report pronta per ' + a.report.length + ' ' + (a.report.length === 1 ? 'pratica' : 'pratiche');
     if (a.verifiche && a.verifiche.attiva && a.verifiche.esaminate) {
       msg += ' · 🧾 contenuto: ' + a.verifiche.ok + ' verificati, ' + a.verifiche.avvisi + ' da controllare';
@@ -448,9 +452,20 @@
     }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
       .then(function (r) {
         if (!r.ok) throw new Error(r.d.error || 'Analisi non riuscita');
-        stato('🔍 Analisi completata: ' + descriviAnalisi(r.d.analisi) + '. Controlla le voci e conferma gli esiti.');
+        stato('🔍 Analisi completata: ' + descriviAnalisi(r.d.analisi) + '. Il sistema ha compilato gli esiti: riconfermali o correggili.');
         return carica();
       }).catch(gestisci);
+  }
+  function riconfermaTenant(tenant, poi) {
+    return richiedi('/api/app/gestione/crediti-riconferma', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant: tenant })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Riconferma non riuscita');
+        stato('🤝 ' + r.d.riconfermate + ' esiti compilati dal sistema sono stati riconfermati.');
+        if (poi) poi();
+      });
   }
 
   /* ── Scheda KYC del cedente ─────────────────────────────────────────── */
@@ -469,6 +484,8 @@
               stato('✅ ' + r2.d.confermate + ' proposte confermate sul KYC del cedente.');
               carica().then(function () { apriCedente(tenant); });
             });
+        }, function () {
+          return riconfermaTenant(tenant, function () { carica().then(function () { apriCedente(tenant); }); });
         });
       }).catch(gestisci);
   }
@@ -485,7 +502,7 @@
   }
 
   /* ── Checklist generica (pratiche e KYC) ────────────────────────────── */
-  function apriChecklist(scheda, tenant, titolo, salvaVoce, confermaTutto) {
+  function apriChecklist(scheda, tenant, titolo, salvaVoce, confermaTutto, riconferma) {
     var wrap = $('lista-pratiche');
     var vecchio = $('checklist-box');
     if (vecchio) vecchio.remove();
@@ -494,12 +511,15 @@
     box.id = 'checklist-box';
     box.style.flexDirection = 'column';
     box.style.alignItems = 'stretch';
+    var autoDaRiconfermare = (scheda.voci || []).filter(function (v) { return v.esitoAuto; }).length;
     box.innerHTML = '<strong>' + esc(titolo) + ' · completezza ' + (scheda.completezza || 0) + '%' +
       (scheda.verificata ? ' · verificata ✅' : (scheda.mancanti ? ' · mancanti: ' + scheda.mancanti.length : '')) +
-      (scheda.bloccanti && scheda.bloccanti.length ? ' · ⛔ critiche aperte: ' + scheda.bloccanti.length : '') + '</strong>' +
+      (scheda.bloccanti && scheda.bloccanti.length ? ' · ⛔ critiche aperte: ' + scheda.bloccanti.length : '') +
+      (autoDaRiconfermare ? ' · 🤖 auto: ' + autoDaRiconfermare : '') + '</strong>' +
       '<div id="checklist-voci"></div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
       (confermaTutto ? '<button class="btn mini" id="checklist-conferma-tutto" type="button">✅✅ Conferma tutte le proposte</button>' : '') +
+      (riconferma && autoDaRiconfermare ? '<button class="btn mini" id="checklist-riconferma" type="button">🤝 Riconferma automatiche (' + autoDaRiconfermare + ')</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-esito" type="button">🎯 Esito: ' + esitoCreditoIcona(scheda.esitoCredito.esito) + '</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-quote" type="button">🧮 Quote</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-rimedio" type="button">🛠 Rimedio</button>' : '') +
@@ -519,6 +539,13 @@
         confermaTutto().catch(function (err) { gestisci(err); btnTutto.disabled = false; });
       });
     }
+    var btnRiconf = box.querySelector('#checklist-riconferma');
+    if (btnRiconf && riconferma) {
+      btnRiconf.addEventListener('click', function () {
+        btnRiconf.disabled = true;
+        riconferma().catch(function (err) { gestisci(err); btnRiconf.disabled = false; });
+      });
+    }
     var vociWrap = box.querySelector('#checklist-voci');
     (scheda.voci || []).forEach(function (voce) {
       vociWrap.appendChild(rigaVoce(voce, tenant, function (payload) {
@@ -536,7 +563,7 @@
     var dettagli = (voce.obbligatoria ? 'obbligatoria' : 'facoltativa') + (voce.critica ? ' · CRITICA' : '')
       + (voce.validitaGiorni ? ' · scade in ' + voce.validitaGiorni + ' giorni' : '')
       + ' · ' + statoIcona(voce.stato, voce.scaduta) + ' ' + voce.stato
-      + (voce.esito ? ' · ' + esitoIcona(voce.esito) + ' ' + voce.esito : '')
+      + (voce.esito ? ' · ' + esitoIcona(voce.esito) + ' ' + voce.esito + (voce.esitoAuto ? ' 🤖 (auto, da riconfermare)' : '') : '')
       + (files ? ' · 📎 ' + files : '')
       + (voce.note ? ' · ' + esc(voce.note) : '');
     riga.innerHTML = '<div class="principale"><strong>' + statoIcona(voce.stato, voce.scaduta) + ' ' + esc(voce.titolo) + '</strong>' +
@@ -1230,6 +1257,8 @@
             apriPratica(r2.d.pratica);
           }
         });
+    }, function () {
+      return riconfermaTenant(p.tenant, function () { carica().then(function () { apriPratica(p); }); });
     });
   }
   function salvaVocePratica(tenant, codice, payload) {
