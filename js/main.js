@@ -7,7 +7,7 @@ import { confirmSignature, downloadPdfs, nextQuestion, prevQuestion, sendEmail, 
 import { addContabEvent, contabRegisterImportRows, downloadContabIcs, downloadExpenseReport, exportAccountantZip, handleContabImport } from './contab-extra.js';
 import { addContabMovement, contabDownloadSeries, contabRequestForecast, contabSaveSettings, contabSeries, contabSettings, downloadContabReport, fillContabCats, handleContabFile, handleContabPhoto, renderContabForecast, sendContab } from './contab.js';
 import { addMagDdtRow, addMagItem, addMagMovement, addMagReservation, addMagWarehouse, applyMagScan, createDdt, downloadDdt, downloadMagForecast, downloadMargins, generateLabelsPdf, handleMagAttach, handleMagInvoiceImport, magSaveSettings, registerInvoiceLines, renderMagForecast, renderMagMovType, renderMagazzino, sendDdt, sendMargins, setMagWarehouse, startMagScan, stopMagScan } from './magazzino.js';
-import { applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, status, updatePwaManifest } from './core.js';
+import { $, applyLogo, applyTheme, applyThemeFromInputs, loadSettings, normalizeLogo, show, updatePwaManifest } from './core.js';
 import { dbDelete, dbPut } from './db.js';
 import { addPdfFiles, applySettingsFromForm, renderHome, renderServices, renderSettings, testApi } from './services.js';
 import { loginGestione, logoutGestione, refreshGestione, renderGestione, salvaProfessionista, setGestTab, uploadModello } from './gestione.js';

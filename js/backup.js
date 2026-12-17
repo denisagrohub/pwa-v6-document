@@ -3,7 +3,7 @@
 import { renderArchive } from './compilatore.js';
 import { CONTAB_EVENTS_KEY } from './contab-extra.js';
 import { CONTAB_KEY, movAll, renderMovements } from './contab.js';
-import { applyLogo, applyTheme, bytesToB64, hideLoader, loadSettings, showLoader, status } from './core.js';
+import { $, applyLogo, applyTheme, bytesToB64, hideLoader, loadSettings, showLoader, status } from './core.js';
 import { ARCHIVE, COMPANY, DDTS, ITEMS, MOVEMENTS, PARTIES, RESERVATIONS, STOCK_MOVES, STORE, archiveAll, archivePut, coGet, ddtAll, dbAll, dbPut, itemAll, openDb, partAll, resAll, smAll, storePut } from './db.js';
 import { renderServices, renderSettings } from './services.js';
 import { MAG_KEY, renderMagazzino } from './magazzino.js';

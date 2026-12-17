@@ -2,7 +2,7 @@
 
 import { mkAnalisiBtn, sanitizePdfText, wrapPdfText } from './analisi.js';
 import { renderArchive } from './compilatore.js';
-import { apiBase, bytesToB64, hideLoader, loadPdfLib, otsStamp, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, wakeServer } from './core.js';
+import { $, apiBase, bytesToB64, hideLoader, loadPdfLib, otsStamp, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, wakeServer } from './core.js';
 import { archiveAdd, archivePut } from './db.js';
 
 /* ---------- business plan / project finance ---------- */
@@ -399,7 +399,6 @@ async function generateBpReport() {
   const doc = await lib.PDFDocument.create();
   const font = await doc.embedFont(lib.StandardFonts.Helvetica);
   const bold = await doc.embedFont(lib.StandardFonts.HelveticaBold);
-  const indigo = lib.rgb(0.263, 0.22, 0.792);
   const indigoDark = lib.rgb(0.192, 0.18, 0.506);
   const gold = lib.rgb(0.831, 0.686, 0.216);
   const dark = lib.rgb(0.12, 0.12, 0.2);
@@ -422,7 +421,7 @@ async function generateBpReport() {
 
   const v = bpVerdict(bp, res);
   need(40);
-  line(v.label.replace(/[\u2705\ud83c\udf01\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/g, '').trim(), M, y, 15, bold, v.key === 'critico' ? lib.rgb(0.75, 0.15, 0.15) : v.key === 'osservazione' ? lib.rgb(0.6, 0.47, 0.09) : indigoDark);
+  line(v.label.replace(/[\u2705\ud83c\udf01\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/gu, '').trim(), M, y, 15, bold, v.key === 'critico' ? lib.rgb(0.75, 0.15, 0.15) : v.key === 'osservazione' ? lib.rgb(0.6, 0.47, 0.09) : indigoDark);
   y -= 16;
   for (const ln of wrapPdfText(sanitizePdfText(v.text), font, 9, W - M * 2)) { line(ln, M, y, 9, font, grey); y -= 12; }
   y -= 8;
@@ -482,7 +481,7 @@ async function generateBpReport() {
   line('Consigli del piano', M, y, 13, bold, indigoDark);
   y -= 18;
   for (const a of bpAdvice(bp, res)) {
-    for (const ln of wrapPdfText(sanitizePdfText(a.replace(/[\u2705\ud83c\udf01\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/g, '').trim()), font, 9, W - M * 2 - 10)) {
+    for (const ln of wrapPdfText(sanitizePdfText(a.replace(/[\u2705\ud83c\udf01\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/gu, '').trim()), font, 9, W - M * 2 - 10)) {
       need(16);
       line('\u2022 ' + ln, M + 4, y, 9, font, dark);
       y -= 12;

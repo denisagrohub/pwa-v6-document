@@ -4,10 +4,10 @@ import { renderArchive } from './compilatore.js';
 import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
 import { parseFatturaPA } from './contab-extra.js';
-import { contabDownscaleImage, contabSettings, movAdd } from './contab.js';
+import { contabDownscaleImage, movAdd } from './contab.js';
 import { fillPartyDatalists, prefillCompanyFields } from './profile.js';
-import { archiveAdd, archivePut, ddtAdd, ddtAll, itemAdd, itemAll, itemDelete, itemPut, resAdd, resAll, resDelete, smAdd, smAll, smDelete } from './db.js';
-import { $, JSBARCODE_ALL_URL, JSBARCODE_URL, ZXING_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
+import { archiveAdd, archivePut, ddtAdd, ddtAll, ddtDelete, itemAdd, itemAll, itemDelete, itemPut, resAdd, resAll, resDelete, smAdd, smAll, smDelete } from './db.js';
+import { $, JSBARCODE_ALL_URL, ZXING_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 
 /* ---------- impostazioni ---------- */
 
@@ -413,7 +413,6 @@ async function addMagMovement() {
   if (magAttach) rec.attach = magAttach;
   await smAdd(rec);
   if (type === 'carico' && $('mag-mov-contab').checked) {
-    const cs = contabSettings();
     const amount = (rec.unitCost !== undefined ? rec.unitCost : item.cost || 0) * rec.qty;
     if (amount > 0) {
       await movAdd({ date, kind: 'out', category: 'Materia prima', amount, vatPct: 22, desc: 'Carico magazzino \u2014 ' + item.name + ' x ' + fmtNum(rec.qty, 2) + ' ' + (item.uom || 'pz') });
@@ -442,7 +441,6 @@ async function renderMagazzino() {
   const [items, moves, ddts, reservations] = await Promise.all([itemAll(), smAll(), ddtAll(), resAll()]);
   magCache = { items, moves, ddts, reservations };
   fillItemSelects(items);
-  fillResSelect(items);
   renderMagItems(items);
   renderMagStock(items, moves);
   renderMagMoves(moves, items);
@@ -767,6 +765,7 @@ async function createDdt() {
 /* ---------- PDF DDT ---------- */
 
 async function generateDdtPdf(ddt) {
+  const s = magSettings();
   await loadPdfLib();
   const lib = window.PDFLib;
   const W = 595.28, H = 841.89, M = 48;
@@ -1068,7 +1067,7 @@ async function startMagScan() {
 
 function stopMagScan() {
   if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
-  if (scanReader) { try { scanReader.reset(); } catch (_) {} scanReader = null; }
+  if (scanReader) { try { scanReader.reset(); } catch (_) { /* lettore già rilasciato */ } scanReader = null; }
   if (scanStream) { for (const t of scanStream.getTracks()) t.stop(); scanStream = null; }
   const video = $('mag-scan-video');
   if (video) { video.srcObject = null; video.classList.add('hidden'); }
@@ -1395,7 +1394,7 @@ async function generateLabelsPdf() {
     const mx = 14, my = 14;
     const lw = (W - mx * 2) / cols, lh = (H - my * 2) / rows;
     let page = null;
-    const total = labels.reduce((acc, lb) => acc + copies, 0);
+    const total = labels.length * copies;
     for (let n = 0; n < total; n++) {
       const pos = n % (cols * rows);
       if (pos === 0) {
