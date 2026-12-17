@@ -130,6 +130,16 @@ const TEMPLATES = {
     perimetro: 'crediti gia\u2019 riconosciuti (protocollati/liquidati)',
     sottotipologie: ['ecobonus', 'sismabonus', 'barriere', 'fotovoltaico'],
     campi: ['sottotipologia', 'annoCredito', 'multiutenza'],
+    fiscale: {
+      imposta: 'edilizia',
+      cedibilita: 'condizionata',
+      condizione: 'Cessione ammessa solo dopo il visto di conformita\u2019 e le comunicazioni previste',
+      uso: 'Compensazione con imposte diverse da IVA, a quote annuali',
+      imposteCompensabili: ['ires', 'irap', 'irpef'],
+      codiciTributo: ['4125'],
+      fonte: 'Art. 119 DL 34/2020; art. 121 ss. L. 114/2020',
+      nota: 'Cedibilita\u2019 condizionata: il lotto richiede la checklist completa e il visto di conformita\u2019'
+    },
     checklist: [
       { codice: 'sb-titolo-edilizio', titolo: 'Titolo abilitativo edilizio (CILA-Superbonus, SCIA, PdC o altra pratica edilizia)', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: true },
       { codice: 'sb-dich-notoria', titolo: 'Dichiarazione sostitutiva dell\u2019atto di notoriet\u00e0 (data inizio lavori e descrizione intervento)', sezione: 'Edilizia e tecnica', obbligatoria: false },
@@ -200,6 +210,16 @@ const TEMPLATES = {
     perimetro: 'crediti cedibili ex art. 58 L. 111/2023: recupero patrimonio edilizio, barriere architettoniche, riqualificazione energetica',
     sottotipologie: ['recupero-patrimonio', 'barriere', 'riqualificazione-energetica'],
     campi: ['sottotipologia', 'annoCredito'],
+    fiscale: {
+      imposta: 'iva',
+      cedibilita: 'piena',
+      condizione: null,
+      uso: 'Compensazione IVA (sezione 155 DPR 542/1999) o cessione ex art. 58 L. 111/2023',
+      imposteCompensabili: ['iva'],
+      codiciTributo: ['6099', '6199'],
+      fonte: 'Art. 58 L. 111/2023',
+      nota: 'Credito cedibile: la catena di cessioni va documentata (voce contratto-cessione)'
+    },
     checklist: [
       { codice: 'iva-opzione-ae', titolo: 'Comunicazione di opzione cessione con ricevuta e protocollo Agenzia delle Entrate', sezione: 'Fiscale', obbligatoria: true, critica: true },
       { codice: 'iva-evidenza-credito', titolo: 'Evidenza del credito: denuncia o liquidazione crediti d\u2019imposta, estratto cassetto fiscale', sezione: 'Fiscale', obbligatoria: true, critica: true },
@@ -238,6 +258,16 @@ const TEMPLATES = {
     perimetro: 'crediti d\u2019imposta per investimenti in beni strumentali 4.0 condizionati alla riduzione dei consumi energetici',
     sottotipologie: ['beni-materiali', 'software-sistemi-digitali'],
     campi: ['sottotipologia', 'annoCredito'],
+    fiscale: {
+      imposta: 'ires-irap',
+      cedibilita: 'nessuna',
+      condizione: null,
+      uso: 'Compensazione IRES e IRAP a quote annuali (3 quote) dall\u2019anno di interconnessione',
+      imposteCompensabili: ['ires', 'irap'],
+      codiciTributo: [],
+      fonte: 'Art. 1, commi 2-9, L. 213/2023 (Bilancio 2024); FAQ MIMIT Transizione 5.0',
+      nota: 'Credito NON cedibile: si usa in compensazione dal beneficiario; codice tributo da verificare alla proposta'
+    },
     checklist: [
       { codice: 'i5-accesso-beneficio', titolo: 'Comunicazione di accesso al beneficio (Portale Impresa in un Giorno) con ricevuta', sezione: 'Fiscale', obbligatoria: true, critica: true },
       { codice: 'i5-evidenza-credito', titolo: 'Evidenza del credito: denuncia o liquidazione crediti d\u2019imposta, estratto cassetto', sezione: 'Fiscale', obbligatoria: true, critica: true },
@@ -279,6 +309,13 @@ const STATI_PRATICA = ['raccolta', 'in-verifica', 'pronta', 'scartata'];
  * tra checklist documentale, cassetto fiscale delle quote e rimedio
  * scaduto. L'operatore puo' sempre correggerlo (override, tracciato). */
 const ESITI_CREDITO = ['completo', 'incompleto', 'da-rigenerare', 'da-depurare', 'non-depurabile'];
+/* ── Cedibilita' del credito: dato NORMATIVO, non commerciale ──────────
+ * Il profilo fiscale della tipologia (fiscale.cedibilita') decide se il
+ * credito puo' finire in un lotto: piena (IVA ex art. 58), condizionata
+ * (edilizi col visto), nessuna (Transizione 5.0). «da-verificare» e' il
+ * default fail-closed per le tipologie non censite: prima il profilo,
+ * poi il lotto. Le proposte del motore V6norme&circolari arrivano qui. */
+const CEDIBILITA = ['piena', 'condizionata', 'nessuna', 'da-verificare'];
 const GRAVITA_CREDITO = { completo: 0, incompleto: 1, 'da-rigenerare': 2, 'da-depurare': 3, 'non-depurabile': 4 };
 
 /* ── Tabella delle norme (aliquote, massimali, quote annue) ──
@@ -293,7 +330,10 @@ const NORME_DEFAULT = [
   { id: 'quote-2023', tema: 'quote', anno: 2023, valore: 4, fonte: 'Art. 119 comma 5 DL 34/2020', nota: '4 quote annuali di pari importo per le spese sostenute dal 2022' },
   { id: 'quote-2024', tema: 'quote', anno: 2024, valore: 4, fonte: 'Art. 119 comma 5 DL 34/2020', nota: '4 quote annuali di pari importo' },
   { id: 'quote-2025', tema: 'quote', anno: 2025, valore: 4, fonte: 'Art. 119 comma 5 DL 34/2020', nota: '4 quote annuali di pari importo' },
-  { id: 'massimale-superbonus', tema: 'massimale', anno: null, valore: 96000, fonte: 'Art. 119 comma 2 DL 34/2020 e DM 327/2022', nota: 'Spese agevolabili massime 96.000 \u20ac (48.000 x 2); il credito dipende dall\u2019aliquota applicata' }
+  { id: 'massimale-superbonus', tema: 'massimale', anno: null, valore: 96000, fonte: 'Art. 119 comma 2 DL 34/2020 e DM 327/2022', nota: 'Spese agevolabili massime 96.000 \u20ac (48.000 x 2); il credito dipende dall\u2019aliquota applicata' },
+  { id: 'cedibilita-iva', tema: 'cedibilita', anno: null, valore: 1, fonte: 'Art. 58 L. 111/2023', nota: 'Credito IVA ristrutturazioni: cedibile (1 = cedibile, 0 = non cedibile)' },
+  { id: 'cedibilita-5-0', tema: 'cedibilita', anno: null, valore: 0, fonte: 'Art. 1, commi 2-9, L. 213/2023 (Bilancio 2024); FAQ MIMIT Transizione 5.0', nota: 'Transizione 5.0: NON cedibile, compensazione IRES/IRAP a 3 quote dal beneficiario' },
+  { id: 'tetto-compensazione', tema: 'compensazione', anno: null, valore: 350000, fonte: 'Art. 17 DL 95/2012', nota: 'Compensazione orizzontale con crediti diversi da IVA: tetto 350.000 \u20ac per anno' }
 ];
 
 /* ── Comparabili di mercato (prezzi osservati di cessione) ──
@@ -361,6 +401,86 @@ function createCreditiStore({ clock, spedizioni } = {}) {
 
   function template(tipologia) {
     return TEMPLATES[String(tipologia || '')] || null;
+  }
+
+  /* ── Profilo fiscale della tipologia: cosa la NORMA permette ──────
+   * imposta di riferimento, cedibilita', come si usa il credito, con
+   * quali imposte si compensa, codici tributo, fonte. Default
+   * fail-closed: senza profilo censito il credito non va in lotto. */
+  function profiloFiscale(tipologia) {
+    const t = template(tipologia);
+    const f = t && t.fiscale;
+    if (!f) {
+      return { cedibilita: 'da-verificare', imposta: null, condizione: null, uso: null, imposteCompensabili: [], codiciTributo: [], fonte: null, nota: 'Profilo fiscale non censito: verifica la normativa prima di proporre il credito' };
+    }
+    return { imposta: f.imposta || null, cedibilita: CEDIBILITA.includes(f.cedibilita) ? f.cedibilita : 'da-verificare', condizione: f.condizione || null, uso: f.uso || null, imposteCompensabili: (f.imposteCompensabili || []).slice(), codiciTributo: (f.codiciTributo || []).slice(), fonte: f.fonte || null, nota: f.nota || null };
+  }
+
+  /* ── Piano di consumo assistito (fase 3) ─────────────────────────
+   * Per i crediti NON cedibili la due diligence non chiede «a chi vendo»
+   * ma «dove e quando lo consumo per farlo valere di piu'». Il piano
+   * propone: imposte ammesse, quote di consumo nel tempo (prima le piu'
+   * vicine a scadere), il tetto di legge sulla compensazione, l'effetto
+   * cassa anno per anno e gli avvisi su cio' che manca. Propone, non
+   * decide: il piano si firma come il resto. */
+  function pianoConsumo(p) {
+    const fis = profiloFiscale(p.tipologia);
+    const avvisi = [];
+    if (fis.cedibilita !== 'nessuna') return { applicabile: false, motivo: 'Il piano di consumo serve ai crediti non cedibili (cedibilita\u2019: ' + fis.cedibilita + ')' };
+    const quote = (p.quote || []).slice().sort((a, b) => a.anno - b.anno);
+    const nQuoteUso = 3;
+    const tettoNorma = normaDi('compensazione', null);
+    const tetto = tettoNorma ? { valore: tettoNorma.valore, fonte: tettoNorma.fonte } : null;
+    if (!quote.length) avvisi.push('Nessuna quota annuale definita: indica le quote nella pratica per pianificare il consumo');
+    if (!fis.codiciTributo.length) avvisi.push('Codice tributo da verificare col professionista prima del primo F24');
+    if (!fis.imposteCompensabili.length) avvisi.push('Imposte compensabili non censite nel profilo fiscale');
+    for (const q of quote) {
+      if (q.statoCassetto === 'sospeso' || q.statoCassetto === 'bloccato') avvisi.push('Quota ' + q.anno + ' con cassetto ' + q.statoCassetto + ': non compensare finche\u2019 non si sblocca');
+      if (q.statoCassetto === 'ceduto' || q.statoCassetto === 'utilizzato') avvisi.push('Quota ' + q.anno + ' gia\u2019 ' + q.statoCassetto + ': esclusa dal piano');
+    }
+    const quoteUtili = quote.filter((q) => q.statoCassetto !== 'ceduto' && q.statoCassetto !== 'utilizzato');
+    /* Ordine di consumo: prima le quote piu' vecchie (piu' vicine a
+     * scadere), ciascuna spalmata in quote di pari importo sugli anni
+     * successivi all'anno del credito. */
+    const righe = [];
+    for (const q of quoteUtili) {
+      const importoQuota = q.importoNominale != null ? q.importoNominale / nQuoteUso : null;
+      for (let i = 1; i <= nQuoteUso; i++) {
+        const annoUso = q.anno + i;
+        const riga = {
+          ordine: righe.length + 1,
+          quotaAnno: q.anno,
+          annoUso,
+          importo: importoQuota != null ? Math.round(importoQuota * 100) / 100 : null,
+          impostaSuggerita: fis.imposteCompensabili[0] || null,
+          avviso: null
+        };
+        if (importoQuota != null && tetto && riga.importo > tetto.valore) {
+          riga.avviso = 'La quota di consumo supera il tetto di compensazione: suddividila su piu\u2019 anni';
+        }
+        righe.push(riga);
+      }
+    }
+    const effettoCassa = {};
+    for (const r of righe) {
+      if (r.importo == null) continue;
+      effettoCassa[r.annoUso] = Math.round(((effettoCassa[r.annoUso] || 0) + r.importo) * 100) / 100;
+    }
+    return {
+      applicabile: true,
+      imposta: fis.imposta,
+      uso: fis.uso,
+      imposteCompensabili: fis.imposteCompensabili,
+      codiciTributo: fis.codiciTributo,
+      quotePerUso: nQuoteUso,
+      tetto,
+      righe,
+      effettoCassa,
+      totalePianificato: Math.round(Object.values(effettoCassa).reduce((a, b) => a + b, 0) * 100) / 100,
+      avvisi,
+      fonte: fis.fonte,
+      generatoAt: now()
+    };
   }
 
   function tipologie() {
@@ -560,6 +680,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       spedizioneId: p.spedizioneId,
       stato: p.stato,
       voci: p.voci,
+      fiscale: profiloFiscale(p.tipologia),
+      pianoConsumo: pianoConsumo(p),
       completezza: val.completezza,
       esitoCredito: val.esitoCredito,
       copertura: val.copertura,
@@ -906,8 +1028,13 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       perEsito[es].cedibile += imp.cedibile;
       perEsito[es].codici.push(p.codice);
     }
+    /* Strategia per pratica: la norma (profilo fiscale) separa i crediti
+     * che si cedono da quelli che si consumano in compensazione. Il
+     * vendibile esclude i non cedibili anche se la checklist e' completa. */
+    const strategia = { cessione: [], consumo: [] };
+    for (const p of lista) { strategia[profiloFiscale(p.tipologia).cedibilita === 'nessuna' ? 'consumo' : 'cessione'].push(p.codice); }
     const lotti = {
-      vendibile: perEsito.completo.codici,
+      vendibile: perEsito.completo.codici.filter((c) => strategia.cessione.includes(c)),
       rimedio: perEsito.incompleto.codici.concat(perEsito['da-rigenerare'].codici),
       depurare: perEsito['da-depurare'].codici,
       npl: perEsito['non-depurabile'].codici
@@ -927,6 +1054,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         crediti: lista.length,
         perEsito,
         lotti,
+        strategia,
         autoInAttesa: {
           totale: autoKyc + autoPratiche.reduce((acc, x) => acc + x.voci, 0),
           kyc: autoKyc,
@@ -1300,6 +1428,22 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     L.kv('Multiutenza', p.multiutenza ? 'si\u2019' : 'no');
     L.kv('Importo nominale', fmtEuro(imp.nominale), true);
     L.kv('Importo cedibile (richiesto)', fmtEuro(imp.cedibile), true);
+    /* La NORMA prima dell'esito: natura del credito (cedibile? come si
+     * usa?) con la fonte, cosi' l'acquirente sa in che regime si trova. */
+    const fis = profiloFiscale(p.tipologia);
+    const natura = fis.cedibilita === 'piena'
+      ? 'CEDIBILE' + (fis.uso ? ' \u2014 ' + fis.uso : '')
+      : fis.cedibilita === 'condizionata'
+        ? 'CEDIBILE CON CONDIZIONE' + (fis.condizione ? ' \u2014 ' + fis.condizione : '')
+        : fis.cedibilita === 'nessuna'
+          ? 'NON CEDIBILE \u2014 ' + (fis.uso || 'si usa in compensazione dal beneficiario')
+          : 'PROFILO FISCALE DA VERIFICARE';
+    L.kv('Natura del credito', natura, true);
+    if (fis.imposteCompensabili && fis.imposteCompensabili.length) {
+      L.kv('Compensabile con', fis.imposteCompensabili.join(', ').toUpperCase()
+        + (fis.codiciTributo && fis.codiciTributo.length ? ' (codici tributo: ' + fis.codiciTributo.join(', ') + ')' : ''), true);
+    }
+    if (fis.fonte) L.kv('Fonte del profilo fiscale', fis.fonte);
     L.kv('ESITO DEL CREDITO', (ec.esito || 'incompleto').toUpperCase() + (ec.override ? ' (override dell\u2019operatore: derivato era ' + ec.derivato + ')' : ''));
     L.kv('Significato', ESITO_CREDITO_LABEL[ec.esito] || ESITO_CREDITO_LABEL.incompleto, true);
     L.kv('Raccomandazione', p.raccomandazione || ({
@@ -1335,7 +1479,33 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       L.kv('Quote', 'nessuna quota annuale registrata: il credito vale come unica annualita\u2019', true);
     }
 
-    L.section('3. MATRICE DI CONTROLLO (FAMIGLIE DOCUMENTALI A\u2013F)');
+    /* Piano di consumo assistito: per i crediti non cedibili il report
+     * risponde a «dove e quando lo consumo», con effetto cassa e tetto
+     * di legge. Proposta operativa, sempre firmata dall'operatore. */
+    const piano = pianoConsumo(p);
+    if (piano.applicabile) {
+      L.section('3. PIANO DI CONSUMO (CREDITO NON CEDIBILE)');
+      L.kv('Modalita\u2019 d\u2019uso', piano.uso || 'compensazione', true);
+      L.kv('Imposte compensabili', piano.imposteCompensabili.join(', ').toUpperCase(), true);
+      if (piano.tetto) L.kv('Tetto di compensazione', fmtEuro(piano.tetto.valore) + ' per anno (' + piano.tetto.fonte + ')', true);
+      for (const r of piano.righe) {
+        const riga = 'Uso ' + r.annoUso + ' (quota ' + r.quotaAnno + '): ' + (r.importo != null ? fmtEuro(r.importo) : 'quota da definire')
+          + ' in ' + (r.impostaSuggerita || 'imposta da definire').toUpperCase()
+          + (r.avviso ? ' \u2014 AVVISO: ' + r.avviso : '');
+        if (L.y < M + 40) L.newPage();
+        L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
+        const righe = L.wrapTesto(L.pulito(riga), (t2) => L.tw(t2, 7.8), W - M * 2 - 14);
+        for (const ln of righe) {
+          L.page.drawText(ln, { x: M + 14, y: L.y, size: 7.8, color: r.avviso ? L.MUTED : L.INK });
+          L.y -= 10.5;
+        }
+      }
+      L.kv('Effetto cassa totale pianificato', fmtEuro(piano.totalePianificato), true);
+      for (const a of piano.avvisi) L.kv('Avviso', a);
+      L.kv('Fonte del piano', piano.fonte || 'tabella delle norme');
+    }
+
+    L.section((piano.applicabile ? '4. MATRICE DI CONTROLLO (FAMIGLIE DOCUMENTALI A\u2013F)' : '3. MATRICE DI CONTROLLO (FAMIGLIE DOCUMENTALI A\u2013F)'));
     for (const fam of Object.keys(FAMIGLIE_DOC)) {
       const items = t.checklist.filter((i) => voceAttiva(i, p) && matriceDi(t, i.codice).famiglia === fam);
       if (!items.length) continue;
@@ -1366,7 +1536,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     }
 
     /* ── 3. Piano di rimedio ────────────────────────────── */
-    L.section('4. PIANO DI RIMEDIO');
+    L.section((piano.applicabile ? '5. PIANO DI RIMEDIO' : '4. PIANO DI RIMEDIO'));
     L.kv('Regola', 'prima si recupera il documento, poi si rigenera, poi si depura il credito dal lotto', true);
     if ((p.rimedio || []).length) {
       const ora = now();
@@ -1390,7 +1560,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     L.kv('Lotti pronti', 'completo \u2192 lotto vendibile; incompleto/da-rigenerare \u2192 rimedio; da-depurare \u2192 escluso dal lotto; non-depurabile \u2192 NPL a parte', true);
 
     /* ── 4. Allegati e tracciabilita' ───────────────────── */
-    L.section('5. ALLEGATI E TRACCIABILITA\u2019');
+    L.section((piano.applicabile ? '6. ALLEGATI E TRACCIABILITA\u2019' : '5. ALLEGATI E TRACCIABILITA\u2019'));
     L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
     const kycVoci = kyc.voci || [];
     const kycInAttesa = kycVoci.filter((v) => (v.files || []).length && v.stato !== 'certificata');
@@ -1614,6 +1784,74 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   let lotti = [];
   let norme = [];
   let comparabili = [];
+  let proposteNorme = [];
+
+  /* ── Porta V6norme&circolari ─────────────────────────────
+   * Il motore osservatore (norme, circolari, prospette leggi finanziarie;
+   * domani bandi e gare) chiama l'ingest e DEPOSITA una proposta: il
+   * sistema non la applica da solo. L'operatore la accetta (la norma
+   * entra in tabella con fonte e data) o la scarta (con motivo). La
+   * macchina osserva, la persona firma. */
+  function propostaNorma(dati) {
+    const motore = pulisci(dati && dati.motore, 60) || 'v6-norme-circolari';
+    const titolo = pulisci(dati && dati.titolo, 200);
+    if (!titolo) return { ok: false, error: 'Titolo della proposta mancante (norma o circolare trovata dal motore)' };
+    const tema = pulisci(dati && dati.tema, 40);
+    if (!tema) return { ok: false, error: 'Tema della proposta mancante (es. aliquota, cedibilita\u2019)' };
+    const idNorma = pulisci(dati && dati.idNorma, 60);
+    if (idNorma && !NORME_DEFAULT.some((n) => n.id === idNorma)) return { ok: false, error: 'Voce di norma sconosciuta: ' + idNorma };
+    let valore = null;
+    if (dati && dati.valore !== undefined && dati.valore !== null && dati.valore !== '') {
+      const v = Number(dati.valore);
+      if (!Number.isFinite(v) || v < 0) return { ok: false, error: 'Valore della proposta non valido' };
+      valore = v;
+    }
+    const rec = {
+      id: 'npr-' + now().toString(36) + Math.floor(Math.random() * 100000),
+      motore,
+      titolo,
+      tema,
+      idNorma: idNorma || null,
+      valore,
+      estratto: pulisci(dati && dati.estratto, 2000) || null,
+      fonte: pulisci(dati && dati.fonte, 200) || null,
+      priorita: dati && dati.priorita === 'informativa' ? 'informativa' : 'aggiornamento',
+      stato: 'in-attesa',
+      ricevutaAt: now()
+    };
+    proposteNorme.push(rec);
+    return { ok: true, proposta: rec };
+  }
+  function listaProposteNorme(stato) {
+    const filtro = stato && ['in-attesa', 'accettata', 'scartata'].includes(stato) ? stato : null;
+    return proposteNorme.filter((p) => !filtro || p.stato === filtro).slice().reverse();
+  }
+  function accettaPropostaNorma(id, operatore) {
+    const rec = proposteNorme.find((p) => p.id === String(id || '') && p.stato === 'in-attesa');
+    if (!rec) return { ok: false, error: 'Proposta non trovata o gia\u2019 lavorata' };
+    if (rec.valore === null) return { ok: false, error: 'La proposta non porta un valore: va scartata con motivo o tenuta come informativa' };
+    let esito;
+    if (rec.idNorma) {
+      esito = aggiornaNorma(rec.idNorma, { valore: rec.valore, fonte: rec.fonte || rec.titolo, nota: rec.estratto });
+    } else {
+      const nuova = { id: 'nrm-' + now().toString(36) + Math.floor(Math.random() * 100000), tema: rec.tema, anno: null, valore: rec.valore, fonte: rec.fonte || rec.titolo, nota: rec.estratto || rec.titolo, aggiornataAt: now(), fonteMotore: rec.motore };
+      norme.push(nuova);
+      esito = { ok: true, norma: nuova };
+    }
+    if (!esito.ok) return esito;
+    rec.stato = 'accettata';
+    rec.accettataDa = operatore || 'operatore';
+    rec.accettataAt = now();
+    return { ok: true, proposta: rec, norma: esito.norma };
+  }
+  function scartaPropostaNorma(id, motivo) {
+    const rec = proposteNorme.find((p) => p.id === String(id || '') && p.stato === 'in-attesa');
+    if (!rec) return { ok: false, error: 'Proposta non trovata o gia\u2019 lavorata' };
+    rec.stato = 'scartata';
+    rec.motivoScarto = pulisci(motivo, 300) || null;
+    rec.scartataAt = now();
+    return { ok: true, proposta: rec };
+  }
   function nuovoCodiceLotto() {
     const d = new Date(now());
     contatore += 1;
@@ -1655,6 +1893,17 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     for (const r of richieste) {
       const pr = pratiche.find((x) => (x.id === r.praticaId || x.codice === r.praticaCodice) && x.tenant === tenant);
       if (!pr) return { ok: false, error: 'Pratica non trovata nel tenant del cedente: ' + (r.praticaCodice || r.praticaId) };
+      /* La NORMA decide, prima dell'esito documentale: un credito non
+       * cedibile (es. Transizione 5.0) non entra in nessun lotto, neanche
+       * NPL: si consuma in compensazione dal beneficiario. Fail-closed
+       * anche sui profili non censiti (da-verificare). */
+      const fis = profiloFiscale(pr.tipologia);
+      if (fis.cedibilita === 'nessuna') {
+        return { ok: false, error: 'La pratica ' + pr.codice + ' e\u2019 di tipologia non cedibile (' + (template(pr.tipologia) || {}).nome + '): il credito si usa in compensazione dal beneficiario, non si cede' };
+      }
+      if (fis.cedibilita === 'da-verificare') {
+        return { ok: false, error: 'La pratica ' + pr.codice + ' ha il profilo fiscale da verificare: aggiorna il profilo nella tabella delle norme prima di proporre un lotto' };
+      }
       const val = valuta(pr);
       const esito = val.esitoCredito.esito;
       if (tipo === 'npl') {
@@ -1854,10 +2103,14 @@ function createCreditiStore({ clock, spedizioni } = {}) {
    * versione era in vigore quando la verifica e' stata fatta. */
   function listaNorme() {
     const personalizzate = new Map(norme.map((n) => [n.id, n]));
-    return NORME_DEFAULT.map((d) => {
+    const base = NORME_DEFAULT.map((d) => {
       const p = personalizzate.get(d.id);
       return p ? Object.assign({}, d, p, { default: d.valore }) : Object.assign({}, d, { default: d.valore, aggiornataAt: null });
-    }).sort((a, b) => a.tema.localeCompare(b.tema) || (a.anno || 0) - (b.anno || 0));
+    });
+    /* Voci nuove (es. proposte accettate dal motore V6norme&circolari):
+     * compaiono in tabella come default di fatto, senza voce di default. */
+    const extra = norme.filter((n) => !NORME_DEFAULT.some((d) => d.id === n.id)).map((n) => Object.assign({ default: null, anno: null }, n));
+    return base.concat(extra).sort((a, b) => a.tema.localeCompare(b.tema) || (a.anno || 0) - (b.anno || 0));
   }
   function normaDi(tema, anno) {
     const applicabili = listaNorme().filter((n) => n.tema === tema && (n.anno === null || n.anno === anno));
@@ -1866,18 +2119,20 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   }
   function aggiornaNorma(id, dati) {
     const base = NORME_DEFAULT.find((n) => n.id === String(id || ''));
-    if (!base) return { ok: false, error: 'Voce di norma non trovata' };
+    const custom = base ? null : norme.find((n) => n.id === String(id || ''));
+    if (!base && !custom) return { ok: false, error: 'Voce di norma non trovata' };
     const valore = Number(dati && dati.valore);
-    if (!Number.isFinite(valore) || valore <= 0) return { ok: false, error: 'Valore non valido' };
+    if (!Number.isFinite(valore) || valore < 0) return { ok: false, error: 'Valore non valido' };
     const fonte = pulisci(dati && dati.fonte, 200);
     if (!fonte) return { ok: false, error: 'Indica la fonte dell\u2019aggiornamento (norma, comma, data)' };
-    let rec = norme.find((n) => n.id === base.id);
-    if (!rec) { rec = { id: base.id }; norme.push(rec); }
+    const idNorma = base ? base.id : custom.id;
+    let rec = norme.find((n) => n.id === idNorma);
+    if (!rec) { rec = { id: idNorma }; norme.push(rec); }
     rec.valore = valore;
     rec.fonte = fonte;
-    rec.nota = pulisci(dati && dati.nota, 300) || base.nota;
+    rec.nota = pulisci(dati && dati.nota, 300) || (base ? base.nota : rec.nota);
     rec.aggiornataAt = now();
-    return { ok: true, norma: listaNorme().find((n) => n.id === base.id) };
+    return { ok: true, norma: listaNorme().find((n) => n.id === idNorma) };
   }
 
   /* ── Comparabili di mercato: prezzi osservati e citati ──
@@ -1932,7 +2187,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   }
 
   function serialize() {
-    return { pratiche, schede, cedenti, lotti, norme, comparabili, contatore };
+    return { pratiche, schede, cedenti, lotti, norme, comparabili, proposteNorme, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -1964,6 +2219,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     lotti = Array.isArray(dati.lotti) ? dati.lotti : [];
     norme = Array.isArray(dati.norme) ? dati.norme : [];
     comparabili = Array.isArray(dati.comparabili) ? dati.comparabili : [];
+    proposteNorme = Array.isArray(dati.proposteNorme) ? dati.proposteNorme : [];
     contatore = Number(dati.contatore) || 0;
   }
 
@@ -1978,7 +2234,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     parsaCassetto, riconciliaCassetto, confermaCassetto,
     creaLotto, listaLotti, lottoMio, lottoReportPdf, registraReportLotto, eliminaLotto,
     scadenzeRimedio, segnaAvvisoRimedio,
-    listaNorme, aggiornaNorma, normaDi,
+    listaNorme, aggiornaNorma, normaDi, profiloFiscale, pianoConsumo,
+    propostaNorma, listaProposteNorme, accettaPropostaNorma, scartaPropostaNorma,
     aggiungiComparabile, listaComparabili, eliminaComparabile, forbicePrezzo,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
