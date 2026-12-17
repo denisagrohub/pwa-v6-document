@@ -211,6 +211,10 @@
     return { mancante: '⬜', 'da-richiedere': '📨', caricata: '📎', certificata: '✅' }[st] || '⬜';
   }
   function esitoIcona(e) { return { ok: '✅', 'da-approfondire': '🔍', bloccante: '⛔' }[e] || ''; }
+  function esitoCreditoIcona(e) {
+    return { completo: '🟢 completo', incompleto: '🟡 incompleto', 'da-rigenerare': '🟠 da rigenerare', 'da-depurare': '🟣 da depurare', 'non-depurabile': '🔴 non depurabile' }[e] || '🟡 incompleto';
+  }
+  function fmtEuro(n) { return (n || 0).toLocaleString('it-IT') + ' €'; }
   function stato(msg, isErr) {
     var el = $('stato');
     el.textContent = msg || '';
@@ -400,6 +404,7 @@
         $('sped-nome').focus();
         location.hash = 'sec-spedizioni';
       }, true);
+      btn('💼 Portafoglio', function () { apriPortafoglio(c.tenant); });
       btn('💰 Pratica', function () {
         opzioniCedenti($('credito-cedente'));
         $('credito-cedente').value = c.tenant;
@@ -495,9 +500,16 @@
       '<div id="checklist-voci"></div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
       (confermaTutto ? '<button class="btn mini" id="checklist-conferma-tutto" type="button">✅✅ Conferma tutte le proposte</button>' : '') +
+      (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-esito" type="button">🎯 Esito: ' + esitoCreditoIcona(scheda.esitoCredito.esito) + '</button>' : '') +
+      (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-quote" type="button">🧮 Quote</button>' : '') +
+      (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-rimedio" type="button">🛠 Rimedio</button>' : '') +
       '<button class="btn mini ghost" id="checklist-chiudi" type="button">Chiudi</button></div>';
     wrap.insertBefore(box, wrap.firstChild);
     box.querySelector('#checklist-chiudi').addEventListener('click', function () { box.remove(); });
+    function lega(id, fn) { var b = box.querySelector(id); if (b) b.addEventListener('click', function () { fn(scheda); }); }
+    lega('#checklist-esito', function (pp) { chiediEsitoCredito(pp); });
+    lega('#checklist-quote', function (pp) { chiediQuote(pp); });
+    lega('#checklist-rimedio', function (pp) { chiediRimedio(pp); });
     var btnTutto = box.querySelector('#checklist-conferma-tutto');
     if (btnTutto && confermaTutto) {
       btnTutto.addEventListener('click', function () {
@@ -842,6 +854,7 @@
       dettagli += ' · ' + esc(p.stato) + ' · checklist ' + (p.completezza || 0) + '%';
       if ((p.mancanti || []).length) dettagli += ' · mancanti: ' + p.mancanti.length;
       if ((p.bloccanti || []).length) dettagli += ' · ⛔ critiche aperte: ' + p.bloccanti.length;
+      if (p.esitoCredito) dettagli += ' · 🎯 ' + esitoCreditoIcona(p.esitoCredito.esito) + (p.esitoCredito.override ? ' (override)' : '');
       if (p.importi && p.importi.snRiconosciuto != null) dettagli += ' · SN ' + Number(p.importi.snRiconosciuto).toLocaleString('it-IT') + ' €';
       if (p.reportCid) dettagli += ' · 📄 report ' + esc(p.reportCid);
       riga.innerHTML =
@@ -867,6 +880,63 @@
       wrap.appendChild(riga);
     });
     if (chk) wrap.insertBefore(chk, wrap.firstChild);
+  }
+  function salvaPraticaPatch(p, patch, msgOk) {
+    return richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch)
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Aggiornamento non riuscito');
+        stato(msgOk || '✅ Pratica aggiornata.');
+        if (r.d.pratica) {
+          pratiche = pratiche.map(function (x) { return x.id === r.d.pratica.id ? r.d.pratica : x; });
+          renderPratiche();
+          apriPratica(r.d.pratica);
+        }
+      }).catch(gestisci);
+  }
+  function chiediEsitoCredito(p) {
+    var v = window.prompt('Esito del credito (scrivi uno di questi):\n' +
+      'completo | incompleto | da-rigenerare | da-depurare | non-depurabile\n' +
+      '(vuoto = torna all\u2019esito derivato dal sistema)', (p.esitoCredito && p.esitoCredito.override) || '');
+    if (v === null) return;
+    v = v.trim();
+    if (v && ['completo', 'incompleto', 'da-rigenerare', 'da-depurare', 'non-depurabile'].indexOf(v) < 0) {
+      stato('❌ Esito non valido: usa uno dei cinque elencati nel prompt.', true); return;
+    }
+    var motivo = v ? window.prompt('Motivo dell\u2019override (tracciato nell\u2019audit):', '') : null;
+    if (motivo === null) return;
+    salvaPraticaPatch(p, { esitoOverride: v || null, motivoOverride: motivo || null }, '🎯 Esito del credito aggiornato' + (v ? ' (override: ' + v + ')' : ' (torna al derivato)') + '.');
+  }
+  function chiediQuote(p) {
+    var attuali = (p.quote || []).map(function (q) {
+      return q.anno + ':' + (q.importoNominale == null ? '' : q.importoNominale) + ':' + (q.importoCedibile == null ? '' : q.importoCedibile) + ':' + (q.statoCassetto || '') + ':' + (q.protocolloOpzione || '');
+    }).join('; ');
+    var v = window.prompt('Quote annuali (l\u2019unità vendibile), una per anno, formato:\n' +
+      'anno:nominale:cedibile:statoCassetto:protocolloOpzione\n' +
+      'separate da «;». Stato cassetto: attivo | sospeso | bloccato | ceduto | utilizzato.\n' +
+      'Esempio: 2023:60000:50000:attivo:Op-2023-123; 2024:40000:30000:sospeso:', attuali);
+    if (v === null) return;
+    var quote = v.split(';').map(function (x) { return x.trim(); }).filter(Boolean).map(function (x) {
+      var f = x.split(':');
+      return { anno: f[0], importoNominale: f[1] || null, importoCedibile: f[2] || null, statoCassetto: f[3] || null, protocolloOpzione: f.slice(4).join(':') || null };
+    });
+    salvaPraticaPatch(p, { quote: quote }, '🧮 Quote annuali aggiornate (' + quote.length + ').');
+  }
+  function chiediRimedio(p) {
+    var attuali = (p.rimedio || []).map(function (r) {
+      return (r.anomalia || '') + ' | ' + (r.azione || '') + ' | ' + (r.responsabile || '') + ' | ' + (r.scadenza ? new Date(r.scadenza).toISOString().slice(0, 10) : '') + ' | ' + (r.costo == null ? '' : r.costo);
+    }).join('\n');
+    var v = window.prompt('Piano di rimedio, una riga per anomalia, formato:\n' +
+      'anomalia | azione | responsabile | scadenza (AAAA-MM-GG) | costo\n' +
+      'Alla scadenza non rispettata il credito degrada automaticamente a «da depurare».\n' +
+      'Righe attuali:\n' + (attuali || '(nessuna)') + '\n\nNuovo elenco completo:', attuali);
+    if (v === null) return;
+    var rimedio = v.split('\n').map(function (x) { return x.trim(); }).filter(Boolean).map(function (x) {
+      var f = x.split('|').map(function (y) { return y.trim(); });
+      return { anomalia: f[0] || '', azione: f[1] || '', responsabile: f[2] || '', scadenza: f[3] || '', costo: f[4] || '' };
+    });
+    salvaPraticaPatch(p, { rimedio: rimedio }, '🛠 Piano di rimedio aggiornato (' + rimedio.length + ' voci).');
   }
   function apriPratica(p) {
     praticaApertaId = p.id;
@@ -947,6 +1017,42 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
+      }).catch(gestisci);
+  }
+
+  /* ── Portafoglio per cedente ────────────────────────────────────────── */
+  function apriPortafoglio(tenant) {
+    richiedi('/api/app/gestione/crediti-portafoglio?tenant=' + encodeURIComponent(tenant))
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Portafoglio non disponibile');
+        var pf = r.d.portafoglio;
+        var vecchio = $('portafoglio-box');
+        if (vecchio) vecchio.remove();
+        var box = document.createElement('div');
+        box.className = 'modulo';
+        box.id = 'portafoglio-box';
+        box.style.flexDirection = 'column';
+        box.style.alignItems = 'stretch';
+        var righe = '';
+        ['completo', 'incompleto', 'da-rigenerare', 'da-depurare', 'non-depurabile'].forEach(function (e) {
+          var x = pf.perEsito[e];
+          if (!x || !x.crediti) return;
+          righe += '<div class="riga"><div class="principale"><strong>' + esitoCreditoIcona(e) + '</strong>' +
+            '<span class="dettaglio">' + x.crediti + ' ' + (x.crediti === 1 ? 'credito' : 'crediti') + ' · nominale ' + fmtEuro(x.nominale) +
+            ' · cedibile ' + fmtEuro(x.cedibile) + (x.codici && x.codici.length ? ' · ' + esc(x.codici.join(', ')) : '') + '</span></div></div>';
+        });
+        var lotti = '';
+        if (pf.lotti.vendibile.length) lotti += '<span class="dettaglio">🟢 lotto vendibile: ' + esc(pf.lotti.vendibile.join(', ')) + '</span>';
+        if (pf.lotti.rimedio.length) lotti += '<span class="dettaglio">🟠 in rimedio: ' + esc(pf.lotti.rimedio.join(', ')) + '</span>';
+        if (pf.lotti.depurare.length) lotti += '<span class="dettaglio">🟣 da depurare: ' + esc(pf.lotti.depurare.join(', ')) + '</span>';
+        if (pf.lotti.npl.length) lotti += '<span class="dettaglio">🔴 NPL a parte: ' + esc(pf.lotti.npl.join(', ')) + '</span>';
+        box.innerHTML = '<strong>💼 Portafoglio — ' + esc(pf.cedente) + ' · ' + pf.crediti + ' crediti</strong>' +
+          (righe || '<p class="vuoto" style="display:block">Nessuna pratica per questo cedente.</p>') +
+          (lotti ? '<div style="display:flex;flex-direction:column;gap:4px">' + lotti + '</div>' : '') +
+          '<div><button class="btn mini ghost" id="portafoglio-chiudi" type="button">Chiudi</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#portafoglio-chiudi').addEventListener('click', function () { box.remove(); });
       }).catch(gestisci);
   }
 

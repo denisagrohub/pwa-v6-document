@@ -2773,6 +2773,114 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     ok(true, 'pdf-lib non installata: report della pratica saltato');
   }
 
+  /* ── Esiti del credito a 5 livelli, quote annuali, matrice, rimedio ── */
+  const esitoP1 = storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id).esitoCredito;
+  ok(esitoP1 && esitoP1.esito === 'completo' && esitoP1.derivato === 'completo' && !esitoP1.override,
+    'crediti esiti: tutte le obbligatorie certificate -> esito credito completo (regola del piu\u2019 grave)');
+
+  ok(creditiMod.ESITI_CREDITO.join(',') === 'completo,incompleto,da-rigenerare,da-depurare,non-depurabile'
+    && Object.keys(creditiMod.TEMPLATES.superbonus110.matrice).length >= 25
+    && new Set(Object.values(creditiMod.TEMPLATES.superbonus110.matrice).map((m) => m.famiglia)).size === 6,
+    'crediti esiti: cinque esiti e matrice di controllo con le sei famiglie documentali A-F');
+  const matBon = creditiMod.TEMPLATES.superbonus110.matrice['sb-bonifici'];
+  ok(matBon && matBon.famiglia === 'D' && matBon.difetto === 'da-depurare' && /bonifico parlante/i.test(matBon.criterio),
+    'crediti esiti: la matrice fissa criterio di conformita\u2019 e difetto per voce (bonifici: famiglia D, da-depurare)');
+  ok(creditiMod.TEMPLATES.superbonus110.checklist.some((i) => i.codice === 'sb-computo-metrico'),
+    'crediti esiti: computo metrico presente come voce esplicita della checklist');
+
+  const qDup = storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2023, importoNominale: 1 }, { anno: 2023, importoNominale: 2 }] });
+  ok(qDup.ok === false && /duplicato/.test(qDup.error), 'crediti quote: annualita\u2019 duplicata rifiutata');
+  const qStato = storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2023, statoCassetto: 'inventato' }] });
+  ok(qStato.ok === false && /cassetto/.test(qStato.error), 'crediti quote: stato cassetto non valido rifiutato');
+  const qOk = storeCr.aggiornaPratica(p1.pratica.id, 't1', {
+    quote: [
+      { anno: 2023, importoNominale: 70000, importoCedibile: 55000, statoCassetto: 'attivo', protocolloOpzione: 'Op-2023-1' },
+      { anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'attivo' }
+    ]
+  });
+  ok(qOk.ok && qOk.pratica.quote.length === 2 && qOk.pratica.esitoCredito.esito === 'completo'
+    && qOk.pratica.esitoCredito.motivo.length === 0,
+    'crediti quote: quote attive salvate e l\u2019esito resta completo');
+  const qCeduto = storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'ceduto' }] });
+  ok(qCeduto.ok && qCeduto.pratica.esitoCredito.esito === 'non-depurabile'
+    && qCeduto.pratica.esitoCredito.motivo.some((m) => /ceduto/.test(m)),
+    'crediti quote: cassetto con credito gia\u2019 ceduto -> esito non-depurabile');
+  const qSospeso = storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'sospeso' }] });
+  ok(qSospeso.ok && qSospeso.pratica.esitoCredito.esito === 'da-depurare',
+    'crediti quote: cassetto sospeso -> esito da-depurare');
+  storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'attivo' }] });
+
+  /* Pratica di rimedio: completa, con rimedio aperto -> poi la scadenza degrada */
+  const pR = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'In rimedio', sottotipologia: 'ecobonus', annoCredito: 2023 });
+  for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+    if (!item.obbligatoria) continue;
+    storeCr.associaFile(pR.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+    storeCr.impostaVoce(pR.pratica.id, 't1', item.codice, { esito: 'ok' });
+  }
+  /* L'APE post e' arrivata ma e' difettosa: il credito deriva a da-rigenerare
+   * e la scadenza del rimedio decide se degrada a da-depurare. */
+  storeCr.impostaVoce(pR.pratica.id, 't1', 'sb-ape-post', { esito: 'da-approfondire' });
+  const rimOk = storeCr.aggiornaPratica(pR.pratica.id, 't1', {
+    rimedio: [{ anomalia: 'Ricevuta ENEA da recuperare', azione: 'richiesta scritta al cedente', responsabile: 'Operatore', scadenza: tempo + 5 * 86400000, costo: 150 }],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Ecobonus', aliquota: 85 },
+    raccomandazione: 'Recupera la ricevuta ENEA entro la scadenza, poi proponi nel secondo lotto.'
+  });
+  ok(rimOk.ok && rimOk.pratica.rimedio.length === 1 && rimOk.pratica.esitoCredito.esito === 'da-rigenerare'
+    && rimOk.pratica.credito.aliquota === 85 && rimOk.pratica.raccomandazione,
+    'crediti rimedio: piano con azione, responsabile, scadenza e costo; scadenza futura non degrada l\u2019esito');
+  const rimErr = storeCr.aggiornaPratica(pR.pratica.id, 't1', { rimedio: [{ anomalia: '', azione: '' }] });
+  ok(rimErr.ok === false, 'crediti rimedio: voce senza anomalia ne\u2019 azione rifiutata');
+
+  /* Override dell'esito: validato, tracciato nel campo, sempre reversibile */
+  const ovErr = storeCr.aggiornaPratica(pR.pratica.id, 't1', { esitoOverride: 'vendi-subito' });
+  ok(ovErr.ok === false && /Esito del credito/.test(ovErr.error), 'crediti override: esito fuori dai cinque livelli rifiutato');
+  const ovOk = storeCr.aggiornaPratica(pR.pratica.id, 't1', { esitoOverride: 'incompleto', motivoOverride: 'recupero in corso dal cedente' });
+  ok(ovOk.ok && ovOk.pratica.esitoCredito.esito === 'incompleto' && ovOk.pratica.esitoCredito.override === 'incompleto',
+    'crediti override: l\u2019esito manuale prevale su quello derivato');
+  const ovReset = storeCr.aggiornaPratica(pR.pratica.id, 't1', { esitoOverride: null });
+  ok(ovReset.ok && ovReset.pratica.esitoCredito.override === null && ovReset.pratica.esitoCredito.esito === 'da-rigenerare',
+    'crediti override: azzerando l\u2019override si torna all\u2019esito derivato');
+
+  /* Auto-degrado: alla scadenza del rimedio il credito degrada a da-depurare */
+  const storeRimDopo = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo + 6 * 86400000 });
+  storeRimDopo.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
+  const pRdopo = storeRimDopo.listaPratiche('t1').find((x) => x.id === pR.pratica.id);
+  ok(pRdopo.esitoCredito.esito === 'da-depurare' && pRdopo.esitoCredito.motivo.some((m) => /scadenza del recupero passata/.test(m)),
+    'crediti rimedio: scadenza del recupero passata -> degrado automatico a da-depurare');
+
+  /* Bloccante sulla voce: l'esito del credito segue la matrice di controllo */
+  const pMat = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Bloccante matrice', annoCredito: 2023 });
+  storeCr.associaFile(pMat.pratica.id, 't1', 'sb-bonifici', { spedizioneId: 'sp1', fileId: 'f2' });
+  storeCr.impostaVoce(pMat.pratica.id, 't1', 'sb-bonifici', { esito: 'bloccante' });
+  const esitoMat = storeCr.listaPratiche('t1').find((x) => x.id === pMat.pratica.id).esitoCredito;
+  ok(esitoMat.esito === 'da-depurare' && esitoMat.motivo.some((m) => /Bonifici parlanti/.test(m)),
+    'crediti esiti: voce bloccante -> il difetto della matrice decide (bonifici -> da-depurare)');
+
+  /* Vista portafoglio per cedente: crediti per esito con importi e lotti */
+  const pf = storeCr.portafoglio('t1');
+  const totCrediti = pf.portafoglio.crediti;
+  const sommaEsiti = Object.values(pf.portafoglio.perEsito).reduce((acc, x) => acc + x.crediti, 0);
+  ok(pf.ok && totCrediti === storeCr.listaPratiche('t1').length && sommaEsiti === totCrediti,
+    'crediti portafoglio: ogni credito del cedente conta in un solo esito');
+  ok(pf.portafoglio.lotti.vendibile.includes(p1.pratica.codice) && pf.portafoglio.lotti.depurare.includes(pMat.pratica.codice),
+    'crediti portafoglio: lotti separati (vendibile = completo, depurare = da-depurare)');
+  ok(pf.portafoglio.cedente === 'Rossi S.r.l.' && pf.portafoglio.perEsito.completo.nominale > 0,
+    'crediti portafoglio: importi nominale e cedibile aggregati per esito');
+  ok(!storeCr.portafoglio('').ok, 'crediti portafoglio: tenant mancante rifiutato');
+
+  /* Migrazione: una pratica salvata prima dei campi nuovi si normalizza all'hydrate */
+  const datiMig = JSON.parse(JSON.stringify(storeCr.serialize()));
+  datiMig.pratiche.forEach((pr) => {
+    pr.voci = (pr.voci || []).filter((v) => v.codice !== 'sb-computo-metrico');
+    delete pr.quote; delete pr.rimedio; delete pr.credito;
+  });
+  const storeMig = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  storeMig.hydrate(datiMig);
+  const pMig = storeMig.listaPratiche('t1').find((x) => x.id === p1.pratica.id);
+  ok(pMig && pMig.voci.some((v) => v.codice === 'sb-computo-metrico') && Array.isArray(pMig.quote)
+    && Array.isArray(pMig.rimedio) && pMig.credito && 'aliquota' in pMig.credito,
+    'crediti migrazione: pratica vecchia normalizzata all\u2019hydrate (voce nuova, credito, quote, rimedio)');
+
   /* Persistenza: serialize/hydrate roundtrip */
   const cloneCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
   cloneCr.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));

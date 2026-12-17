@@ -899,6 +899,41 @@ function assert(cond, msg) {
   const credVerifica = await req('GET', '/api/verifica/' + credReport.json().reportCid);
   assert(credVerifica.status === 200 && credVerifica.json().ok,
     'crediti: il report certificato si verifica pubblicamente col cid');
+  /* Fase 1-3: quote annuali, piano di rimedio, esito a 5 livelli e portafoglio */
+  const credQuoteErr = await req('POST', '/api/app/gestione/crediti/' + credId,
+    { quote: [{ anno: 2023, statoCassetto: 'inventato' }] }, tok);
+  assert(credQuoteErr.status === 400, 'crediti: quota con stato cassetto non valido rifiutata');
+  const credQuote = await req('POST', '/api/app/gestione/crediti/' + credId, {
+    quote: [
+      { anno: 2023, importoNominale: 150000, importoCedibile: 120000, statoCassetto: 'attivo', protocolloOpzione: 'Op-2023-42' },
+      { anno: 2024, importoNominale: 100000, importoCedibile: 80000, statoCassetto: 'attivo' }
+    ],
+    credito: { codiceTributo: '1100', tipoIntervento: 'Ecobonus', aliquota: 85 },
+    rimedio: [{ anomalia: 'Asseverazione fiscale da integrare', azione: 'richiesta al professionista', responsabile: 'Operatore', scadenza: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10), costo: 300 }]
+  }, tok);
+  const credQuoteP = credQuote.status === 200 ? credQuote.json().pratica : null;
+  assert(credQuote.status === 200 && credQuoteP && credQuoteP.quote.length === 2 && credQuoteP.rimedio.length === 1
+    && credQuoteP.credito.aliquota === 85 && credQuoteP.esitoCredito.esito === 'incompleto',
+    'crediti: quote annuali, campi credito e piano di rimedio salvati con esito a 5 livelli');
+  const credOverErr = await req('POST', '/api/app/gestione/crediti/' + credId, { esitoOverride: 'vendi-subito' }, tok);
+  assert(credOverErr.status === 400, 'crediti: override con esito fuori dai cinque livelli rifiutato');
+  const credOver = await req('POST', '/api/app/gestione/crediti/' + credId,
+    { esitoOverride: 'da-rigenerare', motivoOverride: 'asseverazione da integrare prima della proposta' }, tok);
+  assert(credOver.status === 200 && credOver.json().pratica.esitoCredito.esito === 'da-rigenerare'
+    && credOver.json().pratica.esitoCredito.override === 'da-rigenerare',
+    'crediti: override dell\u2019esito del credito accettato e tracciato');
+  /* L'azienda non sceglie il tenant: il parametro ?tenant= le viene ignorato */
+  const credPortAzienda = await req('GET', '/api/app/gestione/crediti-portafoglio?tenant=' + encodeURIComponent('email:altri@example.it'), null, loginForma.json().token);
+  assert(credPortAzienda.status === 200 && credPortAzienda.json().ok
+    && credPortAzienda.json().portafoglio.tenant === partnerId && credPortAzienda.json().portafoglio.crediti >= 1,
+    'crediti: l\u2019azienda vede il suo portafoglio per esito (tenant imposto)');
+  const credPort = await req('GET', '/api/app/gestione/crediti-portafoglio?tenant=' + encodeURIComponent(partnerId), null, tok);
+  const pf = credPort.status === 200 ? credPort.json().portafoglio : null;
+  assert(credPort.status === 200 && pf && pf.crediti >= 1 && pf.lotti
+    && Object.values(pf.perEsito).reduce((acc, x) => acc + x.crediti, 0) === pf.crediti
+    && pf.perEsito['da-rigenerare'].nominale > 0,
+    'crediti: l\u2019operatore legge il portafoglio del cedente con importi per esito e lotti');
+
   const credElimAzienda = await req('DELETE', '/api/app/gestione/crediti/' + credId, null, loginForma.json().token);
   assert(credElimAzienda.status === 403, 'crediti: l\u2019azienda non puo\u2019 eliminare la pratica');
   const credElim = await req('DELETE', '/api/app/gestione/crediti/' + credId, null, tok);
