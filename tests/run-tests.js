@@ -2804,6 +2804,13 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && creditiMod.analizzaNome('APE-ante-intervento.pdf').voci[0] === 'sb-ape-ante'
     && creditiMod.analizzaNome('foto-cantiere.jpg') === null,
     'crediti analisi: il nome file distingue ante/post e i file non riconoscibili restano null');
+  ok(creditiMod.analizzaNome('a) MANDUCA-SALAMONE - Documenti comuni - Catasto - DOC.pdf') === null
+    && creditiMod.analizzaNome('SAL fine lavori.pdf').voci.includes('sb-sal')
+    && creditiMod.analizzaNome('Enea sal 2.pdf') !== null,
+    'crediti analisi: confine di parola ("sal" non matcha dentro "SALAMONE", matcha come parola intera)');
+  ok(creditiMod.analizzaNome('bilanci 2022 depositati.pdf').kyc.includes('kyc-bilanci')
+    && creditiMod.analizzaNome('asseverazione tecnica ENEA.pdf').voci.includes('sb-as-tecnica'),
+    'crediti analisi: gli steli lunghi coprono le varianti ("bilancio"->"bilanci", "asseveraz"->"asseverazione")');
   const pAn = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Analisi auto', sottotipologia: 'ecobonus' });
   ok(pAn.ok, 'crediti analisi: pratica di prova creata');
   const fileAnalisi = [
@@ -2823,6 +2830,23 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(an2.ok && an2.analisi.associazioni.length === 0 && an2.analisi.kyc.length === 0 && an2.analisi.ambigui.length === 1,
     'crediti analisi: seconda passata idempotente (nessuna doppia associazione)');
   ok(!storeCr.proponiAnalisi('', fileAnalisi).ok, 'crediti analisi: analisi senza tenant rifiutata');
+
+  /* Conferma in batch: le voci con documento e nessun esito passano a ok */
+  const batchKyc = storeCr.confermaTuttoCedente('t1');
+  const kycPres = storeCr.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-presentazione');
+  ok(batchKyc.ok && batchKyc.confermate >= 1 && kycPres.esito === 'ok' && kycPres.stato === 'certificata',
+    'crediti batch: confermaTuttoCedente porta a "ok" le voci KYC con documento e nessun esito');
+  const batchPratica = storeCr.confermaTuttoPratica(p1.pratica.id, null);
+  const pratDopoBatch = storeCr.listaPratiche('t1').find((p) => p.id === p1.pratica.id);
+  const voceBonifici = pratDopoBatch.voci.find((v) => v.codice === 'sb-bonifici');
+  ok(batchPratica.ok && voceBonifici.esito === 'ok' && voceBonifici.stato === 'certificata',
+    'crediti batch: confermaTuttoPratica certifica le voci di checklist proposte');
+  ok(!storeCr.confermaTuttoPratica('inesistente', null).ok, 'crediti batch: pratica inesistente rifiutata');
+
+  /* Lettura della completezza: certificata vs copertura documentale */
+  const vistaBatch = storeCr.listaPratiche('t1').find((p) => p.id === pAn.pratica.id);
+  ok(typeof vistaBatch.copertura === 'number' && Array.isArray(vistaBatch.inAttesa) && Array.isArray(vistaBatch.senzaDocumento),
+    'crediti lettura: la pratica distingue copertura documentale, in attesa e senza documento');
 
   /* Fase 2: verifica del contenuto (OCR) attaccata agli allegati */
   const verDoc = storeCr.registraVerifica('t1', 'sp1', 'f2', { esito: 'ok', aziendaTrovata: true, controlli: [{ id: 'azienda', esito: 'ok', dettaglio: 'x' }], date: ['2026-03-12'], verificatoAt: '2026-01-01T00:00:00Z' });

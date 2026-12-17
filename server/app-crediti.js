@@ -58,7 +58,7 @@ const PATTERN_FILE = [
   { parole: ['delibera', 'delibere'], voci: ['sb-delibera'], kyc: [] },
   { parole: ['millesimali'], voci: ['sb-millesimali'], kyc: [] },
   { parole: ['riparto'], voci: ['sb-piano-riparto'], kyc: [] },
-  { parole: ['sal ', ' sal', 'stato avanzamento'], voci: ['sb-sal'], kyc: [] },
+  { parole: ['sal', 'stato avanzamento'], voci: ['sb-sal'], kyc: [] },
   { parole: ['opzione'], voci: ['sb-opzione-ae'], kyc: [] },
   { parole: ['cessione'], voci: ['sb-contratto-cessione'], kyc: [] },
   { parole: ['cila', 'scia', 'permesso di costruire', 'pdc', 'titolo edilizio'], voci: ['sb-titolo-edilizio'], kyc: [] },
@@ -74,6 +74,18 @@ const PATTERN_FILE = [
   { parole: ['presentazione', 'brochure', 'company profile'], voci: [], kyc: ['kyc-presentazione'] }
 ];
 
+/* Il termine compare come parola intera (o come prefisso condiviso di almeno
+ * 6 lettere, per gli steli: "asseveraz" copre "asseverazione", "bilancio"
+ * copre "bilanci"). I termini corti esigono la parola intera: "sal" non deve
+ * piu' matchare dentro "SALAMONE" e propinare ogni file del cantiere come SAL. */
+function termineIn(testoNorm, termine) {
+  const pad = ' ' + testoNorm + ' ';
+  if (termine.includes(' ')) return pad.includes(' ' + termine + ' ');
+  if (pad.includes(' ' + termine + ' ')) return true;
+  if (termine.length < 6) return false;
+  return testoNorm.split(' ').some((t) => t.startsWith(termine) || (t.length >= 4 && termine.startsWith(t)));
+}
+
 function analizzaNome(nome) {
   const n = String(nome || '')
     .toLowerCase()
@@ -81,7 +93,7 @@ function analizzaNome(nome) {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, ' ');
   for (const pat of PATTERN_FILE) {
-    if (!pat.parole.some((par) => n.includes(par))) continue;
+    if (!pat.parole.some((par) => termineIn(n, par))) continue;
     /* Stessa tipologia in versione ante e post (visura, APE): il nome del
      * file decide quale delle due voci viene proposta per prima. */
     let voci = pat.voci;
@@ -278,7 +290,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       stato: p.stato,
       voci: p.voci,
       completezza: val.completezza,
+      copertura: val.copertura,
       mancanti: val.mancanti,
+      senzaDocumento: val.senzaDocumento,
+      inAttesa: val.inAttesa,
       bloccanti: val.bloccanti,
       pronta: val.pronta,
       reportCid: p.reportCid,
@@ -348,10 +363,21 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       const v = p.voci.find((x) => x.codice === codice);
       return v && v.stato === 'certificata';
     };
+    const conDocumento = (codice) => {
+      const v = p.voci.find((x) => x.codice === codice);
+      return v && (v.files || []).length > 0;
+    };
     const mancanti = attive.filter((i) => !certificata(i.codice)).map((i) => i.codice);
+    /* Nei mancanti distinguo il vero buco (nessun documento arrivato) dalle
+     * proposte in attesa di conferma (documento arrivato, esito non ancora
+     * dato dall'operatore): nel report la differenza e' tutta la differenza. */
+    const senzaDocumento = attive.filter((i) => !conDocumento(i.codice)).map((i) => i.codice);
+    const inAttesa = mancanti.filter((codice) => conDocumento(codice));
     const bloccanti = attive.filter((i) => i.critica && !certificata(i.codice)).map((i) => i.codice);
     const completezza = attive.length ? Math.round(((attive.length - mancanti.length) / attive.length) * 100) : 100;
-    return { completezza, mancanti, bloccanti, pronta: mancanti.length === 0 };
+    const conArrivo = attive.filter((i) => conDocumento(i.codice)).length;
+    const copertura = attive.length ? Math.round((conArrivo / attive.length) * 100) : 100;
+    return { completezza, copertura, mancanti, senzaDocumento, inAttesa, bloccanti, pronta: mancanti.length === 0 };
   }
 
   function impostaStato(id, tenant, stato) {
@@ -548,6 +574,36 @@ function createCreditiStore({ clock, spedizioni } = {}) {
    * viene attaccato a tutti gli allegati corrispondenti (KYC e checklist).
    * Se dal documento emerge una data, le scadenze reali la usano al posto
    * della data di caricamento. */
+  /* Conferma in batch: con centinaia di proposte (archivi reali da centinaia
+   * di documenti) l'operatore non puo' confermare una voce alla volta. Qui
+   * tutte le voci con almeno un documento certificato e nessun esito passano
+   * a "ok"; le voci senza file o gia' giudicate restano come sono. */
+  function confermaTuttoCedente(tenant) {
+    if (!tenant) return { ok: false, error: 'Tenant mancante' };
+    const s = scheda(tenant);
+    let confermate = 0;
+    for (const v of s.voci) {
+      if (!(v.files || []).length || v.esito) continue;
+      if (voceCedente(tenant, v.codice, { esito: 'ok' }).ok) confermate++;
+    }
+    return { ok: true, confermate, scheda: viewScheda(scheda(tenant)) };
+  }
+
+  function confermaTuttoPratica(id, tenant) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    const checklist = template(p.tipologia) ? template(p.tipologia).checklist : [];
+    let confermate = 0;
+    for (const v of p.voci) {
+      if (!(v.files || []).length || v.esito) continue;
+      const item = checklist.find((c) => c.codice === v.codice);
+      if (item && !voceAttiva(item, p)) continue;
+      if (impostaVoce(id, tenant, v.codice, { esito: 'ok' }).ok) confermate++;
+    }
+    const dopo = mio(id, tenant);
+    return { ok: true, confermate, pratica: view(dopo) };
+  }
+
   function registraVerifica(tenant, spedizioneId, fileId, verifica) {
     if (!tenant || !spedizioneId || !fileId) return { ok: false, error: 'Tenant, spedizione o file mancanti' };
     if (!verifica || typeof verifica !== 'object') return { ok: false, error: 'Verifica mancante' };
@@ -628,19 +684,37 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     L.kv('Stato', p.stato);
 
     L.section('2. SCHEDA CEDENTE (KYC)');
-    L.kv('Verificata', kyc.verificata ? 'si\u2019' : 'no \u2014 mancanti: ' + kyc.mancanti.join(', '));
+    L.kv('Verificata', kyc.verificata ? 'si\u2019' : 'no');
     L.kv('Completezza KYC', kyc.completezza + '%');
+    const titoloKyc = (codice) => {
+      const it = KYC_CEDENTE.find((c) => c.codice === codice);
+      return it ? it.titolo : codice;
+    };
+    const kycVoci = kyc.voci || [];
+    const kycInAttesa = kycVoci.filter((v) => (v.files || []).length && v.stato !== 'certificata');
+    const kycSenzaDoc = kyc.mancanti.filter((codice) => {
+      const v = kycVoci.find((x) => x.codice === codice);
+      return !v || !(v.files || []).length;
+    });
+    L.kv('In attesa di conferma (documento arrivato)', kycInAttesa.length ? kycInAttesa.map((v) => v.titolo || titoloKyc(v.codice)).join(' \u2022 ') : 'nessuna');
+    L.kv('Mancanti (nessun documento arrivato)', kycSenzaDoc.length ? kycSenzaDoc.map(titoloKyc).join(' \u2022 ') : 'nessuna');
 
     L.section('3. CHECKLIST DOCUMENTALE (ARRIVO CERTIFICATO)');
+    const STATO_LABEL = {
+      certificata: 'certificata (esito: ok)',
+      caricata: 'documento arrivato, esito da confermare',
+      mancante: 'nessun documento',
+      'da-richiedere': 'da richiedere al cedente'
+    };
     for (const item of t.checklist) {
       if (!voceAttiva(item, p)) continue;
       const v = p.voci.find((x) => x.codice === item.codice);
       const files = (v.files || []).map((f) => f.nome + ' (SHA-256 ' + String(f.sha256).slice(0, 16) + '\u2026' + (f.cid ? ', cert. ' + f.cid : '') + ')').join('; ');
       const riga = item.titolo
-        + ' \u2014 stato: ' + v.stato
+        + ' \u2014 ' + (STATO_LABEL[v.stato] || ('stato: ' + v.stato))
         + (item.obbligatoria ? ', obbligatoria' : ', facoltativa')
         + (item.critica ? ', CRITICA' : '')
-        + (v.esito ? ', esito: ' + v.esito : '')
+        + (v.esito && v.esito !== 'ok' ? ', esito: ' + v.esito : '')
         + (files ? '. Documento: ' + files : '. Nessun documento.');
       if (L.y < M + 60) L.newPage();
       L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
@@ -653,9 +727,16 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     }
 
     L.section('4. SINTESI');
-    L.kv('Completezza checklist', val.completezza + '%');
-    L.kv('Voci mancanti', val.mancanti.length ? val.mancanti.join(', ') : 'nessuna');
-    L.kv('Critiche aperte', val.bloccanti.length ? val.bloccanti.join(', ') : 'nessuna');
+    const titoloDi = (codice) => {
+      const it = t.checklist.find((c) => c.codice === codice);
+      return it ? it.titolo : codice;
+    };
+    const attive = t.checklist.filter((i) => i.obbligatoria && voceAttiva(i, p));
+    L.kv('Voci obbligatorie certificate', (attive.length - val.mancanti.length) + ' su ' + attive.length + ' (' + val.completezza + '%)');
+    L.kv('Copertura documentale (documento arrivato, esito eventualmente da confermare)', val.copertura + '%');
+    L.kv('In attesa di conferma (documento arrivato)', val.inAttesa.length ? val.inAttesa.map(titoloDi).join(' \u2022 ') : 'nessuna');
+    L.kv('Mancanti (nessun documento arrivato)', val.senzaDocumento.length ? val.senzaDocumento.map(titoloDi).join(' \u2022 ') : 'nessuna');
+    L.kv('Critiche aperte', val.bloccanti.length ? val.bloccanti.map(titoloDi).join(' \u2022 ') : 'nessuna');
     L.kv('Pronta per la vendita', val.pronta ? 'si\u2019 (tutte le voci obbligatorie certificate)' : 'no');
     L.kv('Impronta del manifesto', dati.manifestHash);
     L.y -= 6;
@@ -754,9 +835,9 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   return {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
-    schedaCedente, voceCedente,
+    schedaCedente, voceCedente, confermaTuttoCedente,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
-    reportPdf, registraReport, eliminaPratica,
+    reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
     serialize, hydrate, stats
   };
 }

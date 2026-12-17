@@ -1026,6 +1026,40 @@ function assert(cond, msg) {
   assert(ocrRim.status === 200 && ocrRim.json().ocr.fonte === 'ambiente',
     'crediti impostazioni: chiave rimossa -> il sistema ripiega sulla variabile d\u2019ambiente');
 
+  /* Conferma in batch + lettura completa del report: le proposte (documento
+   * arrivato, esito da confermare) si distinguono dai veri mancanti. */
+  const confAzienda = await req('POST', '/api/app/gestione/crediti-cedenti/conferma', { tenant: 'email:cedente@e2e.it' }, loginForma.json().token);
+  assert(confAzienda.status === 403, 'crediti batch: l\u2019azienda non puo\u2019 confermare in blocco');
+  const confKyc = await req('POST', '/api/app/gestione/crediti-cedenti/conferma', { tenant: 'email:cedente@e2e.it' }, tok);
+  const kycDopoBatch = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
+  const voceDurc = kycDopoBatch.json().scheda.voci.find((v) => v.codice === 'kyc-durc');
+  assert(confKyc.status === 200 && confKyc.json().ok && confKyc.json().confermate >= 1
+    && voceDurc && voceDurc.esito === 'ok' && voceDurc.stato === 'certificata',
+    'crediti batch: le proposte KYC (durc) passano a "ok" in un colpo solo');
+  const pratBatch = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi batch', multiutenza: false }, tok);
+  assert(pratBatch.status === 200, 'crediti batch: pratica di prova creata');
+  const pratBatchId = pratBatch.json().pratica.id;
+  const spedFat = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'fatture-rossi', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  const spedFatId = spedFat.json().spedizione.id;
+  const spedFatFile = await req('POST', '/api/app/gestione/spedizioni/' + spedFatId + '/files',
+    { nome: 'fatture-lavori.pdf', dimensione: corpoA.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedFatId + '/files/' + spedFatFile.json().file.id + '/0', corpoA, tok);
+  const spedFatChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedFatId + '/chiudi', {}, tok);
+  assert(spedFatChiudi.status === 200 && (spedFatChiudi.json().analisi.associazioni || []).some((a) => a.voce === 'sb-fatture'),
+    'crediti batch: le fatture vengono proposte sulla checklist della pratica');
+  const dettaglioPrima = await req('GET', '/api/app/gestione/crediti/' + pratBatchId, null, tok);
+  assert(dettaglioPrima.status === 200 && (dettaglioPrima.json().pratica.inAttesa || []).includes('sb-fatture')
+    && dettaglioPrima.json().pratica.copertura >= 0,
+    'crediti lettura: il dettaglio distingue "in attesa di conferma" (documento arrivato) dai mancanti');
+  const confPratica = await req('POST', '/api/app/gestione/crediti/' + pratBatchId + '/conferma', {}, tok);
+  assert(confPratica.status === 200 && confPratica.json().ok && confPratica.json().confermate >= 1
+    && confPratica.json().pratica.voci.find((v) => v.codice === 'sb-fatture').esito === 'ok',
+    'crediti batch: confermaTuttoPratica certifica le voci proposte');
+  const pratBatchElim = await req('DELETE', '/api/app/gestione/crediti/' + pratBatchId, null, tok);
+  assert(pratBatchElim.status === 200, 'crediti batch: pulizia pratica di prova');
+
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
   const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);
