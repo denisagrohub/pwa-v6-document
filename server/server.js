@@ -141,7 +141,7 @@ const CONNETTORE_ENV_KEYS = [
 ];
 const CONNETTORE_ENV_BOOT = new Set(CONNETTORE_ENV_KEYS.filter((k) => String(process.env[k] || '').trim()));
 function idrataConnettoreDaImpostazioni() {
-  let salvato = null;
+  let salvato;
   try { salvato = persist.leggiJsonCifrato(CONNETTORE_FILE, null); } catch (_) { return; }
   if (!salvato || typeof salvato !== 'object' || Array.isArray(salvato)) return;
   for (const k of CONNETTORE_ENV_KEYS) {
@@ -171,7 +171,6 @@ function ricaricaConnettore() {
   SPID_ACR_VALUES = process.env.SPID_ACR_VALUES !== undefined ? process.env.SPID_ACR_VALUES : 'https://www.spid.gov.it/acr/spid-l2';
   SPID_SCHEMA = invite.IDENTITY_SCHEMAS.includes(String(process.env.SPID_SCHEMA || '').trim()) ? String(process.env.SPID_SCHEMA).trim() : 'SPID';
 }
-const IDENTITY_FLOW_TTL_MS = 10 * 60 * 1000;
 
 /* Fase 4 — metodi di accesso alternativi al codice statico:
  *  - TOTP: TOTP_SECRET (base32 o URI otpauth://, generato con
@@ -622,7 +621,7 @@ async function inviaDocumentoPerParti({ bytes, nome: nomeRichiesto, giorni: gior
   for (const inv of inviti) {
     inviteStore.save(inv.jti, bytes, inv.exp);
     try {
-      fs.writeFileSync(inviteTmpPath(inv.jti), bytes);
+      persist.salvaBufferAtomicoCifrato(inviteFileName(inv.jti), bytes);
     } catch (_) { /* best-effort: resta la RAM */ }
   }
   signedStore.putBase(sha, bytes, Math.max.apply(null, inviti.map((inv) => inv.exp)), { name: nome, totale, revisione, codice: String(codice || '').trim().slice(0, 80) });
@@ -1424,7 +1423,7 @@ async function handleGestioneImpostazioniCheckout(req, res) {
  * le env di Render vincono sui valori salvati; ogni modifica richiede il codice
  * TOTP del gestore (quando il TOTP è configurato) e finisce nell'audit. */
 function connettoreSalvato() {
-  let salvato = null;
+  let salvato;
   try { salvato = persist.leggiJsonCifrato(CONNETTORE_FILE, null); } catch (_) { return null; }
   return salvato && typeof salvato === 'object' && !Array.isArray(salvato) ? salvato : {};
 }
@@ -2457,7 +2456,7 @@ async function handleSaasCreate(req, res) {
       const nota = avvisoSeq(i);
       const destinatariaRegistrata = !!emailRegistrata(email);
       if (destinatariaRegistrata) {
-        invitiArrivo.save(email, { jti: mintedi[email], token: tokens[email], nome: v.name, mittente: '', exp: expInviti, seq: parti && i > 0 ? i + 1 : 1, totale });
+        invitiArrivo.save(email, { jti: jtis[email], token: tokens[email], nome: v.name, mittente: '', exp: expInviti, seq: parti && i > 0 ? i + 1 : 1, totale });
       }
       try {
         await sendEmail({
@@ -2468,7 +2467,7 @@ async function handleSaasCreate(req, res) {
           html: invite.inviteEmailHtml({ name: v.name, token: tokens[email], exp: expInviti, note: nota, company: '', dash: destinatariaRegistrata })
         });
       } catch (err) {
-        if (destinatariaRegistrata) invitiArrivo.rimuovi(mintedi[email]);
+        if (destinatariaRegistrata) invitiArrivo.rimuovi(jtis[email]);
         return sendJson(res, 502, { ok: false, error: 'Invio email di invito fallito a ' + email + ': ' + err.message });
       }
     }
@@ -2923,7 +2922,7 @@ async function handleGestioneAgenteVerifica(req, res) {
   if (!login.validEmail(email)) {
     return sendJson(res, 400, { ok: false, error: 'Email non valida' });
   }
-  const { registrazioni, agenti } = await agentiAzienda(mailAzienda);
+  const { agenti } = await agentiAzienda(mailAzienda);
   const agente = agenti.find((a) => a.mxid === mxid);
   if (!agente) {
     return sendJson(res, 403, { ok: false, error: 'Agente non trovato nella tua azienda' });
@@ -3639,7 +3638,7 @@ async function assembleFinalInPool(docSha, docName) {
     if (!esito.fes) {
       salvaCertificatoRilasciato({
         tipo: 'firma', cid: esito.cid, root: esito.root, issued: esito.issued,
-        docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota
+        docSha, nome: docName || 'documento', tsa: tsaInfo, tsaNota: nota
       });
     }
     const saasEnvFinale = saasEnvelopes.byDoc(docSha);
@@ -4138,7 +4137,7 @@ async function handlePraticaComment(req, res) {
   }
   const cm = pratiche.sanitizeCommentInput(payload);
   if (!cm) return sendJson(res, 400, { ok: false, error: 'testo mancante o non valido' });
-  let sha256 = '';
+  let sha256;
   let autore = 'controparte';
   let email = '';
   const access = auth.verifyToken(bearerToken(req), APP_TOKEN_SECRET);
@@ -6150,8 +6149,8 @@ function readJsonBody(req) {
   return readRawBody(req).then((raw) => {
     try {
       return JSON.parse(raw);
-    } catch (_) {
-      throw new Error('JSON non valido');
+    } catch (err) {
+      throw new Error('JSON non valido', { cause: err });
     }
   });
 }

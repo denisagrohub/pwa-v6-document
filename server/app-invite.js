@@ -732,7 +732,7 @@ function createRichiesteRevisioneStore(clock) {
         }
         if (richieste.size >= RICHIESTE_REVISIONE_MAX) return { ok: false, error: 'Troppe richieste di revisione aperte' };
       }
-      for (const [k, r] of richieste) {
+      for (const r of richieste.values()) {
         if (r.modelloId === modelloId && r.stato === 'in_attesa') {
           r.stato = 'sostituita';
         }

@@ -34,6 +34,7 @@ function createSendLimiter(clock) {
       return rec.count >= SEND_MAX;
     },
     record(ip) {
+      sweep();
       const key = String(ip || '?');
       const rec = counters.get(key);
       if (!rec || now() > rec.resetAt) {

@@ -12,7 +12,6 @@ const PARTNER_ID_MAX = 64;
 const API_KEY_PREFIX = 'v6sk_';
 const WEBHOOK_SECRET_PREFIX = 'v6wh_';
 const ENVELOPES_MAX_PER_PARTNER = 200;
-const ENVELOPE_ID_MAX = 40;
 const SIGNERS_MAX = 10;
 const IDEMPOTENCY_MAX = 128;
 const CALLBACK_MAX = 500;
@@ -719,48 +718,50 @@ function ipPubblici(hostname, dnsMod) {
  * (l'esito va nei log del chiamante); timeout fisso, nessun retry automatico
  * in v0 (la piattaforma puo' rileggere lo stato via GET). */
 async function dispatchWebhook(url, body, secret, httpsMod, dnsMod) {
-  return await new Promise(async (resolve) => {
+  return (async () => {
     let target;
     try {
       target = new URL(url);
     } catch (_) {
-      return resolve({ ok: false, reason: 'url' });
+      return { ok: false, reason: 'url' };
     }
     /* In test (V6_SAS_WEBHOOK_LOOPBACK=1) il partner puo' ricevere su
      * http://127.0.0.1: in produzione solo https verso host pubblici. */
     const loopbackOk = process.env.V6_SAS_WEBHOOK_LOOPBACK === '1';
     const httpOk = loopbackOk && target.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(target.hostname);
-    if (target.protocol !== 'https:' && !httpOk) return resolve({ ok: false, reason: 'protocollo' });
+    if (target.protocol !== 'https:' && !httpOk) return { ok: false, reason: 'protocollo' };
     const indirizzi = await ipPubblici(target.hostname, dnsMod);
     if (!indirizzi.length || indirizzi.some((ip) => {
       if (loopbackOk && (ip === '127.0.0.1' || ip === '::1')) return false;
       return ipPrivato(ip);
     })) {
-      return resolve({ ok: false, reason: 'host' });
+      return { ok: false, reason: 'host' };
     }
     const mod = httpOk ? require('http') : (httpsMod || require('https'));
     const payload = Buffer.from(String(body || ''), 'utf8');
-    const req = mod.request({
-      host: indirizzi[0],
-      servername: target.hostname,
-      port: target.port || (httpOk ? 80 : 443),
-      path: target.pathname + target.search,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': payload.length,
-        'Host': target.host,
-        'X-V6-Signature': webhookSignature(secret, payload.toString('utf8'))
-      },
-      timeout: 10000
-    }, (res) => {
-      res.resume();
-      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode }));
+    return await new Promise((resolve) => {
+      const req = mod.request({
+        host: indirizzi[0],
+        servername: target.hostname,
+        port: target.port || (httpOk ? 80 : 443),
+        path: target.pathname + target.search,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': payload.length,
+          'Host': target.host,
+          'X-V6-Signature': webhookSignature(secret, payload.toString('utf8'))
+        },
+        timeout: 10000
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode }));
+      });
+      req.on('timeout', () => { req.destroy(); resolve({ ok: false, reason: 'timeout' }); });
+      req.on('error', () => resolve({ ok: false, reason: 'rete' }));
+      req.end(payload);
     });
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, reason: 'timeout' }); });
-    req.on('error', () => resolve({ ok: false, reason: 'rete' }));
-    req.end(payload);
-  });
+  })();
 }
 
 /* ---------- Coda di retry per i webhook ----------

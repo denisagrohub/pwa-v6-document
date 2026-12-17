@@ -22,3 +22,6 @@ jobs:
         run: node tests/e2e.js
       - name: Test end-to-end firma da V6 Chat
         run: node tests/e2e-firma-chat.js
+      - name: Lint server (V6 Sign e V6 Attend)
+        run: npm run lint
+        working-directory: server

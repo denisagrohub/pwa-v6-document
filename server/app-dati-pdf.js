@@ -9,10 +9,10 @@
  * Fail-open: qualunque problema di estrazione non blocca la firma. */
 'use strict';
 
-const PIVA_LABEL = /(?:p\.\s?iva|p\.\s?i\.|partita\s+iva|vat(?:\s+(?:no\.?|nr\.?|number))?)\s*[:.\-]?\s*(?:it)?\s*([0-9]{11})/gi;
+const PIVA_LABEL = /(?:p\.\s?iva|p\.\s?i\.|partita\s+iva|vat(?:\s+(?:no\.?|nr\.?|number))?)\s*[:.-]?\s*(?:it)?\s*([0-9]{11})/gi;
 const PIVA_IT = /\bIT\s*([0-9]{11})\b/g;
 const CF_RE = /\b([A-Z]{6}[0-9]{2}[A-Z][0-9]{2}[A-Z][0-9]{3}[A-Z])\b/g;
-const RAGIONE_LABEL = /(?:ragione\s+sociale|denominazione(?:\s+sociale)?|societa\u0300|societ\u00e0)\s*[:\-]?\s*([^\n\r]{2,120})/gi;
+const RAGIONE_LABEL = /(?:ragione\s+sociale|denominazione(?:\s+sociale)?|societa\u0300|societ\u00e0)\s*[:-]?\s*([^\n\r]{2,120})/gi;
 
 /* Checksum della P.IVA italiana: posizioni dispari sommate, pari raddoppiate
  * con eventuale -9; il cifro di controllo e' (10 - somma % 10) % 10. */

@@ -24,7 +24,6 @@ const TOLLERANZA_MIN_MAX = 60;
 const SOGLIA_PERCENTUALE_DEFAULT = 70;
 const CORSISTA_NOME_MAX = 120;
 const CORSO_MAX = 160;
-const SESSIONE_ID_MAX = 40;
 const FOTO_MAX_BYTES = 800 * 1024;
 const STATI = ['programmata', 'attiva', 'chiusa'];
 /* Finestra di risposta di un checkpoint: entro la tolleranza l'evidenza vale
