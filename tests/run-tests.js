@@ -35,6 +35,36 @@ for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
 
+/* ---------- grafo dei moduli ES: ogni import risolve un export ---------- */
+
+console.log('\n[1b] grafo dei moduli ES (js/)');
+const exportMap = {};
+for (const f of APP_FILES) {
+  const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
+  const names = new Set();
+  for (const m of src.matchAll(/export\s*{([^}]+)}/g)) {
+    for (const n of m[1].split(',')) {
+      const nome = n.trim().split(/\s+as\s+/).pop().trim();
+      if (nome) names.add(nome);
+    }
+  }
+  for (const m of src.matchAll(/export\s+(?:async\s+)?(?:const|let|var|function\*?|class)\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
+  exportMap[f] = names;
+}
+for (const f of APP_FILES) {
+  const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
+  for (const m of src.matchAll(/import\s*{([^}]+)}\s*from\s*'\.\/([^']+)'/g)) {
+    const target = m[2];
+    ok(exportMap[target] !== undefined, 'js/' + f + ': il modulo ' + target + ' esiste');
+    if (exportMap[target] === undefined) continue;
+    for (const n of m[1].split(',')) {
+      const nome = n.trim().split(/\s+as\s+/)[0].trim();
+      if (!nome) continue;
+      ok(exportMap[target].has(nome), 'js/' + f + ': ' + nome + ' \u00e8 esportato da ' + target);
+    }
+  }
+}
+
 /* ---------- estrazione funzioni reali da app.js ---------- */
 
 const appSrc = APP_FILES.map((f) => fs.readFileSync(path.join(ROOT, 'js', f), 'utf8')).join('\n\n');
