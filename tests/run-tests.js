@@ -2942,6 +2942,32 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
       'crediti bonifici report: esito da-depurare e raccomandazione scritti nel PDF');
     ok(/Causale non parlante su 2 bonifici/.test(txtBD) && /nuovo bonifico parlante dal cedente/.test(txtBD) && /PASSATA/.test(txtBD) === false,
       'crediti bonifici report: il piano di rimedio con azione, responsabile e scadenza compare nel PDF');
+
+    /* 3. Allegato A3: tabella documenti con colori in trasparenza a colpo d'occhio */
+    const repA3 = await storeCr.reportPdf(pNB.pratica.id, 't1');
+    const docA3 = await pdfjsTest.getDocument({ data: new Uint8Array(repA3.pdf), isEvalSupported: false, useSystemFonts: false, disableFontFace: true }).promise;
+    const ultA3 = await docA3.getPage(docA3.numPages);
+    ok(Math.abs(ultA3.view[2] - 1190.55) < 1 && Math.abs(ultA3.view[3] - 841.89) < 1,
+      'crediti report A3: lultima pagina e la tabella documenti in formato A3 orizzontale');
+    const itemsA3 = await (await ultA3.getTextContent()).items;
+    const txtA3 = itemsA3.map((x) => x.str).join(' ').replace(/\s+/g, ' ');
+    ok(/ALLEGATO \u2014 TABELLA DOCUMENTI \(A3\)/.test(txtA3) && /Riepilogo: OK \d+/.test(txtA3),
+      'crediti report A3: titolo, intestazione pratica e riepilogo dei conteggi per colore');
+    ok(/Bonifici parlanti/.test(txtA3) && /MANCA/.test(txtA3) && /recupera dal cedente/.test(txtA3),
+      'crediti report A3: il bonifico mancante e marcato MANCA con lazione di recupero');
+    const zlibT = require('zlib');
+    let flussi = '';
+    const reStream = /stream\r?\n([\s\S]*?)endstream/g;
+    let matStream;
+    const rawA3 = repA3.pdf.toString('latin1');
+    while ((matStream = reStream.exec(rawA3))) {
+      try { flussi += zlibT.inflateSync(Buffer.from(matStream[1], 'latin1')).toString('latin1') + '\n'; } catch (_) { flussi += matStream[1] + '\n'; }
+    }
+    ok(/\/ca\s+0\.\d+/.test(rawA3) || /\/ca\s+0\.\d+/.test(flussi),
+      'crediti report A3: gli sfondi usano la trasparenza (ExtGState con alpha), i colori non coprono il testo');
+    ok(flussi.includes('0.13 0.55 0.3 rg') && flussi.includes('0.8 0.15 0.15 rg')
+      && flussi.includes('0.95 0.72 0.15 rg') && flussi.includes('0.9 0.45 0.1 rg'),
+      'crediti report A3: verde (ok), rosso (manca), ambra (da confermare) e arancio (difettoso) presenti nel PDF');
   } else {
     ok(true, 'pdfjs non disponibile: prova testo del report bonifici saltata');
   }

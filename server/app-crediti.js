@@ -958,6 +958,71 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     };
   }
 
+  /* ── Allegato A3: tabella documenti a colpo d'occhio ──
+   * Una pagina A3 orizzontale, una riga per voce della checklist, con lo
+   * sfondo colorato IN TRASPARENZA: verde = conforme, ambra = documento
+   * arrivato ma esito da confermare, arancio = difettoso (da rigenerare
+   * o approfondire), rosso = mancante obbligatoria, grigio = facoltativa
+   * senza documento. Il colore si vede prima di leggere: il rosso salta
+   * all'occhio e dice dove la due diligence sanguina. */
+  function paginaA3Documenti(L, t, p, val) {
+    const AL = 1190.55, AH = 841.89, MX = 40;
+    const page = L.doc.addPage([AL, AH]);
+    const COL = {
+      ok: { color: L.rgb(0.13, 0.55, 0.30), op: 0.20, label: 'OK', azione: 'cedibile' },
+      conferma: { color: L.rgb(0.95, 0.72, 0.15), op: 0.24, label: 'DA CONFERMARE', azione: 'conferma l\u2019esito' },
+      difetto: { color: L.rgb(0.90, 0.45, 0.10), op: 0.26, label: 'DIFETTOSO', azione: 'rigenera o approfondisci' },
+      manca: { color: L.rgb(0.80, 0.15, 0.15), op: 0.20, label: 'MANCA', azione: 'recupera dal cedente' },
+      facoltativa: { color: L.rgb(0.45, 0.45, 0.45), op: 0.12, label: 'facoltativa', azione: '-' }
+    };
+    const colVoce = (item, v) => {
+      if (v.esito === 'bloccante') return COL.difetto;
+      if (v.esito === 'da-approfondire') return COL.difetto;
+      if (v.esito === 'ok' && v.stato === 'certificata') return COL.ok;
+      if ((v.files || []).length) return COL.conferma;
+      if (item.obbligatoria) return COL.manca;
+      return COL.facoltativa;
+    };
+    page.drawRectangle({ x: 0, y: 0, width: AL, height: AH, color: L.rgb(1, 1, 1) });
+    page.drawText(L.pulito('ALLEGATO \u2014 TABELLA DOCUMENTI (A3)'), { x: MX, y: AH - 46, size: 14, font: L.bold, color: L.NAVY });
+    page.drawText(L.pulito(p.codice + ' \u2014 ' + p.etichetta + ' \u2014 ' + p.azienda + ' \u2014 esito del credito: ' + (val.esitoCredito.esito || 'incompleto').toUpperCase() + ' \u2014 completezza ' + val.completezza + '%'), { x: MX, y: AH - 62, size: 9, color: L.MUTED });
+    let lx = MX;
+    for (const k of ['ok', 'conferma', 'difetto', 'manca', 'facoltativa']) {
+      const c = COL[k];
+      page.drawRectangle({ x: lx, y: AH - 82, width: 12, height: 12, color: c.color, opacity: c.op, borderWidth: 0.5, borderColor: L.LINE });
+      page.drawText(c.label, { x: lx + 16, y: AH - 81, size: 7.5, color: L.INK });
+      lx += 16 + L.tw(c.label, 7.5) + 22;
+    }
+    const righe = t.checklist.filter((i) => voceAttiva(i, p)).map((item) => ({ item, r: rigaVoceReport(item, p), mat: matriceDi(t, item.codice) }));
+    let y = AH - 108;
+    let famCorrente = null;
+    for (const { item, r, mat } of righe) {
+      if (mat.famiglia !== famCorrente) {
+        famCorrente = mat.famiglia;
+        page.drawText(L.pulito('FAMIGLIA ' + famCorrente + ' \u2014 ' + (FAMIGLIE_DOC[famCorrente] || '')), { x: MX, y: y - 9, size: 8.5, font: L.bold, color: L.NAVY });
+        y -= 16;
+      }
+      const c = colVoce(item, r.v);
+      const titolo = L.wrapTesto(L.pulito(item.titolo), (t2) => L.tw(t2, 7.4), 385).slice(0, 2);
+      const alt = Math.max(15, titolo.length * 10 + 5);
+      page.drawRectangle({ x: MX - 4, y: y - alt + 3, width: AL - MX * 2 + 8, height: alt, color: c.color, opacity: c.op, borderWidth: 0.3, borderColor: L.LINE });
+      titolo.forEach((ln, i2) => page.drawText(ln, { x: MX + 2, y: y - 8 - i2 * 10, size: 7.4, color: L.INK }));
+      page.drawText(c.label, { x: 445, y: y - 8, size: 7.4, font: L.bold, color: L.INK });
+      page.drawText(L.pulito(c.azione), { x: 545, y: y - 8, size: 7.4, color: L.MUTED });
+      const doc = (r.v.files || []).map((f) => f.nome + (f.cid ? ' (' + f.cid + ')' : '')).join(' + ') || 'Nessun documento';
+      const docRighe = L.wrapTesto(L.pulito(doc), (t2) => L.tw(t2, 7.2), 300).slice(0, 2);
+      docRighe.forEach((ln, i2) => page.drawText(ln, { x: 690, y: y - 8 - i2 * 9.5, size: 7.2, color: (r.v.files || []).length ? L.INK : L.MUTED }));
+      page.drawText(L.pulito((r.v.files || []).length ? 'SHA ' + String(r.v.files[0].sha256).slice(0, 12) + '\u2026' : ''), { x: 1040, y: y - 8, size: 7, color: L.MUTED });
+      if (r.esito && r.esito !== 'ok') page.drawText(L.pulito('esito: ' + r.esito + (r.note ? ' \u2014 ' + r.note : '')), { x: 545, y: y - 8 - (titolo.length > 1 ? 10 : 0), size: 7.2, color: L.MUTED });
+      y -= alt + 2;
+      if (y < 40) break;
+    }
+    const conta = { ok: 0, conferma: 0, difetto: 0, manca: 0, facoltativa: 0 };
+    for (const { item, r } of righe) conta[colVoce(item, r.v) === COL.ok ? 'ok' : colVoce(item, r.v) === COL.conferma ? 'conferma' : colVoce(item, r.v) === COL.difetto ? 'difetto' : colVoce(item, r.v) === COL.manca ? 'manca' : 'facoltativa']++;
+    page.drawText(L.pulito('Riepilogo: ' + COL.ok.label + ' ' + conta.ok + ' \u2022 ' + COL.conferma.label + ' ' + conta.conferma + ' \u2022 ' + COL.difetto.label + ' ' + conta.difetto + ' \u2022 ' + COL.manca.label + ' ' + conta.manca + ' \u2022 ' + COL.facoltativa.label + ' ' + conta.facoltativa + '   \u2014   le famiglie A\u2013F senza righe verdi non passano la due diligence'), { x: MX, y: 12, size: 8, color: L.INK });
+    return page;
+  }
+
   async function reportPdf(id, tenant) {
     const p = mio(id, tenant);
     if (!p) return null;
@@ -1126,6 +1191,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       L.page.drawText(ln, { x: M, y: L.y, size: 7.4, color: L.MUTED });
       L.y -= 10;
     }
+    paginaA3Documenti(L, t, p, val);
     return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash };
   }
 
