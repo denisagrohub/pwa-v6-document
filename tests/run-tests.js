@@ -3073,6 +3073,45 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && voceFattureP1.files.every((x, i, a) => a.findIndex((y) => y.sha256 === x.sha256) === i),
     'crediti dedup: lo stesso SHA-256 (cartelle duplicate) non associa due volte la fattura, una fattura diversa passa');
 
+  /* Pattern estesi dal test reale Deste: abbreviazioni e titoli veri. */
+  ok(creditiMod.analizzaNome('Manduca bon ft 125_acc.pdf').voci[0] === 'sb-bonifici'
+    && creditiMod.analizzaNome('TABELLA MILLESIMI.pdf').voci[0] === 'sb-millesimali'
+    && creditiMod.analizzaNome('MASON - Notifica prel. BHR 2023.12.04.pdf').voci[0] === 'sb-dich-notoria',
+    'crediti pattern: bon (abbreviazione), millesimi e notifica prel riconosciuti dal nome');
+  ok(creditiMod.analizzaNome('SUAP-ricevuta.PDF').voci[0] === 'sb-titolo-edilizio'
+    && creditiMod.analizzaNome('NCV - DOCFA variazione catastale.pdf') !== null
+    && creditiMod.analizzaNome('Richiesta Proroga fine lavori.pdf').voci[0] === 'sb-evidenza-credito',
+    'crediti pattern: suap/agibilita, docfa e proroga riconosciuti dal nome');
+
+  /* Gemello firmato .p7m: si analizza come il PDF dentro la busta e non
+   * duplica la voce quando il gemello in chiaro e' gia' associato. */
+  ok(creditiMod.nomeSenzaFirma('CTR BHR 2023.02.03 firmato.pdf.p7m') === 'CTR BHR 2023.02.03 firmato.pdf',
+    'crediti p7m: il nome dentro la busta firma e\u2019 il PDF in chiaro');
+  const anP7m = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f4', nome: 'Cessione cedente/Rossi/fatture nuova.pdf.p7m', sha256: 'e'.repeat(64) }
+  ]);
+  const voceFattureP7m = storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id).voci.find((v) => v.codice === 'sb-fatture');
+  ok(anP7m.analisi.associazioni.filter((a) => a.voce === 'sb-fatture').length === 0
+    && !voceFattureP7m.files.some((x) => /\.p7m$/i.test(x.nome || '')),
+    'crediti p7m: il gemello firmato non entra dove il PDF in chiaro e\u2019 gia\u2019 associato');
+
+  /* Riconoscimento dal TESTO (OCR): il nome opaco decide il contenuto, e il
+   * punteggio evita che un bonifico che cita «fattura n. 125» diventi fattura. */
+  const testoBon = 'Bonifico istantaneo per riqualificazione energetica. DATI ORDINANTE. DATI BENEFICIARIO. DATI DEL BONIFICO. IMPORTO IN EURO. DESCRIZIONE Acconto Fattura n. 125. NUMERO FATTURA. CAUSALE.';
+  ok(creditiMod.analizzaTesto(testoBon).voci[0] === 'sb-bonifici',
+    'crediti testo: la ricevuta bonifico resta bonifici anche se cita la fattura');
+  const testoFatt = 'FATTURA n. 125 del 16/12/25. Importo dei lavori. IVA. Totale fattura. Imposta. Il totale fattura comprende i costi. Fattura emessa da Bio-House.';
+  ok(creditiMod.analizzaTesto(testoFatt).voci[0] === 'sb-fatture',
+    'crediti testo: la fattura vince per occorrenze sul bonifico citato');
+  ok(creditiMod.analizzaTesto('Modello Unico informatico di aggiornamento degli atti catastali DOCFA').voci[0] === 'iva-visura-catastale'
+    && creditiMod.analizzaTesto('pagina vuota senza termini utili') === null,
+    'crediti testo: DOCFA riconosciuto dal contenuto, testo senza termini resta null');
+  const anOcr = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f5', nome: 'Cessione cedente/Rossi/NCV131.PDF', sha256: 'f'.repeat(64), testo: 'NOTIFICA PRELIMINARE per aggiornamento cantiere D.Lgs 81/2008 data della comunicazione e inizio lavori' }
+  ]);
+  ok(anOcr.analisi.associazioni.some((a) => a.voce === 'sb-dich-notoria' && a.pratica === p1.pratica.codice),
+    'crediti testo: il file dal nome opaco viene associato grazie al testo OCR');
+
   /* Conferma in batch: le voci con documento e nessun esito passano a ok */
   const batchKyc = storeCr.confermaTuttoCedente('t1');
   const kycPres = storeCr.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-presentazione');
