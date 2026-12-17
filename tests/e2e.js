@@ -29,6 +29,7 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-depositi.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-spedizioni.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-sign-crediti.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-spedizioni.json.tmp-x'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-spedizioni-')) fs.rmSync(path.join(os.tmpdir(), f), { recursive: true, force: true });
@@ -891,6 +892,69 @@ function assert(cond, msg) {
   const credDopo = await req('GET', '/api/app/gestione/crediti', null, loginForma.json().token);
   assert(credDopo.status === 200 && !(credDopo.json().miei || []).some((p) => p.id === credId),
     'crediti: dopo l\u2019eliminazione la pratica non compare piu\u2019');
+
+  /* V6crediti: console dedicata (/crediti) con accesso separato ma stessa
+   * identita: registro cedenti inseriti a mano (tenant 'email:...'), upload
+   * dei documenti per conto del cedente finche' non c'e' il dataroom. */
+  const pagCrediti = await req('GET', '/crediti');
+  assert(pagCrediti.status === 200 && pagCrediti.buf.toString().includes('V6crediti'),
+    'crediti console: la pagina /crediti serve la console dedicata');
+  const cedNoTok = await req('GET', '/api/app/gestione/crediti-cedenti');
+  assert(cedNoTok.status === 401, 'crediti console: registro cedenti senza token -> 401');
+  const cedAzienda = await req('GET', '/api/app/gestione/crediti-cedenti', null, loginForma.json().token);
+  assert(cedAzienda.status === 403, 'crediti console: l\u2019azienda non vede il registro cedenti (operativa dell\u2019operatore)');
+  const cedBad = await req('POST', '/api/app/gestione/crediti-cedenti', { nome: 'Rossi Costruzioni Srl', email: 'no-mail' }, tok);
+  assert(cedBad.status === 400, 'crediti console: cedente con email non valida rifiutato');
+  const cedOk = await req('POST', '/api/app/gestione/crediti-cedenti', { nome: 'Rossi Costruzioni Srl', email: 'Cedente@e2e.it' }, tok);
+  assert(cedOk.status === 200 && cedOk.json().ok && cedOk.json().creato === true
+    && cedOk.json().cedente.tenant === 'email:cedente@e2e.it',
+    'crediti console: cedente manuale creato con tenant email normalizzato');
+  const cedDup = await req('POST', '/api/app/gestione/crediti-cedenti', { nome: 'Rossi Costruzioni Srl', email: 'cedente@e2e.it' }, tok);
+  assert(cedDup.status === 200 && cedDup.json().creato === false, 'crediti console: cedente duplicato idempotente');
+  const cedLista = await req('GET', '/api/app/gestione/crediti-cedenti', null, tok);
+  const cedMan = (cedLista.json().cedenti || []).find((c) => c.tenant === 'email:cedente@e2e.it');
+  assert(cedLista.status === 200 && cedMan && cedMan.azienda === 'Rossi Costruzioni Srl'
+    && cedLista.json().cedenti.some((c) => c.tenant === partnerId),
+    'crediti console: il registro unisce cedenti manuali e aziende registrate');
+  const spedCedNoTok = await req('POST', '/api/app/gestione/spedizioni', { nome: 'per conto' }, loginForma.json().token);
+  assert(spedCedNoTok.status !== 500, 'crediti console: creazione spedizione azienda non manda in errore il server');
+  const spedCed = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'documenti-rossi', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  assert(spedCed.status === 200 && spedCed.json().ok, 'crediti console: l\u2019operatore apre la spedizione per conto del cedente');
+  const spedCedId = spedCed.json().spedizione.id;
+  const spedCedLista = await req('GET', '/api/app/gestione/spedizioni', null, tok);
+  const spedCedRec = (spedCedLista.json().registro || []).find((x) => x.id === spedCedId);
+  assert(spedCedRec && spedCedRec.tenant === 'email:cedente@e2e.it' && spedCedRec.azienda === 'Rossi Costruzioni Srl',
+    'crediti console: la spedizione vive sul tenant del cedente con il suo nome');
+  const spedCedReg = await req('POST', '/api/app/gestione/spedizioni/' + spedCedId + '/files',
+    { nome: 'visura-rossi.pdf', dimensione: corpoA.length }, tok);
+  assert(spedCedReg.status === 200 && spedCedReg.json().ok, 'crediti console: registrazione file per conto (tenant dalla spedizione)');
+  const spedCedChunk = await spedRaw('/api/app/gestione/spedizioni/' + spedCedId + '/files/' + spedCedReg.json().file.id + '/0', corpoA, tok);
+  assert(spedCedChunk.status === 200 && spedCedChunk.json().ok, 'crediti console: chunk per conto accettato');
+  const spedCedChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedCedId + '/chiudi', {}, tok);
+  assert(spedCedChiudi.status === 200 && spedCedChiudi.json().ok && String(spedCedChiudi.json().spedizione.cid || '').startsWith('V6X-'),
+    'crediti console: chiusura e certificato della spedizione del cedente');
+  const spedCedFdl = await req('GET', '/api/app/gestione/spedizioni/' + spedCedId + '/files/' + spedCedReg.json().file.id, null, tok);
+  assert(spedCedFdl.status === 200 && Buffer.compare(spedCedFdl.buf, corpoA) === 0,
+    'crediti console: file del cedente scaricabile identico dall\u2019operatore');
+  const kycCed = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
+  assert(kycCed.status === 200 && kycCed.json().scheda.voci.length === 16,
+    'crediti console: scheda KYC del cedente manuale con le 16 voci');
+  const kycCedVoce = await req('POST', '/api/app/gestione/crediti-cedente/kyc-visura',
+    { tenant: 'email:cedente@e2e.it', file: { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, esito: 'ok' }, tok);
+  assert(kycCedVoce.status === 200 && kycCedVoce.json().scheda.voci.find((v) => v.codice === 'kyc-visura').stato === 'certificata',
+    'crediti console: voce KYC del cedente con documento certificato');
+  const pratCed = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', multiutenza: false }, tok);
+  assert(pratCed.status === 200 && pratCed.json().pratica.azienda === 'Rossi Costruzioni Srl',
+    'crediti console: pratica sul cedente manuale con nome azienda risolto dal registro');
+  const pratCedAssoc = await req('POST', '/api/app/gestione/crediti/' + pratCed.json().pratica.id + '/voci/sb-visura-pre/associa',
+    { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, tok);
+  const voceCedAssoc = pratCedAssoc.json().pratica && pratCedAssoc.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre');
+  assert(pratCedAssoc.status === 200 && voceCedAssoc && voceCedAssoc.files[0].sha256 && voceCedAssoc.files[0].cid,
+    'crediti console: documento della spedizione del cedente associato con sha256 e cid');
+  const pratCedElim = await req('DELETE', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok);
+  assert(pratCedElim.status === 200, 'crediti console: pulizia pratica di prova');
 
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');

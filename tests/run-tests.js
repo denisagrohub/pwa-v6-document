@@ -2780,6 +2780,25 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && cloneCr.schedaCedente('t1').scheda.verificata === true && cloneCr.stats().contatore === storeCr.stats().contatore,
     'crediti: serialize/hydrate roundtrip (pratiche, KYC, contatore codici)');
 
+  /* Registro cedenti: inserimento manuale, idempotenza, tenant email */
+  const ced1 = storeCr.creaCedente({ nome: 'Rossi Building Srl', email: 'Rossi@Example.IT ' });
+  ok(ced1.ok && ced1.creato === true && ced1.cedente.tenant === 'email:rossi@example.it' && ced1.cedente.email === 'rossi@example.it',
+    'crediti: cedente manuale creato con tenant email normalizzato');
+  const ced2 = storeCr.creaCedente({ nome: 'Rossi Building Srl', email: 'rossi@example.it' });
+  ok(ced2.ok && ced2.creato === false && storeCr.listaCedenti().filter((c) => c.manuale).length === 1,
+    'crediti: cedente duplicato idempotente (stesso tenant, nessun duplicato)');
+  ok(!storeCr.creaCedente({ nome: 'X', email: 'no-mail' }).ok && !storeCr.creaCedente({ nome: '', email: 'a@b.it' }).ok,
+    'crediti: cedente senza nome o con email non valida rifiutato');
+  const kycMan = storeCr.schedaCedente('email:rossi@example.it');
+  ok(kycMan.ok && kycMan.scheda.voci.length === creditiMod.KYC_CEDENTE.length,
+    'crediti: la scheda KYC del cedente manuale nasce pronta con tutte le voci');
+  ok(storeCr.listaCedenti().some((c) => c.tenant === 't1' && !c.manuale),
+    'crediti: i cedenti dedotti dalle pratiche compaiono nel registro');
+  const cloneCed = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  cloneCed.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
+  ok(cloneCed.listaCedenti().length === storeCr.listaCedenti().length && cloneCed.nomeCedente('email:rossi@example.it') === 'Rossi Building Srl',
+    'crediti: il registro cedenti sopravvive al roundtrip serialize/hydrate');
+
   /* Isolamento: il tenant vede solo le sue pratiche */
   ok(storeCr.listaPratiche('t2').length === 0 && storeCr.schedaCedente('t2').scheda.verificata === false,
     'crediti: pratiche e KYC di un altro tenant invisibili (isolamento)');

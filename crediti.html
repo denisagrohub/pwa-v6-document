@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Console di due diligence</title>
+<meta name="description" content="Console operativa V6crediti: cedenti, spedizioni certificate e pratiche di due diligence sui crediti.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<style>
+  :root {
+    --navy-900: #070d1a;
+    --navy-800: #0b1426;
+    --navy-700: #12203a;
+    --linea: rgba(226, 194, 92, .18);
+    --oro: #e2c25c;
+    --testo: #e8edf7;
+    --testo-soft: #93a3c0;
+    --ok: #43d17c;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(226, 194, 92, .10), transparent 60%),
+      radial-gradient(900px 600px at -10% 110%, rgba(93, 120, 255, .12), transparent 55%),
+      var(--navy-900);
+    color: var(--testo);
+    min-height: 100vh;
+  }
+  .testa {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding: 20px 26px; border-bottom: 1px solid var(--linea);
+    background: rgba(11, 20, 38, .75); position: sticky; top: 0; backdrop-filter: blur(8px); z-index: 5;
+  }
+  .marchio { display: flex; align-items: baseline; gap: 10px; }
+  .marchio strong { font-size: 20px; letter-spacing: .5px; }
+  .marchio span { color: var(--testo-soft); font-size: 13px; }
+  .badge-addon {
+    font-size: 11px; color: var(--navy-900); background: var(--oro);
+    padding: 2px 8px; border-radius: 999px; font-weight: 700; vertical-align: middle;
+  }
+  main { max-width: 1060px; margin: 0 auto; padding: 22px 18px 60px; display: grid; gap: 18px; }
+  .sezione {
+    background: rgba(18, 32, 58, .55); border: 1px solid var(--linea);
+    border-radius: 14px; padding: 18px;
+  }
+  .intestazione { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+  .intestazione h2 { font-size: 17px; }
+  .vuoto { color: var(--testo-soft); font-size: 13.5px; line-height: 1.55; margin: 6px 0 10px; }
+  .riga {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border: 1px solid var(--linea); border-radius: 10px; margin-top: 8px;
+    background: rgba(7, 13, 26, .45); flex-wrap: wrap;
+  }
+  .principale { display: flex; flex-direction: column; gap: 3px; min-width: 240px; flex: 1; }
+  .principale strong { font-size: 14.5px; }
+  .dettaglio { color: var(--testo-soft); font-size: 12.5px; }
+  .azioni { display: flex; gap: 6px; flex-wrap: wrap; }
+  .modulo {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
+    border: 1px solid var(--linea); border-radius: 10px; padding: 12px; margin-top: 10px;
+    background: rgba(7, 13, 26, .45);
+  }
+  .modulo label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--testo-soft); flex: 1 1 160px; }
+  .modulo input, .modulo select {
+    background: var(--navy-800); color: var(--testo); border: 1px solid var(--linea);
+    border-radius: 8px; padding: 8px 10px; font-size: 13.5px;
+  }
+  .modulo .check { flex-direction: row; align-items: center; }
+  .btn {
+    background: var(--oro); color: var(--navy-900); border: 0; border-radius: 8px;
+    padding: 9px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+  }
+  .btn.mini { padding: 6px 10px; font-size: 12.5px; }
+  .btn.ghost { background: transparent; color: var(--testo); border: 1px solid var(--linea); font-weight: 500; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .stato {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    background: var(--navy-700); border: 1px solid var(--linea); color: var(--testo);
+    padding: 10px 16px; border-radius: 10px; font-size: 13px; max-width: 90vw; z-index: 50;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, .45); display: none;
+  }
+  .stato.err { color: var(--err); }
+  .nascosto { display: none !important; }
+  .login-box { max-width: 430px; margin: 8vh auto; }
+  .login-box .modulo { flex-direction: column; align-items: stretch; }
+  .piede { text-align: center; color: var(--testo-soft); font-size: 12.5px; padding: 24px; border-top: 1px solid var(--linea); }
+  .piede a { color: var(--oro); }
+  a.collegamento { color: var(--oro); font-size: 13px; }
+</style>
+</head>
+<body>
+
+<header class="testa">
+  <div class="marchio">
+    <strong>💰 V6crediti</strong> <span class="badge-addon">Add-on</span>
+    <span>Due diligence sui crediti — console operativa</span>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <a class="collegamento" href="/dashboard">← V6 Sign</a>
+    <button class="btn mini ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+
+<div class="sezione login-box nascosto" id="login">
+  <div class="intestazione"><h2>🔐 Accesso V6crediti</h2></div>
+  <p class="vuoto">Console riservata all'operativa V6crediti (operatore V6 e, in futuro, revisori autorizzati). Usa la stessa identità di V6 Sign: email aziendale e codice.</p>
+  <div class="modulo">
+    <label>Email aziendale <input type="email" id="login-email" autocomplete="username"></label>
+    <button class="btn" id="login-richiedi" type="button">📧 Richiedi codice</button>
+    <label>Codice ricevuto <input type="text" id="login-codice" inputmode="numeric" autocomplete="one-time-code"></label>
+    <label>Codice 2FA (se attivo) <input type="text" id="login-totp" inputmode="numeric" autocomplete="one-time-code"></label>
+    <button class="btn" id="login-entra" type="button">Entra</button>
+  </div>
+</div>
+
+<main id="console" class="nascosto">
+  <section class="sezione" id="sec-cedenti">
+    <div class="intestazione">
+      <h2>🏢 Cedenti</h2>
+      <button class="btn mini" id="ced-ricarica" type="button">🔄 Ricarica</button>
+    </div>
+    <p class="vuoto">Registro delle aziende cedenti: quelle iscritte al servizio e quelle inserite a mano (nome + email) finché non c'è il dataroom. L'email crea il tenant dell'azienda: quando si iscriverà con quella email, i suoi dati si ricongiungono al profilo registrato.</p>
+    <div id="lista-cedenti"></div>
+    <div class="modulo" id="ced-nuovo">
+      <label>Nome azienda <input type="text" id="ced-nome" placeholder="Es. Rossi Building Srl"></label>
+      <label>Email azienda <input type="email" id="ced-email" placeholder="amministrazione@azienda.it"></label>
+      <button class="btn mini" id="ced-crea" type="button">➕ Inserisci cedente</button>
+    </div>
+  </section>
+
+  <section class="sezione" id="sec-spedizioni">
+    <div class="intestazione">
+      <h2>🚚 Spedizioni certificate</h2>
+      <button class="btn mini" id="sped-toggle" type="button">➕ Nuova spedizione</button>
+    </div>
+    <p class="vuoto">Documenti pesanti (anche centinaia di MB) caricati per conto del cedente, a pezzi da 8 MB, certificati come ARRIVO con un solo atto: sha256 per file, manifesto in catena, marca temporale. Da qui si aprono, si chiudono e si scarica il certificato.</p>
+    <div class="modulo nascosto" id="sped-nuova">
+      <label>Cedente <select id="sped-cedente"></select></label>
+      <label>Nome spedizione <input type="text" id="sped-nome" placeholder="Es. Documenti Superbonus Rossi"></label>
+      <label>Nota <input type="text" id="sped-nota" placeholder="facoltativa"></label>
+      <label class="check"><input type="checkbox" id="sped-conserva" checked> Conserva i file scaricabili</label>
+      <button class="btn mini" id="sped-crea" type="button">Apri</button>
+    </div>
+    <div id="lista-spedizioni"></div>
+  </section>
+
+  <section class="sezione" id="sec-pratiche">
+    <div class="intestazione">
+      <h2>💰 Pratiche di due diligence</h2>
+      <button class="btn mini" id="credito-toggle" type="button">➕ Nuova pratica</button>
+    </div>
+    <p class="vuoto">Una pratica per operazione di cessione: apri la checklist della tipologia di credito, collega i documenti certificati delle spedizioni, valuta le voci e genera il report. La scheda KYC del cedente si verifica una volta e vale per tutte le pratiche.</p>
+    <div class="modulo nascosto" id="credito-nuovo">
+      <label>Cedente <select id="credito-cedente"></select></label>
+      <label>Tipologia <select id="credito-tipologia"></select></label>
+      <label>Nome pratica <input type="text" id="credito-etichetta" placeholder="Es. Superbonus Rossi 2024"></label>
+      <label class="check"><input type="checkbox" id="credito-multiutenza"> Multiutenza (condomini)</label>
+      <button class="btn mini" id="credito-crea" type="button">Apri pratica</button>
+    </div>
+    <div id="lista-pratiche"></div>
+  </section>
+</main>
+
+<div class="stato" id="stato" role="status" aria-live="polite"></div>
+
+<footer class="piede">
+  V6crediti · due diligence as a service · <a href="/dashboard">Dashboard V6 Sign</a> · <a href="/verifica">Verifica certificati</a>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_KEY = 'v6-sign-ruolo';
+  var cedenti = [], pratiche = [], spedizioni = [], tipologie = [], limiti = null;
+  var praticaApertaId = null;
+
+  function $(id) { return document.getElementById(id); }
+  function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>\"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtMB(n) {
+    if (!n) return '0';
+    if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function statoIcona(st, scaduta) {
+    if (scaduta) return '⏰';
+    return { mancante: '⬜', 'da-richiedere': '📨', caricata: '📎', certificata: '✅' }[st] || '⬜';
+  }
+  function esitoIcona(e) { return { ok: '✅', 'da-approfondire': '🔍', bloccante: '⛔' }[e] || ''; }
+  function stato(msg, isErr) {
+    var el = $('stato');
+    el.textContent = msg || '';
+    el.classList.toggle('err', !!isErr);
+    el.style.display = msg ? 'block' : 'none';
+    clearTimeout(stato.timer);
+    if (msg && !isErr) stato.timer = setTimeout(function () { el.style.display = 'none'; }, 6000);
+  }
+  function msgUmano(msg) {
+    var m = String(msg || '');
+    if (/sessione scaduta/i.test(m)) return 'Sessione scaduta: ricarica la pagina ed entra di nuovo.';
+    if (/server non raggiungibile|failed to fetch|networkerror/i.test(m)) return 'Connessione al server non riuscita: controlla la rete e riprova.';
+    return m || 'Operazione non riuscita: riprova.';
+  }
+  function richiedi(path, opzioni) {
+    var opts = opzioni || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + leggiToken() }, (opts.headers || {}));
+    return fetch(path, opts).then(function (res) {
+      if (res.status === 401) {
+        esci();
+        throw new Error('sessione scaduta');
+      }
+      return res;
+    });
+  }
+  function leggiJson(res) { return res.json().catch(function () { return {}; }); }
+  function gestisci(err) {
+    if (err && err.message === 'sessione scaduta') return;
+    stato('❌ ' + msgUmano(err && err.message), true);
+  }
+
+  /* ── Accesso: stessa identità di V6 Sign, pagina dedicata ──────────── */
+  function mostraLogin() {
+    $('login').classList.remove('nascosto');
+    $('console').classList.add('nascosto');
+  }
+  function mostraConsole() {
+    $('login').classList.add('nascosto');
+    $('console').classList.remove('nascosto');
+    carica();
+  }
+  function esci() {
+    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(RUOLO_KEY); } catch (_) { /* ignora */ }
+    mostraLogin();
+  }
+  $('login-richiedi').addEventListener('click', function () {
+    var btn = this, email = ($('login-email').value || '').trim();
+    if (!email) { stato('❌ Inserisci l\u2019email aziendale registrata.', true); return; }
+    btn.disabled = true;
+    fetch('/api/app/login/email', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok || !r.d.ok) throw new Error(r.d.error || 'Invio non riuscito');
+        stato('✅ Codice inviato: controlla la casella (valido ' + (r.d.expiresInMinutes || 10) + ' minuti).');
+        $('login-codice').focus();
+      }).catch(function (err) { gestisci(err); })
+      .then(function () { btn.disabled = false; });
+  });
+  $('login-entra').addEventListener('click', function () {
+    var btn = this, code = ($('login-codice').value || '').trim();
+    if (!code) { stato('❌ Inserisci il codice ricevuto via email.', true); return; }
+    btn.disabled = true;
+    fetch('/api/app/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'email', code: code, email: ($('login-email').value || '').trim(), totp: ($('login-totp').value || '').trim() || undefined })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok || !r.d.token) throw new Error(r.d.error || 'Accesso rifiutato');
+        try {
+          localStorage.setItem(TOKEN_KEY, r.d.token);
+          localStorage.setItem(RUOLO_KEY, r.d.ruolo || 'operatore');
+          if (r.d.email) localStorage.setItem('v6-sign-email', r.d.email);
+        } catch (_) { /* modalità privata */ }
+        $('login-codice').value = ''; $('login-totp').value = '';
+        if ((r.d.ruolo || 'operatore') === 'azienda') {
+          stato('Questa console è riservata all\u2019operativa: le aziende vedono i loro dati dalla dashboard V6 Sign.', true);
+          return;
+        }
+        mostraConsole();
+      }).catch(function (err) { gestisci(err); })
+      .then(function () { btn.disabled = false; });
+  });
+  $('esci').addEventListener('click', esci);
+
+  /* ── Caricamento dati ───────────────────────────────────────────────── */
+  function carica() {
+    return Promise.all([
+      richiedi('/api/app/gestione/crediti-cedenti').then(leggiJson),
+      richiedi('/api/app/gestione/crediti').then(leggiJson),
+      richiedi('/api/app/gestione/spedizioni').then(leggiJson)
+    ]).then(function (risultati) {
+      cedenti = (risultati[0] && risultati[0].cedenti) || [];
+      tipologie = (risultati[1] && risultati[1].tipologie) || [];
+      pratiche = (risultati[1] && risultati[1].registro) || [];
+      limiti = (risultati[2] && risultati[2].limiti) || null;
+      spedizioni = (risultati[2] && risultati[2].registro) || [];
+      renderCedenti();
+      renderSpedizioni();
+      renderPratiche();
+    }).catch(gestisci);
+  }
+  $('ced-ricarica').addEventListener('click', function () { carica().then(function () { stato('🔄 Dati ricaricati.'); }); });
+
+  function nomeCedente(tenant) {
+    var c = cedenti.find(function (x) { return x.tenant === tenant; });
+    return c ? (c.azienda || tenant) : tenant;
+  }
+  function opzioniCedenti(sel, tranne) {
+    sel.innerHTML = '';
+    cedenti.forEach(function (c) {
+      if (tranne && c.tenant === tranne) return;
+      var o = document.createElement('option');
+      o.value = c.tenant;
+      o.textContent = (c.azienda || c.email || c.tenant) + (c.registrata ? ' · registrata' : '');
+      sel.appendChild(o);
+    });
+  }
+
+  /* ── Cedenti ────────────────────────────────────────────────────────── */
+  function renderCedenti() {
+    var wrap = $('lista-cedenti');
+    wrap.innerHTML = '';
+    if (!cedenti.length) {
+      wrap.innerHTML = '<p class="vuoto" style="display:block">Nessun cedente ancora: inserisci la prima azienda qui sotto (nome + email), oppure apri una pratica scegliendola tra le aziende registrate.</p>';
+    }
+    cedenti.forEach(function (c) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      riga.innerHTML =
+        '<div class="principale"><strong>🏢 ' + esc(c.azienda || c.tenant) + '</strong>' +
+        '<span class="dettaglio">' + esc(c.email || c.tenant) +
+        (c.registrata ? ' · iscritta al servizio' : ' · inserita a mano') +
+        ' · dal ' + esc((c.createdAt ? new Date(c.createdAt) : new Date()).toISOString().slice(0, 10)) + '</span></div>' +
+        '<div class="azioni"></div>';
+      var azioni = riga.querySelector('.azioni');
+      function btn(label, fn, ghost) {
+        var b = document.createElement('button');
+        b.className = 'btn mini' + (ghost ? ' ghost' : '');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        azioni.appendChild(b);
+      }
+      btn('🏛 KYC', function () { apriCedente(c.tenant); });
+      btn('🚚 Spedizione', function () {
+        opzioniCedenti($('sped-cedente'));
+        $('sped-cedente').value = c.tenant;
+        $('sped-nuova').classList.remove('nascosto');
+        $('sped-nome').focus();
+        location.hash = 'sec-spedizioni';
+      }, true);
+      btn('💰 Pratica', function () {
+        opzioniCedenti($('credito-cedente'));
+        $('credito-cedente').value = c.tenant;
+        $('credito-nuovo').classList.remove('nascosto');
+        $('credito-etichetta').focus();
+        location.hash = 'sec-pratiche';
+      }, true);
+      wrap.appendChild(riga);
+    });
+  }
+  $('ced-crea').addEventListener('click', function () {
+    var nome = ($('ced-nome').value || '').trim();
+    var email = ($('ced-email').value || '').trim();
+    if (!nome || !email) { stato('❌ Servono nome ed email dell\u2019azienda: l\u2019email crea il suo tenant.', true); return; }
+    richiedi('/api/app/gestione/crediti-cedenti', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nome: nome, email: email })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Inserimento non riuscito');
+        $('ced-nome').value = ''; $('ced-email').value = '';
+        stato(r.d.creato ? '🏢 Cedente inserito: scheda KYC pronta. Ora apri una spedizione o una pratica per lui.' : '🏢 Cedente già presente nel registro: dati aggiornati.');
+        return carica();
+      }).catch(gestisci);
+  });
+
+  /* ── Scheda KYC del cedente ─────────────────────────────────────────── */
+  function apriCedente(tenant) {
+    richiedi('/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent(tenant))
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Scheda non disponibile');
+        apriChecklist(r.d.scheda, tenant, '🏛 Scheda cedente (KYC) — ' + nomeCedente(tenant), salvaVoceCedente);
+      }).catch(gestisci);
+  }
+  function salvaVoceCedente(tenant, codice, payload) {
+    return richiedi('/api/app/gestione/crediti-cedente/' + encodeURIComponent(codice), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({}, payload || {}, { tenant: tenant }))
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Azione non riuscita');
+        stato('✅ Scheda cedente aggiornata.');
+        apriCedente(tenant);
+      });
+  }
+
+  /* ── Checklist generica (pratiche e KYC) ────────────────────────────── */
+  function apriChecklist(scheda, tenant, titolo, salvaVoce) {
+    var wrap = $('lista-pratiche');
+    var vecchio = $('checklist-box');
+    if (vecchio) vecchio.remove();
+    var box = document.createElement('div');
+    box.className = 'modulo';
+    box.id = 'checklist-box';
+    box.style.flexDirection = 'column';
+    box.style.alignItems = 'stretch';
+    box.innerHTML = '<strong>' + esc(titolo) + ' · completezza ' + (scheda.completezza || 0) + '%' +
+      (scheda.verificata ? ' · verificata ✅' : (scheda.mancanti ? ' · mancanti: ' + scheda.mancanti.length : '')) +
+      (scheda.bloccanti && scheda.bloccanti.length ? ' · ⛔ critiche aperte: ' + scheda.bloccanti.length : '') + '</strong>' +
+      '<div id="checklist-voci"></div>' +
+      '<div><button class="btn mini ghost" id="checklist-chiudi" type="button">Chiudi</button></div>';
+    wrap.insertBefore(box, wrap.firstChild);
+    box.querySelector('#checklist-chiudi').addEventListener('click', function () { box.remove(); });
+    var vociWrap = box.querySelector('#checklist-voci');
+    (scheda.voci || []).forEach(function (voce) {
+      vociWrap.appendChild(rigaVoce(voce, tenant, function (payload) {
+        salvaVoce(tenant, voce.codice, payload).catch(gestisci);
+      }));
+    });
+  }
+  function rigaVoce(voce, tenant, salva) {
+    var riga = document.createElement('div');
+    riga.className = 'riga';
+    var files = (voce.files || []).map(function (f) { return esc(f.nome) + (f.cid ? ' (' + esc(f.cid) + ')' : ''); }).join(', ');
+    var dettagli = (voce.obbligatoria ? 'obbligatoria' : 'facoltativa') + (voce.critica ? ' · CRITICA' : '')
+      + (voce.validitaGiorni ? ' · scade in ' + voce.validitaGiorni + ' giorni' : '')
+      + ' · ' + statoIcona(voce.stato, voce.scaduta) + ' ' + voce.stato
+      + (voce.esito ? ' · ' + esitoIcona(voce.esito) + ' ' + voce.esito : '')
+      + (files ? ' · 📎 ' + files : '')
+      + (voce.note ? ' · ' + esc(voce.note) : '');
+    riga.innerHTML = '<div class="principale"><strong>' + statoIcona(voce.stato, voce.scaduta) + ' ' + esc(voce.titolo) + '</strong>' +
+      '<span class="dettaglio">' + dettagli + '</span></div>' +
+      '<div class="azioni"></div>';
+    var azioni = riga.querySelector('.azioni');
+    function btn(label, fn, ghost) {
+      var b = document.createElement('button');
+      b.className = 'btn mini' + (ghost ? ' ghost' : '');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      azioni.appendChild(b);
+    }
+    btn('🔗 Associa file', function () { scegliFileCertificato(tenant, function (ref) { salva({ spedizioneId: ref.spedizioneId, fileId: ref.fileId }); }); });
+    if (voce.multipla && (voce.files || []).length) {
+      btn('➖ Rimuovi ultimo', function () {
+        var u = voce.files[voce.files.length - 1];
+        salva({ rimuovi: true, fileId: u.fileId, spedizioneId: u.spedizioneId });
+      }, true);
+    }
+    btn('📨 Da richiedere', function () { salva({ stato: 'da-richiedere' }); }, true);
+    btn('✅ Ok', function () { salva({ esito: 'ok' }); }, true);
+    btn('🔍 Da approfondire', function () { salva({ esito: 'da-approfondire' }); }, true);
+    btn('⛔ Bloccante', function () { salva({ esito: 'bloccante' }); }, true);
+    btn('📝', function () {
+      var nota = window.prompt('Nota sulla voce:');
+      if (nota !== null) salva({ note: nota });
+    }, true);
+    return riga;
+  }
+  function fileAssociabili(tenant) {
+    var elenco = [];
+    spedizioni.filter(function (s) { return (s.files || []).length && s.tenant === tenant; }).forEach(function (s) {
+      (s.files || []).forEach(function (f) {
+        elenco.push({ spedizioneId: s.id, spedizioneNome: s.nome, fileId: f.id, nome: f.nome, cid: s.cid });
+      });
+    });
+    return elenco;
+  }
+  function scegliFileCertificato(tenant, fatta) {
+    var vecchio = $('scegli-file-box');
+    if (vecchio) vecchio.remove();
+    var disp = fileAssociabili(tenant);
+    var fin = document.createElement('div');
+    fin.className = 'modulo';
+    fin.id = 'scegli-file-box';
+    fin.style.flexDirection = 'column';
+    fin.style.alignItems = 'stretch';
+    if (!disp.length) {
+      fin.innerHTML = '<strong>📎 Nessun file certificato disponibile</strong>' +
+        '<p class="vuoto" style="display:block">Apri prima una spedizione per ' + esc(nomeCedente(tenant)) + ' e caricaci i documenti: poi potrai collegarli alla checklist.</p>';
+      $('lista-spedizioni').insertBefore(fin, $('lista-spedizioni').firstChild);
+      location.hash = 'sec-spedizioni';
+      return;
+    }
+    var perSped = {};
+    disp.forEach(function (f) { (perSped[f.spedizioneId] = perSped[f.spedizioneId] || []).push(f); });
+    fin.innerHTML = '<strong>📎 Associa un documento certificato</strong>' +
+      '<label>Spedizione <select id="scegli-sped">' +
+      Object.keys(perSped).map(function (id) {
+        return '<option value="' + esc(id) + '">' + esc(perSped[id][0].spedizioneNome || id) + (perSped[id][0].cid ? ' (' + esc(perSped[id][0].cid) + ')' : '') + '</option>';
+      }).join('') + '</select></label>' +
+      '<label>File <select id="scegli-file"></select></label>' +
+      '<div style="display:flex;gap:6px"><button class="btn mini" id="scegli-conferma" type="button">✅ Associa</button>' +
+      '<button class="btn mini ghost" id="scegli-annulla" type="button">Annulla</button></div>';
+    $('lista-spedizioni').insertBefore(fin, $('lista-spedizioni').firstChild);
+    var selS = fin.querySelector('#scegli-sped'), selF = fin.querySelector('#scegli-file');
+    function riempiFile() {
+      selF.innerHTML = (perSped[selS.value] || []).map(function (f) { return '<option value="' + esc(f.fileId) + '">' + esc(f.nome) + '</option>'; }).join('');
+    }
+    riempiFile();
+    selS.addEventListener('change', riempiFile);
+    fin.querySelector('#scegli-annulla').addEventListener('click', function () { fin.remove(); });
+    fin.querySelector('#scegli-conferma').addEventListener('click', function () {
+      var f = (perSped[selS.value] || []).find(function (x) { return x.fileId === selF.value; });
+      fin.remove();
+      if (f) fatta({ spedizioneId: f.spedizioneId, fileId: f.fileId, nome: f.nome });
+    });
+    location.hash = 'sec-spedizioni';
+  }
+
+  /* ── Spedizioni certificate ─────────────────────────────────────────── */
+  $('sped-toggle').addEventListener('click', function () {
+    var box = $('sped-nuova');
+    box.classList.toggle('nascosto');
+    if (!box.classList.contains('nascosto')) opzioniCedenti($('sped-cedente'));
+  });
+  $('sped-crea').addEventListener('click', function () {
+    var nome = ($('sped-nome').value || '').trim();
+    var tenant = $('sped-cedente').value;
+    if (!tenant) { stato('❌ Scegli il cedente: la spedizione vive sul suo tenant.', true); return; }
+    if (!nome) { stato('❌ Dai un nome alla spedizione (es. la pratica).', true); return; }
+    richiedi('/api/app/gestione/spedizioni', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nome: nome, nota: ($('sped-nota').value || '').trim(), conservazione: $('sped-conserva').checked, tenant: tenant })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Spedizione rifiutata');
+        $('sped-nome').value = ''; $('sped-nota').value = '';
+        $('sped-nuova').classList.add('nascosto');
+        stato('🚚 Spedizione aperta per ' + nomeCedente(tenant) + ': aggiungi i file, poi «Chiudi e certifica».');
+        return carica();
+      }).catch(gestisci);
+  });
+  function renderSpedizioni() {
+    var wrap = $('lista-spedizioni');
+    var chk = $('checklist-box'), scel = $('scegli-file-box');
+    wrap.innerHTML = '';
+    if (!spedizioni.length) {
+      wrap.innerHTML = '<p class="vuoto" style="display:block">Nessuna spedizione: apri la prima con «➕ Nuova spedizione» scegliendo il cedente.</p>';
+    }
+    spedizioni.forEach(function (s) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      var aperta = s.stato === 'aperta';
+      var dettagli = (s.fileCount || 0) + ' file · ' + fmtMB(s.dimensioneTotale || 0);
+      dettagli += aperta ? ' · ⏳ aperta, in caricamento' : ' · ' + esc(s.cid || '') + ' · ' + esc((s.depositatoAt || '').slice(0, 16)).replace('T', ' ');
+      if (s.note) dettagli += ' · ' + esc(s.note);
+      riga.innerHTML =
+        '<div class="principale"><strong>🚚 ' + esc(s.nome || 'Spedizione') + '</strong>' +
+        '<span class="dettaglio">' + dettagli + '</span>' +
+        (s.tenant ? '<span class="dettaglio">Cedente: ' + esc(nomeCedente(s.tenant)) + '</span>' : '') +
+        '</div>' +
+        '<div class="azioni" data-sped="' + esc(s.id) + '"></div>';
+      var azioni = riga.querySelector('.azioni');
+      function btn(label, fn, ghost) {
+        var b = document.createElement('button');
+        b.className = 'btn mini' + (ghost ? ' ghost' : '');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        azioni.appendChild(b);
+      }
+      if (!aperta) {
+        btn('📜 Certificato', function () { scaricaBlobSpedizione(s.id + '/certificato', 'certificato-' + (s.cid || 'spedizione') + '.pdf'); });
+        if (s.conservazione && (s.files || []).length) btn('📂 File (' + s.fileCount + ')', function () { mostraFileSpedizione(s); }, true);
+        btn('🗑', function () { eliminaSpedizione(s); }, true);
+      } else {
+        btn('📎 Aggiungi file', function () { scegliFileSpedizione(s); });
+        btn('🔗 Da link', function () { importaLinkSpedizione(s); }, true);
+        btn('✅ Chiudi e certifica', function () { chiudiSpedizione(s); });
+        btn('🗑', function () { eliminaSpedizione(s); }, true);
+      }
+      wrap.appendChild(riga);
+    });
+    if (chk) wrap.insertBefore(chk, wrap.firstChild);
+    if (scel) wrap.insertBefore(scel, wrap.firstChild);
+  }
+  function scaricaBlobSpedizione(percorso, nome) {
+    richiedi('/api/app/gestione/spedizioni/' + percorso)
+      .then(function (res) {
+        if (!res.ok) throw new Error('Download non riuscito');
+        return res.blob();
+      }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = nome || 'file';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }).catch(gestisci);
+  }
+  function mostraFileSpedizione(s) {
+    var vecchio = $('files-box');
+    if (vecchio) vecchio.remove();
+    var fin = document.createElement('div');
+    fin.className = 'modulo';
+    fin.id = 'files-box';
+    fin.style.flexDirection = 'column';
+    fin.style.alignItems = 'stretch';
+    fin.innerHTML = '<strong>📂 ' + esc(s.nome) + ' — file conservati</strong>' +
+      (s.files || []).map(function (f) {
+        return '<div class="riga"><div class="principale"><strong>' + esc(f.nome) + '</strong>' +
+          '<span class="dettaglio">' + fmtMB(f.dimensione) + ' · SHA-256 ' + esc(String(f.sha256 || '').slice(0, 16)) + '…</span></div>' +
+          '<div class="azioni"><button class="btn mini ghost" type="button" data-fid="' + esc(f.id) + '">⬇️ Scarica</button></div></div>';
+      }).join('') +
+      '<div><button class="btn mini ghost" id="files-chiudi" type="button">Chiudi</button></div>';
+    $('lista-spedizioni').insertBefore(fin, $('lista-spedizioni').firstChild);
+    fin.querySelector('#files-chiudi').addEventListener('click', function () { fin.remove(); });
+    fin.querySelectorAll('[data-fid]').forEach(function (b) {
+      var fid = b.getAttribute('data-fid');
+      var f = (s.files || []).find(function (x) { return x.id === fid; });
+      b.addEventListener('click', function () {
+        scaricaBlobSpedizione(s.id + '/files/' + encodeURIComponent(fid), f ? f.nome : 'file');
+      });
+    });
+  }
+  function scegliFileSpedizione(s) {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.multiple = true;
+    inp.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(inp.files || []);
+      if (files.length) caricaFileSpedizione(s, files);
+    });
+    inp.click();
+  }
+  function caricaFileSpedizione(s, files) {
+    var lim = limiti || { fileByteMax: 500 * 1024 * 1024, chunk: 8 * 1024 * 1024 };
+    var fila = files.slice();
+    var indice = 0;
+    function prossima() {
+      if (indice >= fila.length) {
+        stato('✅ File caricati in «' + s.nome + '»: ora «Chiudi e certifica».');
+        return carica();
+      }
+      var f = fila[indice++];
+      if (f.size > lim.fileByteMax) { stato('❌ «' + f.name + '» supera il limite di ' + fmtMB(lim.fileByteMax) + ' per file', true); return; }
+      stato('🚚 [' + indice + '/' + fila.length + '] Preparo «' + f.name + '» (' + fmtMB(f.size) + ')…');
+      richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/files', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nome: f.name, dimensione: f.size })
+      }).then(function (res) { return leggiJson(res).then(function (d) {
+        if (!res.ok) throw new Error(d.error || 'File rifiutato');
+        return inviaChunk(s, d.file, f, 0, lim.chunk);
+      }); }).then(prossima).catch(gestisci);
+    }
+    prossima();
+  }
+  function inviaChunk(s, meta, file, seq, chunkSize) {
+    var totale = Math.ceil(file.size / chunkSize);
+    var inizio = seq * chunkSize;
+    var pezzo = file.slice(inizio, Math.min(inizio + chunkSize, file.size));
+    return pezzo.arrayBuffer().then(function (buf) {
+      stato('🚚 «' + file.name + '»: pezzo ' + (seq + 1) + '/' + totale + '…');
+      return richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/files/' + encodeURIComponent(meta.id) + '/' + seq, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf
+      }).then(function (res) { return leggiJson(res).then(function (d) {
+        if (!res.ok) throw new Error(d.error || 'Pezzo rifiutato');
+        if (seq + 1 < totale) return inviaChunk(s, meta, file, seq + 1, chunkSize);
+      }); });
+    });
+  }
+  function chiudiSpedizione(s) {
+    stato('⏳ Chiudo «' + s.nome + '»: calcolo le impronte di ogni file, marca temporale e certificato…');
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/chiudi', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Chiusura non riuscita');
+        var sp = r.d.spedizione || {};
+        stato('✅ Spedizione certificata ' + (sp.cid || '') + ': ' + (sp.fileCount || 0) + ' file attestati come arrivati. Scarica il certificato.');
+        return carica();
+      }).catch(gestisci);
+  }
+  function importaLinkSpedizione(s) {
+    var url = window.prompt('Link del file da importare (Google Drive con permesso «chiunque col link», o URL diretto https):');
+    if (!url) return;
+    stato('⏳ Scarico dal link e cifro…');
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/importa-link', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Import non riuscito');
+        stato('✅ «' + (r.d.nome || 'file') + '» importato dal link (' + fmtMB(r.d.dimensione) + '). Ora «Chiudi e certifica».');
+        return carica();
+      }).catch(gestisci);
+  }
+  function eliminaSpedizione(s) {
+    richiedi('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id), { method: 'DELETE' })
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Eliminazione non riuscita');
+        stato('🗑 Spedizione eliminata.');
+        return carica();
+      }).catch(gestisci);
+  }
+
+  /* ── Pratiche di due diligence ──────────────────────────────────────── */
+  $('credito-toggle').addEventListener('click', function () {
+    var box = $('credito-nuovo');
+    box.classList.toggle('nascosto');
+    if (!box.classList.contains('nascosto')) {
+      opzioniCedenti($('credito-cedente'));
+      var sel = $('credito-tipologia');
+      if (sel && !sel.options.length) {
+        tipologie.forEach(function (t) {
+          var o = document.createElement('option');
+          o.value = t.id;
+          o.textContent = t.nome;
+          sel.appendChild(o);
+        });
+      }
+    }
+  });
+  $('credito-crea').addEventListener('click', function () {
+    var etichetta = ($('credito-etichetta').value || '').trim();
+    var tenant = $('credito-cedente').value;
+    if (!tenant) { stato('❌ Scegli il cedente: la pratica vive sul suo tenant.', true); return; }
+    if (!etichetta) { stato('❌ Dai un nome alla pratica (es. «Superbonus Rossi»).', true); return; }
+    richiedi('/api/app/gestione/crediti', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant: tenant, tipologia: $('credito-tipologia').value, etichetta: etichetta, multiutenza: $('credito-multiutenza').checked })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Pratica rifiutata');
+        $('credito-etichetta').value = '';
+        $('credito-nuovo').classList.add('nascosto');
+        stato('💰 Pratica aperta: collega i documenti certificati delle spedizioni alla checklist.');
+        return carica();
+      }).catch(gestisci);
+  });
+  function renderPratiche() {
+    var wrap = $('lista-pratiche');
+    var chk = $('checklist-box');
+    wrap.innerHTML = '';
+    if (!pratiche.length) {
+      wrap.innerHTML = '<p class="vuoto" style="display:block">Nessuna pratica: apri la prima con «➕ Nuova pratica» scegliendo cedente e tipologia di credito.</p>';
+    }
+    pratiche.forEach(function (p) {
+      var riga = document.createElement('div');
+      riga.className = 'riga';
+      var dettagli = esc(p.codice) + ' · ' + esc(p.tipologia) + (p.sottotipologia ? '/' + esc(p.sottotipologia) : '');
+      dettagli += ' · ' + esc(p.stato) + ' · checklist ' + (p.completezza || 0) + '%';
+      if ((p.mancanti || []).length) dettagli += ' · mancanti: ' + p.mancanti.length;
+      if ((p.bloccanti || []).length) dettagli += ' · ⛔ critiche aperte: ' + p.bloccanti.length;
+      if (p.importi && p.importi.snRiconosciuto != null) dettagli += ' · SN ' + Number(p.importi.snRiconosciuto).toLocaleString('it-IT') + ' €';
+      if (p.reportCid) dettagli += ' · 📄 report ' + esc(p.reportCid);
+      riga.innerHTML =
+        '<div class="principale"><strong>💰 ' + esc(p.etichetta || p.codice) + '</strong>' +
+        '<span class="dettaglio">' + dettagli + '</span>' +
+        (p.tenant ? '<span class="dettaglio">Cedente: ' + esc(nomeCedente(p.tenant)) + '</span>' : '') +
+        '</div>' +
+        '<div class="azioni" data-credito="' + esc(p.id) + '"></div>';
+      var azioni = riga.querySelector('.azioni');
+      function btn(label, fn, ghost) {
+        var b = document.createElement('button');
+        b.className = 'btn mini' + (ghost ? ' ghost' : '');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        azioni.appendChild(b);
+      }
+      btn('📋 Checklist', function () { apriPratica(p); });
+      if (p.reportCid) btn('📄 Report', function () { scaricaReport(p.id, p.codice); }, true);
+      btn('📄 Nuovo report', function () { generaReport(p); }, true);
+      if (p.stato !== 'pronta' && p.stato !== 'scartata') btn('✅ Marca pronta', function () { impostaStatoPratica(p, 'pronta'); }, true);
+      btn('🗑', function () { eliminaPratica(p); }, true);
+      wrap.appendChild(riga);
+    });
+    if (chk) wrap.insertBefore(chk, wrap.firstChild);
+  }
+  function apriPratica(p) {
+    praticaApertaId = p.id;
+    apriChecklist(p, p.tenant, '📋 ' + (p.etichetta || p.codice) + ' (' + p.codice + ') — ' + p.tipologia + (p.sottotipologia ? '/' + p.sottotipologia : ''), salvaVocePratica);
+  }
+  function salvaVocePratica(tenant, codice, payload) {
+    var pl = payload || {};
+    var azione = pl.rimuovi ? '/rimuovi'
+      : (pl.spedizioneId && pl.fileId && !pl.stato && !pl.esito && !pl.note ? '/associa' : '');
+    var corpo = pl.rimuovi ? { spedizioneId: pl.spedizioneId, fileId: pl.fileId } : pl;
+    return richiedi('/api/app/gestione/crediti/' + encodeURIComponent(praticaApertaId) + '/voci/' + encodeURIComponent(codice) + azione, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo)
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Azione non riuscita');
+        stato('✅ Voce aggiornata.');
+        if (r.d.pratica) {
+          pratiche = pratiche.map(function (x) { return x.id === r.d.pratica.id ? r.d.pratica : x; });
+          renderPratiche();
+          apriPratica(r.d.pratica);
+        }
+      });
+  }
+  function impostaStatoPratica(p, nuovo) {
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stato: nuovo })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Stato non riuscito');
+        stato('💰 Pratica aggiornata: ' + nuovo + '.');
+        return carica();
+      }).catch(gestisci);
+  }
+  function eliminaPratica(p) {
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id), { method: 'DELETE' })
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Eliminazione non riuscita');
+        stato('🗑 Pratica eliminata.');
+        return carica();
+      }).catch(gestisci);
+  }
+  function generaReport(p) {
+    stato('📄 Genero il report della pratica…');
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Report non riuscito');
+        stato('📄 Report generato: lo scarico…');
+        scaricaReport(p.id, p.codice);
+        return carica();
+      }).catch(gestisci);
+  }
+  function scaricaReport(id, codice) {
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(id) + '/report')
+      .then(function (res) {
+        if (!res.ok) throw new Error('Download non riuscito');
+        return res.blob();
+      }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'report-' + (codice || 'credito') + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }).catch(gestisci);
+  }
+
+  /* ── Avvio ──────────────────────────────────────────────────────────── */
+  if (leggiToken()) mostraConsole(); else mostraLogin();
+})();
+</script>
+</body>
+</html>
