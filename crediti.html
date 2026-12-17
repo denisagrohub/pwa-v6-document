@@ -503,6 +503,7 @@
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-esito" type="button">🎯 Esito: ' + esitoCreditoIcona(scheda.esitoCredito.esito) + '</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-quote" type="button">🧮 Quote</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-rimedio" type="button">🛠 Rimedio</button>' : '') +
+      (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-cassetto" type="button">🧾 Cassetto</button>' : '') +
       '<button class="btn mini ghost" id="checklist-chiudi" type="button">Chiudi</button></div>';
     wrap.insertBefore(box, wrap.firstChild);
     box.querySelector('#checklist-chiudi').addEventListener('click', function () { box.remove(); });
@@ -510,6 +511,7 @@
     lega('#checklist-esito', function (pp) { chiediEsitoCredito(pp); });
     lega('#checklist-quote', function (pp) { chiediQuote(pp); });
     lega('#checklist-rimedio', function (pp) { chiediRimedio(pp); });
+    lega('#checklist-cassetto', function (pp) { chiediCassetto(tenant, pp); });
     var btnTutto = box.querySelector('#checklist-conferma-tutto');
     if (btnTutto && confermaTutto) {
       btnTutto.addEventListener('click', function () {
@@ -938,6 +940,168 @@
     });
     salvaPraticaPatch(p, { rimedio: rimedio }, '🛠 Piano di rimedio aggiornato (' + rimedio.length + ' voci).');
   }
+  function chiediCassetto(tenant, p) {
+    scegliFileCertificato(tenant, function (ref) {
+      stato('🧾 Leggo l\u2019estratto del cassetto fiscale…');
+      richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/cassetto', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ azione: 'proponi', spedizioneId: ref.spedizioneId, fileId: ref.fileId })
+      }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+        .then(function (r) {
+          if (!r.ok) throw new Error(r.d.error || 'Lettura dell\u2019estratto non riuscita');
+          mostraCassetto(p, ref, r.d);
+        }).catch(gestisci);
+    });
+  }
+  function mostraCassetto(p, ref, prop) {
+    var vecchio = $('cassetto-box');
+    if (vecchio) vecchio.remove();
+    var box = document.createElement('div');
+    box.className = 'modulo';
+    box.id = 'cassetto-box';
+    box.style.flexDirection = 'column';
+    box.style.alignItems = 'stretch';
+    var righe = (prop.righe || []).map(function (q) {
+      return '<div class="riga"><div class="principale"><strong>' + q.anno + '</strong>' +
+        '<span class="dettaglio">nominale ' + (q.importoNominale == null ? '?' : fmtEuro(q.importoNominale)) +
+        ' · stato ' + esc(q.statoCassetto || 'non rilevato') + '</span></div></div>';
+    }).join('');
+    var disc = (prop.discrepanze || []).map(function (d) {
+      return '<div class="riga"><div class="principale"><strong>⚠️ ' + d.anno + ' · ' + esc(d.campo) + '</strong>' +
+        '<span class="dettaglio">pratica: ' + esc(String(d.attuale)) + ' → estratto: ' + esc(String(d.rilevato)) + '</span></div></div>';
+    }).join('');
+    box.innerHTML = '<strong>🧾 Cassetto fiscale — proposta di riconciliazione</strong>' +
+      '<span class="dettaglio">' + esc((prop.fonte && prop.fonte.nome) || '') +
+      (prop.fonte && prop.fonte.ocr ? ' · testo via OCR' : ' · testo diretto') + '</span>' +
+      (righe || '<p class="vuoto" style="display:block">Nessuna riga riconosciuta nell\u2019estratto: controlla che sia l\u2019estratto dei crediti.</p>') +
+      (disc ? '<div style="display:flex;flex-direction:column;gap:4px">' + disc + '</div>'
+        : '<span class="dettaglio">✅ Nessuna discrepanza con le quote della pratica.</span>') +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<button class="btn mini" id="cassetto-conferma" type="button">✅ Applica le quote rilevate</button>' +
+      '<button class="btn mini ghost" id="cassetto-chiudi" type="button">Annulla</button></div>';
+    $('lista-pratiche').insertBefore(box, $('lista-pratiche').firstChild);
+    box.querySelector('#cassetto-chiudi').addEventListener('click', function () { box.remove(); });
+    box.querySelector('#cassetto-conferma').addEventListener('click', function () {
+      var b = box.querySelector('#cassetto-conferma');
+      b.disabled = true;
+      richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/cassetto', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          azione: 'conferma',
+          quote: prop.righe,
+          estratto: { spedizioneId: ref.spedizioneId, fileId: ref.fileId, nome: ref.nome },
+          discrepanze: prop.discrepanze,
+          fonte: prop.fonte
+        })
+      }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+        .then(function (r) {
+          if (!r.ok) throw new Error(r.d.error || 'Conferma non riuscita');
+          box.remove();
+          stato('🧾 Cassetto riconciliato: quote aggiornate (' + (prop.discrepanze || []).length + ' discrepanze registrate).');
+          if (r.d.pratica) {
+            pratiche = pratiche.map(function (x) { return x.id === r.d.pratica.id ? r.d.pratica : x; });
+            renderPratiche();
+            apriPratica(r.d.pratica);
+          }
+        }).catch(function (err) { gestisci(err); b.disabled = false; });
+    });
+  }
+  function apriLotti(tenant) {
+    richiedi('/api/app/gestione/crediti-lotti')
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Lotti non disponibili');
+        var miei = (r.d.lotti || []).filter(function (l) { return l.tenant === tenant; });
+        var vecchio = $('lotti-box');
+        if (vecchio) vecchio.remove();
+        var box = document.createElement('div');
+        box.className = 'modulo';
+        box.id = 'lotti-box';
+        box.style.flexDirection = 'column';
+        box.style.alignItems = 'stretch';
+        var righe = miei.map(function (l) {
+          return '<div class="riga"><div class="principale"><strong>📦 ' + esc(l.nome) + ' (' + esc(l.codice) + ')</strong>' +
+            '<span class="dettaglio">' + (l.quote || []).length + ' quote · cedibile ' + fmtEuro(l.cedibile) +
+            ' · prezzo ' + (l.prezzoProposto == null ? '—' : fmtEuro(l.prezzoProposto)) +
+            (l.sconto != null ? ' · sconto ' + l.sconto + '%' : '') +
+            (l.reportCid ? ' · report ' + esc(l.reportCid) : '') + '</span></div>' +
+            '<div class="azioni"></div></div>';
+        }).join('');
+        box.innerHTML = '<strong>📦 Lotti del cedente</strong>' +
+          (righe || '<p class="vuoto" style="display:block">Nessun lotto: seleziona le quote (solo crediti «completo») da proporre all\u2019acquirente.</p>') +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="lotto-crea" type="button">➕ Crea lotto</button>' +
+          '<button class="btn mini ghost" id="lotti-chiudi" type="button">Chiudi</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#lotti-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#lotto-crea').addEventListener('click', function () {
+          var v = window.prompt('Quote del lotto, formato codice:anno separate da «;».\n' +
+            'Solo pratiche con esito «completo». Esempio:\n' +
+            nomePrimaPratica(tenant) + ':2023', '');
+          if (v === null) return;
+          var prezzo = window.prompt('Prezzo proposto per il lotto (€, vuoto = nessuno):', '');
+          if (prezzo === null) return;
+          var quote = v.split(';').map(function (x) { return x.trim(); }).filter(Boolean).map(function (x) {
+            var f = x.split(':');
+            return { praticaCodice: f[0].trim(), anno: (f[1] || '').trim() || null };
+          });
+          richiedi('/api/app/gestione/crediti-lotti', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tenant: tenant, nome: (window.prompt('Nome del lotto:', 'Lotto ' + nomeCedente(tenant)) || '').trim() || 'Lotto', quote: quote, prezzoProposto: prezzo.trim() || null })
+          }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+            .then(function (r2) {
+              if (!r2.ok) throw new Error(r2.d.error || 'Creazione non riuscita');
+              stato('📦 Lotto creato: ' + r2.d.lotto.codice + ' · cedibile ' + fmtEuro(r2.d.lotto.cedibile) + '.');
+              apriLotti(tenant);
+            }).catch(gestisci);
+        });
+        var azioni = box.querySelectorAll('.azioni');
+        miei.forEach(function (l, i) {
+          var w = azioni[i];
+          function b(label, ghost, fn) {
+            var x = document.createElement('button');
+            x.className = 'btn mini' + (ghost ? ' ghost' : '');
+            x.type = 'button';
+            x.textContent = label;
+            x.addEventListener('click', fn);
+            w.appendChild(x);
+          }
+          b('📄 Report', false, function () {
+            richiedi('/api/app/gestione/crediti-lotti/' + encodeURIComponent(l.id) + '/report', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+            }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+              .then(function (r2) {
+                if (!r2.ok) throw new Error(r2.d.error || 'Report non riuscito');
+                stato('📄 Report del lotto generato' + (r2.d.cid ? ' e certificato (' + r2.d.cid + ')' : '') + '.');
+                var bin = window.atob(r2.d.reportPdf);
+                var arr = new Uint8Array(bin.length);
+                for (var k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([arr], { type: 'application/pdf' }));
+                a.download = 'lotto-' + (l.codice || 'credit') + '.pdf';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                apriLotti(tenant);
+              }).catch(gestisci);
+          });
+          b('🗑', true, function () {
+            if (!window.confirm('Eliminare il lotto ' + l.codice + '? Le pratiche non cambiano stato.')) return;
+            richiedi('/api/app/gestione/crediti-lotti/' + encodeURIComponent(l.id), { method: 'DELETE' })
+              .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+              .then(function (r2) {
+                if (!r2.ok) throw new Error(r2.d.error || 'Eliminazione non riuscita');
+                stato('🗑 Lotto eliminato.');
+                apriLotti(tenant);
+              }).catch(gestisci);
+          });
+        });
+      }).catch(gestisci);
+  }
+  function nomePrimaPratica(tenant) {
+    var p = pratiche.find(function (x) { return x.tenant === tenant; });
+    return p ? p.codice : 'CODICE-PRATICA';
+  }
   function apriPratica(p) {
     praticaApertaId = p.id;
     apriChecklist(p, p.tenant, '📋 ' + (p.etichetta || p.codice) + ' (' + p.codice + ') — ' + p.tipologia + (p.sottotipologia ? '/' + p.sottotipologia : ''), salvaVocePratica, function () {
@@ -1050,9 +1214,12 @@
         box.innerHTML = '<strong>💼 Portafoglio — ' + esc(pf.cedente) + ' · ' + pf.crediti + ' crediti</strong>' +
           (righe || '<p class="vuoto" style="display:block">Nessuna pratica per questo cedente.</p>') +
           (lotti ? '<div style="display:flex;flex-direction:column;gap:4px">' + lotti + '</div>' : '') +
-          '<div><button class="btn mini ghost" id="portafoglio-chiudi" type="button">Chiudi</button></div>';
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="portafoglio-lotti" type="button">📦 Lotti</button>' +
+          '<button class="btn mini ghost" id="portafoglio-chiudi" type="button">Chiudi</button></div>';
         $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
         box.querySelector('#portafoglio-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#portafoglio-lotti').addEventListener('click', function () { apriLotti(tenant); });
       }).catch(gestisci);
   }
 

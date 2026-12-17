@@ -1095,6 +1095,86 @@ function assert(cond, msg) {
   const pratBatchElim = await req('DELETE', '/api/app/gestione/crediti/' + pratBatchId, null, tok);
   assert(pratBatchElim.status === 200, 'crediti batch: pulizia pratica di prova');
 
+  /* Fase operativa: cassetto fiscale (riconciliazione assistita), lotti e
+   * scadenze del piano di rimedio. Solo l'operatore li tocca. */
+  const scadAzienda = await req('GET', '/api/app/gestione/crediti-scadenze', null, loginForma.json().token);
+  assert(scadAzienda.status === 403, 'crediti scadenze: l\u2019azienda non tocca gli avvisi del rimedio');
+  const scadLista = await req('GET', '/api/app/gestione/crediti-scadenze', null, tok);
+  assert(scadLista.status === 200 && Array.isArray(scadLista.json().scadenze),
+    'crediti scadenze: la lista delle scadenze del piano di rimedio per l\u2019operatore');
+  const scadInvio = await req('POST', '/api/app/gestione/crediti-scadenze', {}, tok);
+  assert(scadInvio.status === 200 && scadInvio.json().ok,
+    'crediti scadenze: invio senza scadenze aperte risponde ok');
+
+  const pCas = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Cassetto e2e', multiutenza: false }, tok);
+  const pCasId = pCas.json().pratica.id;
+  const casAzienda = await req('POST', '/api/app/gestione/crediti/' + pCasId + '/cassetto',
+    { azione: 'proponi' }, loginForma.json().token);
+  assert(casAzienda.status === 403, 'crediti cassetto: l\u2019azienda non riconcilia il cassetto');
+  const spedCas = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'cassetto-rossi', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  const spedCasId = spedCas.json().spedizione.id;
+  const corpoCas = Buffer.from('CREDITI CESSIONE\n2023 100.000,00 sospesa\n2024 50.000,00 attiva');
+  const casFile = await req('POST', '/api/app/gestione/spedizioni/' + spedCasId + '/files',
+    { nome: 'estratto-cassetto.txt', dimensione: corpoCas.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedCasId + '/files/' + casFile.json().file.id + '/0', corpoCas, tok);
+  await req('POST', '/api/app/gestione/spedizioni/' + spedCasId + '/chiudi', {}, tok);
+  const casProponi = await req('POST', '/api/app/gestione/crediti/' + pCasId + '/cassetto',
+    { azione: 'proponi', spedizioneId: spedCasId, fileId: casFile.json().file.id }, tok);
+  assert(casProponi.status === 200 && casProponi.json().righe.length === 2
+    && casProponi.json().righe[0].statoCassetto === 'sospeso' && casProponi.json().righe[1].statoCassetto === null,
+    'crediti cassetto: l\u2019estratto caricato viene letto (2 annualita\u2019, stato sospeso su 2023)');
+  assert((casProponi.json().discrepanze || []).length >= 2,
+    'crediti cassetto: le discrepanze (quote assenti nella pratica) vengono proposte all\u2019operatore');
+  const casConf = await req('POST', '/api/app/gestione/crediti/' + pCasId + '/cassetto', {
+    azione: 'conferma',
+    quote: casProponi.json().righe,
+    discrepanze: casProponi.json().discrepanze,
+    estratto: { spedizioneId: spedCasId, fileId: casFile.json().file.id, nome: 'estratto-cassetto.txt' },
+    fonte: casProponi.json().fonte
+  }, tok);
+  assert(casConf.status === 200 && casConf.json().ok && casConf.json().pratica.quote.length === 2
+    && casConf.json().pratica.cassetto.riconciliatoAt,
+    'crediti cassetto: conferma applica le quote e registra la riconciliazione');
+  assert(casConf.json().pratica.esitoCredito.esito === 'da-depurare',
+    'crediti cassetto: la quota 2023 sospesa degrada il credito a da-depurare');
+
+  /* Lotto: solo quote di crediti completi, sconto implicito, report PDF. */
+  const pLotto = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Lotto e2e', multiutenza: false }, tok);
+  const pLottoId = pLotto.json().pratica.id;
+  const detLotto = await req('GET', '/api/app/gestione/crediti/' + pLottoId, null, tok);
+  for (const v of detLotto.json().pratica.voci) {
+    await req('POST', '/api/app/gestione/crediti/' + pLottoId + '/voci/' + v.codice + '/associa',
+      { spedizioneId: spedFatId, fileId: spedFatFile.json().file.id }, tok);
+    await req('POST', '/api/app/gestione/crediti/' + pLottoId + '/voci/' + v.codice, { esito: 'ok' }, tok);
+  }
+  await req('POST', '/api/app/gestione/crediti/' + pLottoId,
+    { quote: [{ anno: 2023, importoNominale: 50000, importoCedibile: 45000, statoCassetto: 'attivo' }] }, tok);
+
+  const lottoRif = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:cedente@e2e.it', nome: 'Lotto e2e', quote: [{ praticaCodice: pCas.json().pratica.codice, anno: 2023 }] }, tok);
+  assert(lottoRif.status === 400 && /completa/.test(lottoRif.json().error),
+    'crediti lotti: quota di un credito da-depurare rifiutata col motivo');
+  const lottoOk = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:cedente@e2e.it', nome: 'Lotto e2e', quote: [{ praticaCodice: pLotto.json().pratica.codice, anno: 2023 }], prezzoProposto: 40000 }, tok);
+  assert(lottoOk.status === 200 && lottoOk.json().ok && lottoOk.json().lotto.cedibile === 45000
+    && lottoOk.json().lotto.sconto === 11,
+    'crediti lotti: lotto creato dal credito completo con sconto implicito 11%');
+  const lottiLista = await req('GET', '/api/app/gestione/crediti-lotti', null, tok);
+  assert(lottiLista.status === 200 && lottiLista.json().lotti.some((l) => l.id === lottoOk.json().lotto.id),
+    'crediti lotti: la lista include il lotto creato');
+  const lottoRep = await req('POST', '/api/app/gestione/crediti-lotti/' + lottoOk.json().lotto.id + '/report', {}, tok);
+  assert(lottoRep.status === 200 && lottoRep.json().ok && lottoRep.json().reportPdf
+    && Buffer.from(lottoRep.json().reportPdf, 'base64').subarray(0, 5).toString() === '%PDF-',
+    'crediti lotti: il report del lotto e\u2019 un PDF' + (lottoRep.json().cid ? ' certificato (' + lottoRep.json().cid + ')' : ''));
+  const lottoElim = await req('DELETE', '/api/app/gestione/crediti-lotti/' + lottoOk.json().lotto.id, null, tok);
+  assert(lottoElim.status === 200 && lottoElim.json().ok, 'crediti lotti: eliminazione del lotto di prova');
+
+  await req('DELETE', '/api/app/gestione/crediti/' + pCasId, null, tok);
+  await req('DELETE', '/api/app/gestione/crediti/' + pLottoId, null, tok);
+
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
   const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);

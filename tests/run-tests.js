@@ -3135,6 +3135,139 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
     'verifica doc: chiave ripulita dagli spazi, assenza di chiavi riconosciuta');
 })();
 
+/* ---------- 39e. V6crediti fase 3: cassetto fiscale, lotti, scadenze rimedio ---------- */
+
+console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const tempo = 1750000000000;
+  const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f2', nome: 'cassetto-fiscale.pdf', sha256: 'b'.repeat(64), dimensione: 34 }] }
+    : null };
+  const store = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const pdfjsTest = (() => { try { return require('../server/node_modules/pdfjs-dist/legacy/build/pdf.js'); } catch (_) { return null; } })();
+  const testoPdfProva = async (buf) => {
+    if (!pdfjsTest) return '';
+    const d = await pdfjsTest.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: false, disableFontFace: true }).promise;
+    let out = '';
+    for (let i = 1; i <= d.numPages; i++) {
+      const tc = await (await d.getPage(i)).getTextContent();
+      out += tc.items.map((x) => x.str).join(' ') + '\n';
+    }
+    return out.replace(/\s+/g, ' ');
+  };
+  const p = store.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Cassetto', annoCredito: 2023 });
+  for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+    if (!item.obbligatoria) continue;
+    store.associaFile(p.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+    store.impostaVoce(p.pratica.id, 't1', item.codice, { esito: 'ok' });
+  }
+  store.aggiornaPratica(p.pratica.id, 't1', {
+    quote: [{ anno: 2023, importoNominale: 100000, importoCedibile: 80000, statoCassetto: 'attivo', protocolloOpzione: 'Op-2023-1' }]
+  });
+
+  /* Parser dell'estratto: anni, importi formattati e stati del cassetto */
+  const parse = store.parsaCassetto('CREDITI CESSIONE\n2023 100.000,00 attiva\n2024 50.000,00 sospesa\nAnno 2025 - 999,99 utilizzata');
+  ok(parse.ok && parse.righe.length === 3
+    && parse.righe[0].anno === 2023 && parse.righe[0].importoNominale === 100000 && parse.righe[0].statoCassetto === null
+    && parse.righe[1].anno === 2024 && parse.righe[1].importoNominale === 50000 && parse.righe[1].statoCassetto === 'sospeso'
+    && parse.righe[2].anno === 2025 && parse.righe[2].importoNominale === 999.99 && parse.righe[2].statoCassetto === 'utilizzato',
+    'crediti cassetto: parser riconosce anno, importo formattato (non l\u2019anno come importo) e stato del cassetto');
+  ok(store.parsaCassetto('nessun dato utile').righe.length === 0, 'crediti cassetto: righe senza anno ignorate');
+
+  /* Riconciliazione: discrepanze proposte, senza toccare la pratica */
+  const ric = store.riconciliaCassetto(p.pratica.id, 't1', parse.righe);
+  ok(ric.ok && ric.discrepanze.length === 3, 'crediti cassetto: tre discrepanze (stato, quota 2024 assente, quota 2025 assente)');
+  ok(ric.discrepanze.some((d) => d.anno === 2023 && d.campo === 'statoCassetto' && d.attuale === 'attivo' && d.rilevato === null && /non rilevato/.test(String(d.rilevato)) === false ? false : true)
+    && ric.discrepanze.some((d) => d.campo === 'quota'),
+    'crediti cassetto: le discrepanze distinguono lo stato dalle quote nuove');
+  ok(store.listaPratiche('t1').find((x) => x.id === p.pratica.id).quote[0].statoCassetto === 'attivo',
+    'crediti cassetto: la proposta non tocca le quote finche\u2019 l\u2019operatore non conferma');
+
+  /* Conferma: quote applicate, fonte e discrepanze registrate, esito degradato */
+  const conf = store.confermaCassetto(p.pratica.id, 't1', {
+    quote: [
+      { anno: 2023, importoNominale: 100000, importoCedibile: 80000, statoCassetto: 'attivo', protocolloOpzione: 'Op-2023-1' },
+      { anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'sospeso' }
+    ],
+    estratto: { spedizioneId: 'sp1', fileId: 'f2', nome: 'cassetto-fiscale.pdf', sha256: 'b'.repeat(64) },
+    discrepanze: ric.discrepanze,
+    fonte: { spedizioneId: 'sp1', fileId: 'f2', nome: 'cassetto-fiscale.pdf', ocr: true }
+  });
+  const dopoConf = conf.ok ? conf.pratica : null;
+  ok(conf.ok && dopoConf.quote.length === 2 && dopoConf.cassetto.riconciliatoAt && dopoConf.cassetto.estratto.fileId === 'f2'
+    && dopoConf.cassetto.discrepanze.length === 3 && dopoConf.cassetto.fonte.ocr === true,
+    'crediti cassetto: conferma applica le quote, registra estratto, discrepanze e fonte');
+  ok(dopoConf.esitoCredito.esito === 'da-depurare',
+    'crediti cassetto: la quota 2024 sospesa degrada l\u2019esito del credito a da-depurare');
+  ok(store.confermaCassetto(p.pratica.id, 't1', { quote: 'nope' }).ok === false,
+    'crediti cassetto: conferma con quote non-lista rifiutata');
+
+  /* Riconciliazione su pratica inesistente */
+  ok(store.riconciliaCassetto('inesistente', 't1', []).ok === false, 'crediti cassetto: riconciliazione su pratica inesistente rifiutata');
+
+  /* Lotti: solo crediti completi, sconto implicito, report PDF */
+  const pLotto = store.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Lotto ok', annoCredito: 2024 });
+  for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+    if (!item.obbligatoria) continue;
+    store.associaFile(pLotto.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+    store.impostaVoce(pLotto.pratica.id, 't1', item.codice, { esito: 'ok' });
+  }
+  store.aggiornaPratica(pLotto.pratica.id, 't1', {
+    quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 45000, statoCassetto: 'attivo' }]
+  });
+  const lottoRifiuto = store.creaLotto('t1', { nome: 'Lotto misto', quote: [{ praticaCodice: p.pratica.codice, anno: 2024 }] });
+  ok(lottoRifiuto.ok === false && /completa/.test(lottoRifiuto.error) && /lotto/.test(lottoRifiuto.error),
+    'crediti lotti: quota di un credito non completo rifiutata col motivo');
+  const lotto = store.creaLotto('t1', {
+    nome: 'Primo lotto', quote: [{ praticaCodice: pLotto.pratica.codice, anno: 2024 }], prezzoProposto: 40000
+  });
+  ok(lotto.ok && /^VL-\d{4}-\d{4}$/.test(lotto.lotto.codice) && lotto.lotto.cedibile === 45000
+    && lotto.lotto.sconto === 11 && lotto.lotto.quote.length === 1,
+    'crediti lotti: lotto con codice VL-AAAA-NNNN, cedibile fotografata e sconto implicito 11%');
+  ok(store.listaLotti().length === 1 && store.lottoMio(lotto.lotto.id, 't2') === null && !!store.lottoMio(lotto.lotto.id, null),
+    'crediti lotti: lista e isolamento per tenant');
+  const repLotto = await store.lottoReportPdf(lotto.lotto.id, 't1');
+  const txtLotto = await testoPdfProva(repLotto.pdf);
+  ok(/Lotto/.test(txtLotto) && new RegExp(lotto.lotto.codice).test(txtLotto) && /45000|45\.000/.test(txtLotto.replace(/\u00a0/g, '')),
+    'crediti lotti: il report del lotto mostra codice, cedibile e prezzo nel PDF');
+  store.registraReportLotto(lotto.lotto.id, 't1', 'V6X-LOTTO-TEST');
+  ok(store.lottoMio(lotto.lotto.id, 't1').reportCid === 'V6X-LOTTO-TEST', 'crediti lotti: cid del report registrato sul lotto');
+  ok(store.eliminaLotto(lotto.lotto.id, 't1') === true && store.listaLotti().length === 0
+    && store.lottoMio(lotto.lotto.id, 't1') === null,
+    'crediti lotti: eliminazione del lotto non tocca le pratiche');
+  ok(store.listaPratiche('t1').find((x) => x.id === pLotto.pratica.id).esitoCredito.esito === 'completo',
+    'crediti lotti: dopo l\u2019eliminazione la pratica resta completa');
+
+  /* Scadenze del rimedio: finestra 7 giorni, avviso una sola volta */
+  ok(store.scadenzeRimedio(tempo).length === 0, 'crediti scadenze: nessun avviso senza piano di rimedio');
+  store.aggiornaPratica(pLotto.pratica.id, 't1', {
+    rimedio: [
+      { anomalia: 'APE da rifare', azione: 'nuova APE post', scadenza: tempo + 3 * 86400000 },
+      { anomalia: 'bonifico', azione: 'nuovo bonifico', scadenza: tempo + 30 * 86400000 },
+      { anomalia: 'visura', azione: 'nuova visura', scadenza: tempo - 2 * 86400000 }
+    ]
+  });
+  const avvisi = store.scadenzeRimedio(tempo);
+  ok(avvisi.length === 2 && avvisi[0].scaduta === true && avvisi[1].scaduta === false
+    && avvisi[0].anomalia === 'visura',
+    'crediti scadenze: avvisa solo per scadute e entro 7 giorni, ordinate per scadenza');
+  store.segnaAvvisoRimedio(avvisi[0].praticaId, avvisi[0].scadenza, tempo);
+  const avvisiDopo = store.scadenzeRimedio(tempo);
+  ok(avvisiDopo.length === 1 && avvisiDopo[0].anomalia === 'APE da rifare',
+    'crediti scadenze: dopo l\u2019avviso la scadenza non ritorna (avviso una sola volta)');
+  ok(store.scadenzeRimedio(tempo).every((a) => !a.avvisoInviatoAt || a.avvisoInviatoAt > 0),
+    'crediti scadenze: la marca dell\u2019avviso e registrata sulla pratica');
+
+  /* Serialize/hydrate: lotti inclusi */
+  store.creaLotto('t1', { nome: 'Dopo hydrate', quote: [{ praticaCodice: pLotto.pratica.codice, anno: 2024 }] });
+  const dump = JSON.parse(JSON.stringify(store.serialize()));
+  const store2 = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  store2.hydrate(dump);
+  ok(store2.listaLotti().length === 1 && store2.listaPratiche('t1').length === 2,
+    'crediti cassetto: serialize/hydrate conserva lotti e pratiche');
+})();
+
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
 
 console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');

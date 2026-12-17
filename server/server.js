@@ -5663,6 +5663,175 @@ async function handleGestionePraticaConferma(req, res, id) {
   return sendJson(res, 200, { ok: true, confermate: esito.confermate, pratica: esito.pratica });
 }
 
+/* Cassetto fiscale (V6crediti): azione 'proponi' legge l'estratto conservato,
+ * lo passa all'OCR se configurato e propone la riconciliazione con le quote
+ * della pratica; azione 'conferma' applica le quote corrette dall'operatore. */
+async function handleGestioneCassetto(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const azione = String((payload && payload.azione) || 'proponi');
+  const recOp = creditiStore.mio(id, null);
+  if (!recOp) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  if (azione === 'conferma') {
+    const esito = creditiStore.confermaCassetto(id, null, {
+      quote: payload.quote,
+      estratto: payload.estratto,
+      discrepanze: payload.discrepanze,
+      fonte: payload.fonte
+    });
+    if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+    salvaCrediti();
+    audit.append('operatore', 'credito-cassetto-confermato', {
+      id, codice: recOp.codice, quote: esito.pratica.quote.length,
+      discrepanze: Array.isArray(payload.discrepanze) ? payload.discrepanze.length : 0
+    });
+    return sendJson(res, 200, esito);
+  }
+  const spedizioneId = String((payload && payload.spedizioneId) || '').trim();
+  const fileId = String((payload && payload.fileId) || '').trim();
+  if (!spedizioneId || !fileId) return sendJson(res, 400, { ok: false, error: 'Scegli il file dell\u2019estratto del cassetto fiscale' });
+  const rec = spedizioniStore.lista().find((x) => x.id === spedizioneId);
+  const f = rec && (rec.files || []).find((x) => x.id === fileId);
+  if (!f) return sendJson(res, 404, { ok: false, error: 'File non trovato nella spedizione' });
+  const buffer = await leggiFileDecifrato(spedizioneId, fileId, recOp.tenant);
+  if (!buffer) return sendJson(res, 400, { ok: false, error: 'File non leggibile (serve la modalita\u2019 conservazione)' });
+  let testo = buffer.toString('utf8');
+  let ocr = false;
+  const ocrConf = chiaveOcr();
+  if (ocrConf.chiave) {
+    const client = verificaDoc.creaClientOcr({
+      apiKey: ocrConf.chiave,
+      endpoint: process.env.V6_OCR_ENDPOINT,
+      modello: process.env.V6_OCR_MODEL
+    });
+    if (client.attiva()) {
+      const esitoOcr = await client.ocrDocumento(f.nome, buffer);
+      if (esitoOcr.ok) { testo = esitoOcr.testo; ocr = true; }
+    }
+  }
+  const parse = creditiStore.parsaCassetto(testo);
+  const ric = creditiStore.riconciliaCassetto(id, null, parse.righe);
+  if (!ric.ok) return sendJson(res, 400, { ok: false, error: ric.error });
+  audit.append('operatore', 'credito-cassetto-proposta', {
+    id, codice: recOp.codice, righe: parse.righe.length, discrepanze: ric.discrepanze.length, ocr
+  });
+  return sendJson(res, 200, {
+    ok: true, righe: parse.righe, discrepanze: ric.discrepanze,
+    fonte: { spedizioneId, fileId, nome: f.nome, ocr }
+  });
+}
+
+/* Lotti di crediti: selezioni di quote pronte per la proposta all'acquirente. */
+async function handleGestioneCreditiLotti(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') return sendJson(res, 200, { ok: true, lotti: creditiStore.listaLotti() });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = creditiStore.creaLotto(String((payload && payload.tenant) || '') || null, payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-lotto-creato', {
+    id: esito.lotto.id, codice: esito.lotto.codice, nome: esito.lotto.nome, quote: esito.lotto.quote.length
+  });
+  return sendJson(res, 200, esito);
+}
+
+/* Report del lotto: PDF con sintesi, crediti e tracciabilita', certificato
+ * nel deposito come i report di pratica (ogni generazione e' un nuovo cid). */
+async function handleGestioneLottoReport(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const lotto = creditiStore.lottoMio(id, null);
+  if (!lotto) return sendJson(res, 404, { ok: false, error: 'Lotto non trovato' });
+  const esito = await creditiStore.lottoReportPdf(id, null);
+  if (!esito || !esito.pdf) return sendJson(res, 500, { ok: false, error: 'Report non disponibile' });
+  const deposito = await registraDepositoLotto({
+    tenant: lotto.tenant,
+    azienda: lotto.azienda,
+    nome: 'Offerta lotto ' + lotto.codice,
+    dichiarati: (lotto.quote || []).length,
+    note: 'Report del lotto ' + lotto.codice + ' \u2014 ' + lotto.nome,
+    files: [{ nome: 'lotto-' + lotto.codice + '.pdf', bytes: esito.pdf }]
+  });
+  let cid = null;
+  if (deposito.ok) {
+    cid = deposito.deposito.cid;
+    creditiStore.registraReportLotto(id, null, cid);
+    salvaCrediti();
+  }
+  audit.append('operatore', 'credito-lotto-report', { id, codice: lotto.codice, cid });
+  return sendJson(res, 200, {
+    ok: true, cid, reportPdf: esito.pdf.toString('base64'),
+    lotto: creditiStore.lottoMio(id, null)
+  });
+}
+
+/* Avvisi di scadenza del piano di rimedio: solo all'operatore che segue le
+ * pratiche (APP_LOGIN_EMAIL), mai al cedente. */
+function emailOperatore() {
+  return APP_LOGIN_EMAIL ? String(APP_LOGIN_EMAIL).trim().toLowerCase() : null;
+}
+
+async function inviaAvvisiRimedio(righe) {
+  const destinatario = emailOperatore();
+  if (!destinatario) return { inviate: 0, error: 'Email operatore non configurata sul server (manca APP_LOGIN_EMAIL)' };
+  const data = (t) => new Date(t).toISOString().slice(0, 10);
+  const elenco = righe.map((r) => '- ' + r.praticaCodice + ' (' + (r.praticaEtichetta || 'pratica') + '): '
+    + (r.anomalia || 'anomalia') + ' \u2014 scadenza ' + data(r.scadenza)
+    + (r.scaduta ? ' [SCADUTA]' : '')).join('\n');
+  try {
+    await sendEmail({
+      from: SMTP_FROM,
+      to: destinatario,
+      subject: '\u23f0 V6crediti: ' + righe.length + ' scadenz' + (righe.length === 1 ? 'a rimedio' : 'e rimedio') + ' da gestire',
+      text: 'Scadenze del piano di rimedio (' + righe.length + '):\n\n' + elenco
+        + '\n\nApri la console V6crediti per aggiornare il piano: alla scadenza la pratica degrada a \u00abda depurare\u00bb.'
+    });
+  } catch (err) {
+    return { inviate: 0, error: err.message };
+  }
+  for (const r of righe) creditiStore.segnaAvvisoRimedio(r.praticaId, r.scadenza, Date.now());
+  salvaCrediti();
+  audit.append('sistema', 'crediti-rimedio-alert', { destinatario, numero: righe.length });
+  return { inviate: righe.length, destinatario };
+}
+
+/* Elimina un lotto (bozza): le pratiche e le quote restano come sono. */
+async function handleGestioneLottoElimina(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const lotto = creditiStore.lottoMio(id, null);
+  if (!lotto) return sendJson(res, 404, { ok: false, error: 'Lotto non trovato' });
+  creditiStore.eliminaLotto(id, null);
+  salvaCrediti();
+  audit.append('operatore', 'credito-lotto-eliminato', { id, codice: lotto.codice });
+  return sendJson(res, 200, { ok: true });
+}
+
+async function handleGestioneScadenzeRimedio(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const righe = creditiStore.scadenzeRimedio();
+  if (req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, scadenze: righe, operatoreEmail: emailOperatore() });
+  }
+  if (!righe.length) return sendJson(res, 200, { ok: true, inviate: 0, dettaglio: 'Nessuna scadenza imminente o scaduta' });
+  const esito = await inviaAvvisiRimedio(righe);
+  if (esito.error) return sendJson(res, 503, { ok: false, error: esito.error });
+  return sendJson(res, 200, esito);
+}
+
 async function handleGestioneCedenteVoce(req, res, codice) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -7632,6 +7801,24 @@ const server = http.createServer((req, res) => {
   if (credConferma && req.method === 'POST') {
     return handleGestionePraticaConferma(req, res, credConferma[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  const credCassetto = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/cassetto$/.exec(pathname);
+  if (credCassetto && req.method === 'POST') {
+    return handleGestioneCassetto(req, res, credCassetto[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-lotti' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneCreditiLotti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credLottoReport = /^\/api\/app\/gestione\/crediti-lotti\/([a-f0-9]{6,40})\/report$/.exec(pathname);
+  if (credLottoReport && req.method === 'POST') {
+    return handleGestioneLottoReport(req, res, credLottoReport[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-scadenze' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneScadenzeRimedio(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credLottoSingolo = /^\/api\/app\/gestione\/crediti-lotti\/([a-f0-9]{6,40})$/.exec(pathname);
+  if (credLottoSingolo && req.method === 'DELETE') {
+    return handleGestioneLottoElimina(req, res, credLottoSingolo[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (pathname === '/api/app/gestione/crediti-cedenti/conferma' && req.method === 'POST') {
     return handleGestioneCedenteConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -7904,6 +8091,18 @@ function ricaricaDatiDopoMirror() {
     }).catch((err) => console.error('Snapshot di backup fallito:', err && err.message ? err.message : err));
     setInterval(() => { void backupMod.snapshotSeNecessario().catch(() => {}); }, 60 * 60 * 1000).unref();
   }
+  /* Avvisi di scadenza del piano di rimedio (V6crediti): al boot e poi una
+   * volta al giorno, via email all'operatore (APP_LOGIN_EMAIL). Fire-and-forget. */
+  const controllaScadenzeRimedio = async () => {
+    try {
+      const righe = creditiStore.scadenzeRimedio();
+      if (righe.length) await inviaAvvisiRimedio(righe);
+    } catch (err) {
+      console.error('Avviso scadenze rimedio fallito:', err && err.message ? err.message : err);
+    }
+  };
+  void controllaScadenzeRimedio();
+  setInterval(controllaScadenzeRimedio, 24 * 60 * 60 * 1000).unref();
   server.listen(PORT, () => {
     console.log(`PDF Compilatore server attivo su http://localhost:${PORT}`);
   });
