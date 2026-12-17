@@ -117,6 +117,21 @@
 </div>
 
 <main id="console" class="nascosto">
+  <section class="sezione" id="sec-impostazioni">
+    <div class="intestazione">
+      <h2>⚙️ Impostazioni</h2>
+    </div>
+    <p class="vuoto">Verifica del contenuto dei documenti con l'OCR (Mistral): la ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. La chiave si salva qui e ha la precedenza su quella d'ambiente: non viene mai mostrata né restituita dal server.</p>
+    <div class="riga" id="ocr-stato">
+      <div class="principale"><strong>🧾 Verifica contenuti (OCR)</strong><span class="dettaglio" id="ocr-dettaglio">…</span></div>
+    </div>
+    <div class="modulo">
+      <label>Chiave Mistral (nuova) <input type="password" id="ocr-chiave" placeholder="sk-…" autocomplete="off"></label>
+      <button class="btn mini" id="ocr-salva" type="button">💾 Salva chiave</button>
+      <button class="btn mini ghost" id="ocr-rimuovi" type="button">Rimuovi</button>
+    </div>
+  </section>
+
   <section class="sezione" id="sec-cedenti">
     <div class="intestazione">
       <h2>🏢 Cedenti</h2>
@@ -286,17 +301,53 @@
     return Promise.all([
       richiedi('/api/app/gestione/crediti-cedenti').then(leggiJson),
       richiedi('/api/app/gestione/crediti').then(leggiJson),
-      richiedi('/api/app/gestione/spedizioni').then(leggiJson)
+      richiedi('/api/app/gestione/spedizioni').then(leggiJson),
+      richiedi('/api/app/gestione/crediti-impostazioni').then(leggiJson)
     ]).then(function (risultati) {
       cedenti = (risultati[0] && risultati[0].cedenti) || [];
       tipologie = (risultati[1] && risultati[1].tipologie) || [];
       pratiche = (risultati[1] && risultati[1].registro) || [];
       limiti = (risultati[2] && risultati[2].limiti) || null;
       spedizioni = (risultati[2] && risultati[2].registro) || [];
+      renderOcr((risultati[3] && risultati[3].ocr) || null);
       renderCedenti();
       renderSpedizioni();
       renderPratiche();
     }).catch(gestisci);
+  }
+
+  /* ── Impostazioni OCR ───────────────────────────────────────────────── */
+  function renderOcr(ocr) {
+    var d = $('ocr-dettaglio');
+    if (!d) return;
+    if (!ocr) { d.textContent = 'Stato non disponibile.'; return; }
+    if (ocr.off) { d.textContent = 'Verifica disattivata dal server (V6_CREDITI_OCR=off).'; return; }
+    var msg = ocr.attiva
+      ? 'Attiva · chiave da ' + (ocr.fonte === 'dashboard' ? 'impostazioni (questa pagina)' : 'variabile d\u2019ambiente')
+      : 'Non attiva: serve una chiave Mistral, salvabile qui sotto.';
+    if (ocr.attiva && ocr.fonte === 'ambiente') msg += ' — salvandone una qui avrà la precedenza.';
+    msg += ' · ' + (ocr.pagine || 0) + ' pagine processate in totale · modello ' + (ocr.modello || 'mistral-ocr-latest') + '.';
+    d.textContent = msg;
+  }
+  $('ocr-salva').addEventListener('click', function () {
+    var k = ($('ocr-chiave').value || '').trim();
+    if (!k) { stato('❌ Incolla la chiave Mistral (la trovi su console.mistral.ai).', true); return; }
+    inviaChiaveOcr({ chiave: k }, '✅ Chiave salvata: la verifica dei contenuti ora usa questa.').then(function () {
+      $('ocr-chiave').value = '';
+    });
+  });
+  $('ocr-rimuovi').addEventListener('click', function () {
+    inviaChiaveOcr({ chiave: '' }, '🗑 Chiave rimossa: se c\u2019è quella d\u2019ambiente, il sistema ripiega su di essa.');
+  });
+  function inviaChiaveOcr(corpo, msgOk) {
+    return richiedi('/api/app/gestione/crediti-impostazioni', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo)
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Salvataggio non riuscito');
+        stato(msgOk);
+        renderOcr(r.d.ocr);
+      }).catch(gestisci);
   }
   $('ced-ricarica').addEventListener('click', function () { carica().then(function () { stato('🔄 Dati ricaricati.'); }); });
 

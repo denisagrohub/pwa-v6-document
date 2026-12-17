@@ -101,6 +101,19 @@ function verificaTesto(nome, testo, contesto) {
   };
 }
 
+/* Da dove viene la chiave OCR: quella salvata dalle impostazioni della
+ * console V6crediti (dashboard) ha la precedenza su quella d'ambiente, cosi'
+ * si attiva o si ruota senza toccare il deploy. V6_CREDITI_OCR=off resta
+ * l'interruttore master e disattiva entrambe. */
+function sceglieFonte(salvata, ambiente, off) {
+  if (off) return { chiave: null, fonte: null, off: true };
+  const s = String(salvata || '').trim();
+  if (s) return { chiave: s, fonte: 'dashboard', off: false };
+  const a = String(ambiente || '').trim();
+  if (a) return { chiave: a, fonte: 'ambiente', off: false };
+  return { chiave: null, fonte: null, off: false };
+}
+
 /* Client OCR (Mistral OCR). Iniettabile `httpsMod` e `endpoint` per i test. */
 function creaClientOcr(opzioni) {
   const apiKey = String((opzioni && opzioni.apiKey) || '');
@@ -169,4 +182,4 @@ function creaClientOcr(opzioni) {
   return { ocrDocumento, attiva: () => !!apiKey };
 }
 
-module.exports = { creaClientOcr, verificaTesto, trovaDate, nomeTrovato, normalizza, mimeDocumento, OCR_URL_DEFAULT, MODELLO_DEFAULT, BYTE_MAX_DEFAULT };
+module.exports = { creaClientOcr, verificaTesto, trovaDate, nomeTrovato, normalizza, mimeDocumento, sceglieFonte, OCR_URL_DEFAULT, MODELLO_DEFAULT, BYTE_MAX_DEFAULT };

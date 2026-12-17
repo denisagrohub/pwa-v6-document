@@ -2898,6 +2898,18 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
   const o3 = await clientZip.ocrDocumento('archivio.zip', Buffer.from('x'));
   ok(o3.ok === false && /Formato/.test(o3.error),
     'verifica doc: formato non supportato rifiutato senza chiamate di rete');
+
+  ok(vd.sceglieFonte('chiave-salvata', 'chiave-env', false).chiave === 'chiave-salvata'
+    && vd.sceglieFonte('chiave-salvata', 'chiave-env', false).fonte === 'dashboard',
+    'verifica doc: la chiave salvata dalle impostazioni precede quella d\u2019ambiente');
+  ok(vd.sceglieFonte('', 'chiave-env', false).chiave === 'chiave-env'
+    && vd.sceglieFonte('', 'chiave-env', false).fonte === 'ambiente',
+    'verifica doc: senza chiave salvata si usa quella d\u2019ambiente');
+  ok(vd.sceglieFonte('salvata', 'env', true).chiave === null && vd.sceglieFonte('salvata', 'env', true).off === true,
+    'verifica doc: V6_CREDITI_OCR=off disattiva entrambe le fonti');
+  ok(vd.sceglieFonte('  con spazi  ', '', false).chiave === 'con spazi'
+    && vd.sceglieFonte('', '', false).chiave === null,
+    'verifica doc: chiave ripulita dagli spazi, assenza di chiavi riconosciuta');
 })();
 
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */

@@ -5285,6 +5285,33 @@ async function handleGestioneCreditiLista(req, res) {
   });
 }
 
+/* Impostazioni OCR della console V6crediti: la chiave si salva qui (mai
+ * restituita: lo stato dice solo se c'e' e da dove viene) e ha la precedenza
+ * sulla variabile d'ambiente; con essa il contatore delle pagine processate,
+ * base per le soglie di consumo del piano. */
+async function handleGestioneCreditiImpostazioni(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'POST') {
+    let payload;
+    try {
+      payload = await readJsonBody(req);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+    if (payload && payload.chiave !== undefined) {
+      const k = String(payload.chiave || '').trim();
+      if (k && k.length < 16) return sendJson(res, 400, { ok: false, error: 'La chiave non sembra una chiave Mistral (troppo corta)' });
+      if (k) impostazioniSistema.ocrChiave = k;
+      else delete impostazioniSistema.ocrChiave;
+      salvaImpostazioniSistema();
+      audit.append('operatore', 'crediti-ocr-chiave', { azione: k ? 'salvata' : 'rimossa' });
+    }
+    return sendJson(res, 200, { ok: true, ocr: sistemaOcrStato() });
+  }
+  return sendJson(res, 200, { ok: true, ocr: sistemaOcrStato() });
+}
+
 async function handleGestioneCreditiAnalizza(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -5448,10 +5475,11 @@ async function analizzaCedente(tenant) {
 
   /* Fase 2: verifica del contenuto con l'OCR (fail-open: senza chiave o con
    * errori la due diligence continua col solo riconoscimento dal nome file). */
-  analisi.verifiche = { attiva: false, esaminate: 0, ok: 0, avvisi: 0, esiti: [] };
-  if (process.env.MISTRAL_API_KEY && process.env.V6_CREDITI_OCR !== 'off') {
+  analisi.verifiche = { attiva: false, esaminate: 0, ok: 0, avvisi: 0, esiti: [], pagine: 0, pagineTotali: 0 };
+  const ocrConf = chiaveOcr();
+  if (ocrConf.chiave) {
     const client = verificaDoc.creaClientOcr({
-      apiKey: process.env.MISTRAL_API_KEY,
+      apiKey: ocrConf.chiave,
       endpoint: process.env.V6_OCR_ENDPOINT,
       modello: process.env.V6_OCR_MODEL
     });
@@ -5490,10 +5518,17 @@ async function analizzaCedente(tenant) {
         file: b.file, voce: b.voce, esito: esitoV.esito,
         aziendaTrovata: esitoV.aziendaTrovata, date: esitoV.date, pagine: ocr.pagine
       });
+      analisi.verifiche.pagine += Number(ocr.pagine) || 0;
     }
     if (analisi.verifiche.esaminate) {
+      if (analisi.verifiche.pagine) {
+        impostazioniSistema.ocrPagine = (Number(impostazioniSistema.ocrPagine) || 0) + analisi.verifiche.pagine;
+        analisi.verifiche.pagineTotali = impostazioniSistema.ocrPagine;
+        salvaImpostazioniSistema();
+      }
       audit.append('operatore', 'crediti-verifica-contenuto', {
-        tenant, esaminate: analisi.verifiche.esaminate, ok: analisi.verifiche.ok, avvisi: analisi.verifiche.avvisi
+        tenant, esaminate: analisi.verifiche.esaminate, ok: analisi.verifiche.ok, avvisi: analisi.verifiche.avvisi,
+        pagine: analisi.verifiche.pagine
       });
     }
   }
@@ -5737,6 +5772,26 @@ const SISTEMA_FILE = 'v6-sign-impostazioni-sistema.json';
 let impostazioniSistema = persist.leggiJson(SISTEMA_FILE) || {};
 if (typeof impostazioniSistema !== 'object' || Array.isArray(impostazioniSistema) || !impostazioniSistema) impostazioniSistema = {};
 function salvaImpostazioniSistema() { persist.salvaJsonAtomico(SISTEMA_FILE, impostazioniSistema); }
+
+/* Chiave OCR per la verifica del contenuto (V6crediti): quella salvata dalle
+ * impostazioni della console (impostazioniSistema.ocrChiave, mai restituita
+ * via API) precede la variabile d'ambiente MISTRAL_API_KEY, cosi' si attiva
+ * o si ruota dalla console senza toccare il deploy. V6_CREDITI_OCR=off la
+ * disattiva del tutto. */
+function chiaveOcr() {
+  return verificaDoc.sceglieFonte(impostazioniSistema.ocrChiave, process.env.MISTRAL_API_KEY, process.env.V6_CREDITI_OCR === 'off');
+}
+function sistemaOcrStato() {
+  const c = chiaveOcr();
+  return {
+    attiva: !!c.chiave,
+    fonte: c.fonte,
+    off: c.off,
+    pagine: Number(impostazioniSistema.ocrPagine) || 0,
+    modello: process.env.V6_OCR_MODEL || verificaDoc.MODELLO_DEFAULT
+  };
+}
+
 function sistemaNotificaEmail() {
   const e = String(impostazioniSistema.emailNotifiche || '').trim().toLowerCase();
   return e || INVITE_NOTIFY_EMAIL || '';
@@ -7494,6 +7549,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti/analizza' && req.method === 'POST') {
     return handleGestioneCreditiAnalizza(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-impostazioni' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneCreditiImpostazioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti' && (req.method === 'GET' || req.method === 'POST')) {
     return (req.method === 'GET' ? handleGestioneCreditiLista(req, res) : handleGestioneCreditiCrea(req, res)).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
