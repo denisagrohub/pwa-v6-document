@@ -770,6 +770,47 @@ function assert(cond, msg) {
   const spedFdlDopo = await req('GET', '/api/app/gestione/spedizioni/' + spedId + '/files/' + regG.json().file.id, null, tok);
   assert(spedFdlDopo.status === 404, 'spedizioni: dopo l\'eliminazione i file non sono piu\' scaricabili');
 
+  /* Spedizioni certificate via API SaaS: lo stesso store aperto ai prodotti
+   * esterni (V6crediti) con la chiave API del partner. */
+  const spedApiNoTok = await req('GET', '/api/saas/v1/spedizioni');
+  assert(spedApiNoTok.status === 401, 'spedizioni API: senza chiave -> 401');
+  const spedApiLista = await req('GET', '/api/saas/v1/spedizioni', null, apiKey);
+  assert(spedApiLista.status === 200 && spedApiLista.json().ok && spedApiLista.json().addon === true
+    && spedApiLista.json().limiti.chunk === 8 * 1024 * 1024 && Array.isArray(spedApiLista.json().spedizioni),
+    'spedizioni API: la lista dichiara add-on e limiti (chunk 8 MB)');
+  const spedApiCrea = await req('POST', '/api/saas/v1/spedizioni',
+    { nome: 'pratica-superbonus-api', dichiarati: 1, note: 'da V6crediti', conservazione: true }, apiKey);
+  assert(spedApiCrea.status === 200 && spedApiCrea.json().ok && /^[a-f0-9]{6,40}$/.test(spedApiCrea.json().spedizione.id),
+    'spedizioni API: apertura spedizione con la chiave del partner');
+  const spedApiId = spedApiCrea.json().spedizione.id;
+  const spedApiReg = await req('POST', '/api/saas/v1/spedizioni/' + spedApiId + '/files',
+    { nome: 'documento-credito.pdf', dimensione: corpoA.length }, apiKey);
+  assert(spedApiReg.status === 200 && spedApiReg.json().file.chunkTotal === 1, 'spedizioni API: registrazione file e chunk previsto');
+  const spedApiChunk = await spedRaw('/api/saas/v1/spedizioni/' + spedApiId + '/files/' + spedApiReg.json().file.id + '/0', corpoA, apiKey);
+  assert(spedApiChunk.status === 200 && spedApiChunk.json().ok && spedApiChunk.json().ricevuti === 1,
+    'spedizioni API: chunk binario accettato (octet-stream con chiave API)');
+  const spedApiChiudi = await req('POST', '/api/saas/v1/spedizioni/' + spedApiId + '/chiudi', {}, apiKey);
+  const spedApiCert = spedApiChiudi.json().certificato ? Buffer.from(spedApiChiudi.json().certificato, 'base64') : null;
+  assert(spedApiChiudi.status === 200 && spedApiChiudi.json().ok && String(spedApiChiudi.json().spedizione.cid || '').startsWith('V6X-')
+    && spedApiCert && spedApiCert.subarray(0, 5).toString() === '%PDF-',
+    'spedizioni API: chiusura con cid V6X- e certificato PDF in risposta');
+  const spedApiGet = await req('GET', '/api/saas/v1/spedizioni/' + spedApiId, null, apiKey);
+  assert(spedApiGet.status === 200 && spedApiGet.json().spedizione.stato === 'chiusa'
+    && spedApiGet.json().spedizione.files.length === 1,
+    'spedizioni API: dettaglio con elenco file');
+  const spedApiCertGet = await req('GET', '/api/saas/v1/spedizioni/' + spedApiId + '/certificato', null, apiKey);
+  assert(spedApiCertGet.status === 200 && spedApiCertGet.buf.subarray(0, 5).toString() === '%PDF-',
+    'spedizioni API: certificato scaricabile in PDF');
+  const spedApiFdl = await req('GET', '/api/saas/v1/spedizioni/' + spedApiId + '/files/' + spedApiReg.json().file.id, null, apiKey);
+  assert(spedApiFdl.status === 200 && Buffer.compare(spedApiFdl.buf, corpoA) === 0,
+    'spedizioni API: file conservato scaricabile identico');
+  const spedApiDash = await req('GET', '/api/app/gestione/spedizioni', null, loginForma.json().token);
+  assert(spedApiDash.status === 200 && (spedApiDash.json().miei || []).some((s) => s.id === spedApiId),
+    'spedizioni API: la spedizione creata via API compare nella dashboard aziendale (stesso store)');
+  const spedApiIsol = await req('GET', '/api/app/gestione/spedizioni', null, tok);
+  assert(spedApiIsol.status === 200 && !(spedApiIsol.json().miei || []).some((s) => s.id === spedApiId),
+    'spedizioni API: la spedizione di un altro partner non esce fuori (isolamento)');
+
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
   const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);
