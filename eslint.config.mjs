@@ -1,6 +1,11 @@
-/* ESLint (flat config) per il server V6 Sign e V6 Attend: CommonJS Node,
- * niente React. Base: js.configs.recommended + variabili Node. */
-import js from '@eslint/js';
+/* ESLint (flat config) per il server V6 Sign / V6 Attend e i loro test:
+ * CommonJS Node, niente React. Base: js.recommended + variabili Node.
+ * Sta alla radice per coprire anche tests/ (i file fuori dalla cartella della
+ * config verrebbero ignorati); @eslint/js vive in server/node_modules e si
+ * risolve da lì. */
+import { createRequire } from 'module';
+const serverRequire = createRequire(new URL('./server/package.json', import.meta.url));
+const js = serverRequire('@eslint/js');
 
 export default [
   js.configs.recommended,
@@ -35,6 +40,6 @@ export default [
     }
   },
   {
-    ignores: ['node_modules/**', 'assets/**']
+    ignores: ['**/node_modules/**', 'server/assets/**']
   }
 ];

@@ -91,7 +91,7 @@ function richiesta(method, percorso, corpo, chiave, raw, intestazioniExtra, tipo
         if (tipo) annota(tipo, Date.now() - t0);
         const testo = Buffer.concat(parti).toString('utf8');
         let json = {};
-        try { json = JSON.parse(testo); } catch (_) {}
+        try { json = JSON.parse(testo); } catch (_) { /* risposta non JSON: resta {} */ }
         risolvi({ status: res.statusCode, json, buf: Buffer.concat(parti) });
       });
     });
@@ -267,6 +267,6 @@ figlio.stderr.on('data', (d) => { errServer += d; });
   process.exit(failures ? 1 : 0);
 })().catch((e) => {
   console.error('Carico errore: ' + (e && e.stack || e));
-  try { figlio.kill(); } catch (_) {}
+  try { figlio.kill(); } catch (_) { /* gia' terminato */ }
   process.exit(1);
 });

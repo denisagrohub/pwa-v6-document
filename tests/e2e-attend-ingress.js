@@ -10,7 +10,6 @@
  * Avvio: node tests/e2e-attend-ingress.js
  */
 const PORT = 4165;
-const HOOK_PORT = 4166;
 process.env.PORT = String(PORT);
 process.env.V6_ATTEND_WEBHOOK_LOOPBACK = '1';
 process.env.V6_ATTEND_ORIGIN = 'http://127.0.0.1:' + PORT;
@@ -22,7 +21,7 @@ process.env.V6_ATTEND_PARTNERS = [
 process.env.APP_TOKEN_SECRET = 'segreto-e2e-ingress';
 
 const http = require('http');
-const crypto = require('crypto');
+
 const srv = require('../server/server-attend.js');
 
 let passed = 0, failures = 0;

@@ -122,7 +122,6 @@ function icsSemplice() {
   const KEY = reg.json.apiKey;
   const reg2 = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Bianchi', email: 'info@bianchi.it' });
   ok(reg2.status === 201 && reg2.json.partnerId !== reg.json.partnerId, 'seconda azienda: partnerId distinto (slug non condiviso)');
-  const KEY2 = reg2.json.apiKey;
   const reg3 = await richiesta('POST', B + '/registrazione', { azienda: 'X', email: 'non-una-email' });
   ok(reg3.status === 400, 'validazione input (azienda corta, email malformata) \u2192 400');
   const reg4 = await richiesta('POST', B + '/registrazione', { azienda: 'Formazione Terzi', email: 'info@terzi.it' });
@@ -326,7 +325,7 @@ function icsSemplice() {
     const atteso = crypto.createHmac('sha256', 'whsec_e2e').update(tsSec + '.' + corpo).digest('hex');
     return 't=' + tsSec + ',v1=' + atteso;
   }
-  function eventoStripe(tipo, partnerId, piano, tsSec) {
+  function eventoStripe(tipo, partnerId, piano, _tsSec) {
     return JSON.stringify({
       id: 'evt_' + Date.now(), type: tipo,
       data: { object: { client_reference_id: partnerId, metadata: { partnerId, piano } } }
