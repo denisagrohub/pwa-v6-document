@@ -375,6 +375,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const file = trovaFile ? trovaFile(ref && ref.spedizioneId, ref && ref.fileId, p.tenant) : null;
     if (!file) return { ok: false, error: 'File non trovato nelle spedizioni certificate (serve un file gia\u2019 caricato in una spedizione)' };
     const allegato = { spedizioneId: file.spedizioneId, fileId: String(ref.fileId), nome: file.nome, sha256: file.sha256, dimensione: file.dimensione, cid: file.cid, associatoAt: now() };
+    const giaVista = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && x.verifica);
+    if (giaVista) allegato.verifica = giaVista.verifica;
     if (item.multipla) {
       v.files = (v.files || []).filter((f) => f.fileId !== allegato.fileId || f.spedizioneId !== allegato.spedizioneId);
       v.files.push(allegato);
@@ -479,7 +481,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const voci = s.voci.map((v) => {
       const item = KYC_CEDENTE.find((i) => i.codice === v.codice);
       const giorni = item && item.validitaGiorni;
-      const scadeIl = giorni && (v.files || []).length ? v.aggiornataAt + giorni * 86400000 : null;
+      const baseScadenza = v.dataDocumento || v.aggiornataAt;
+      const scadeIl = giorni && (v.files || []).length ? baseScadenza + giorni * 86400000 : null;
       const scaduta = !!(scadeIl && scadeIl < ora);
       const sc = Object.assign({}, item ? { titolo: item.titolo, sezione: item.sezione, obbligatoria: item.obbligatoria, critica: item.critica, validitaGiorni: item.validitaGiorni || null, multipla: !!item.multipla } : {}, v, { scadeIl: scadeIl || null, scaduta });
       if (scaduta && sc.stato === 'certificata') sc.stato = 'caricata';
@@ -512,6 +515,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         const f = trovaFile ? trovaFile(patch.file.spedizioneId, patch.file.fileId, tenant) : null;
         if (!f) return { ok: false, error: 'File non trovato nelle spedizioni certificate' };
         const allegato = { spedizioneId: f.spedizioneId, fileId: String(patch.file.fileId), nome: f.nome, sha256: f.sha256, dimensione: f.dimensione, cid: f.cid, associatoAt: now() };
+        const giaVista = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && x.verifica);
+        if (giaVista) allegato.verifica = giaVista.verifica;
         if (item.multipla) {
           v.files = (v.files || []).filter((x) => x.fileId !== allegato.fileId || x.spedizioneId !== allegato.spedizioneId);
           v.files.push(allegato);
@@ -537,6 +542,46 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     v.aggiornataAt = now();
     s.aggiornataAt = now();
     return { ok: true, scheda: viewScheda(s) };
+  }
+
+  /* Verifica del contenuto (fase 2): l'esito dell'OCR arriva dal server e
+   * viene attaccato a tutti gli allegati corrispondenti (KYC e checklist).
+   * Se dal documento emerge una data, le scadenze reali la usano al posto
+   * della data di caricamento. */
+  function registraVerifica(tenant, spedizioneId, fileId, verifica) {
+    if (!tenant || !spedizioneId || !fileId) return { ok: false, error: 'Tenant, spedizione o file mancanti' };
+    if (!verifica || typeof verifica !== 'object') return { ok: false, error: 'Verifica mancante' };
+    const dataDoc = Array.isArray(verifica.date) && verifica.date.length
+      ? new Date(verifica.date[verifica.date.length - 1] + 'T00:00:00Z').getTime()
+      : null;
+    let toccate = 0;
+    const vociToccate = [];
+    const attacca = (v, giorni) => {
+      const al = (v.files || []).find((x) => x.spedizioneId === String(spedizioneId) && x.fileId === String(fileId));
+      if (!al) return;
+      al.verifica = {
+        esito: verifica.esito === 'ok' ? 'ok' : 'avviso',
+        aziendaTrovata: verifica.aziendaTrovata === true,
+        controlli: Array.isArray(verifica.controlli) ? verifica.controlli : [],
+        date: Array.isArray(verifica.date) ? verifica.date : [],
+        verificatoAt: verifica.verificatoAt || null
+      };
+      if (dataDoc) v.dataDocumento = dataDoc;
+      toccate++;
+      vociToccate.push({ voce: v.codice, scadeIl: giorni && dataDoc ? dataDoc + giorni * 86400000 : null });
+    };
+    for (const v of (scheda(tenant).voci || [])) {
+      const item = KYC_CEDENTE.find((i) => i.codice === v.codice);
+      attacca(v, item && item.validitaGiorni ? item.validitaGiorni : null);
+    }
+    for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+      for (const v of p.voci || []) {
+        const item = template(p.tipologia).checklist.find((i) => i.codice === v.codice);
+        attacca(v, item && item.validitaGiorni ? item.validitaGiorni : null);
+      }
+      p.aggiornataAt = now();
+    }
+    return { ok: toccate > 0, toccate, voci: vociToccate };
   }
 
   /* ── Report di due diligence (stessa grafica V6 Sign) ─── */
@@ -668,7 +713,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId } });
         if (esito.ok && !prima) {
-          risultato.kyc.push({ voce: codice, file: f.nome });
+          risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId });
           break;
         }
       }
@@ -682,7 +727,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId });
         if (esito.ok && !prima) {
-          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome });
+          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId });
           break;
         }
       }
@@ -710,7 +755,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
     schedaCedente, voceCedente,
-    creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome,
+    creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica,
     serialize, hydrate, stats
   };

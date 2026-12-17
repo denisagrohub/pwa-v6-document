@@ -2824,11 +2824,80 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     'crediti analisi: seconda passata idempotente (nessuna doppia associazione)');
   ok(!storeCr.proponiAnalisi('', fileAnalisi).ok, 'crediti analisi: analisi senza tenant rifiutata');
 
+  /* Fase 2: verifica del contenuto (OCR) attaccata agli allegati */
+  const verDoc = storeCr.registraVerifica('t1', 'sp1', 'f2', { esito: 'ok', aziendaTrovata: true, controlli: [{ id: 'azienda', esito: 'ok', dettaglio: 'x' }], date: ['2026-03-12'], verificatoAt: '2026-01-01T00:00:00Z' });
+  ok(verDoc.ok && verDoc.toccate >= 2, 'crediti OCR: la verifica si attacca agli allegati KYC e checklist');
+  const kvOcr = storeCr.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-visura');
+  ok(kvOcr.files[0].verifica && kvOcr.files[0].verifica.esito === 'ok' && kvOcr.dataDocumento,
+    'crediti OCR: allegato KYC con esito verifica e data reale del documento');
+  ok(kvOcr.scaduta === false, 'crediti OCR: la scadenza usa la data del documento (12/03/2026 + 90 giorni), non quella di caricamento');
+  storeCr.associaFile(p1.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
+  const p1Ocr = storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id);
+  const voceOcr = p1Ocr.voci.find((v) => v.codice === 'sb-visura-pre');
+  ok(voceOcr.files[0].verifica && voceOcr.files[0].verifica.esito === 'ok',
+    'crediti OCR: la verifica sopravvive alla riassociazione dello stesso file');
+  ok(!storeCr.registraVerifica('t1', 'sp1', 'inesistente', { esito: 'ok' }).ok, 'crediti OCR: verifica su file non associato rifiutata');
+
   /* Isolamento: il tenant vede solo le sue pratiche */
   ok(storeCr.listaPratiche('t2').length === 0 && storeCr.schedaCedente('t2').scheda.verificata === false,
     'crediti: pratiche e KYC di un altro tenant invisibili (isolamento)');
   ok(storeCr.eliminaPratica(p1.pratica.id, 't2') === false && storeCr.eliminaPratica(p1.pratica.id, 't1') === true,
     'crediti: eliminazione solo dal proprio tenant');
+})();
+
+/* ---------- 39d. V6crediti fase 2: client OCR e verifica del testo ---------- */
+
+console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
+(async () => {
+  const vd = require(path.join(ROOT, 'server', 'app-verifica-doc.js'));
+  ok(vd.trovaDate('depositata il 12/03/2026 e rinnovata il 2025-01-04').length === 2,
+    'verifica doc: date riconosciute nei formati italiano e ISO');
+  ok(vd.nomeTrovato('VISURA CAMERALE — ROSSI COSTRUZIONI S.R.L.', 'Rossi Costruzioni Srl').trovato === true,
+    'verifica doc: ragione sociale trovata a token (forme societarie escluse)');
+  ok(vd.nomeTrovato('bilancio di un\u2019altra azienda', 'Rossi Costruzioni Srl').trovato === false,
+    'verifica doc: ragione sociale assente segnalata');
+  ok(vd.mimeDocumento('visura.pdf') === 'application/pdf' && vd.mimeDocumento('foto.jpg') === 'image/jpeg' && vd.mimeDocumento('archivio.zip') === null,
+    'verifica doc: mime per estensione, formati non supportati esclusi');
+
+  const v1 = vd.verificaTesto('visura.pdf', 'Visura Camerale ROSSI COSTRUZIONI SRL depositata il 12/03/2026 P.IVA 01234567890', { azienda: 'Rossi Costruzioni Srl' });
+  ok(v1.esito === 'ok' && v1.aziendaTrovata === true && v1.date.indexOf('2026-03-12') >= 0,
+    'verifica doc: documento coerente -> esito ok con ragione sociale e data');
+  const v2 = vd.verificaTesto('visura.pdf', 'documento di una societa diversa', { azienda: 'Rossi Costruzioni Srl' });
+  ok(v2.esito === 'avviso' && v2.aziendaTrovata === false,
+    'verifica doc: contenuto non coerente -> avviso (mai esito automatico ok)');
+
+  function httpsFinto(risposta, codice) {
+    return { request: (opts, cb) => {
+      const req = {
+        write: () => null,
+        end: () => {
+          const res = {
+            statusCode: codice || 200,
+            on: (ev, fn) => {
+              if (ev === 'data') fn(Buffer.from(JSON.stringify(risposta)));
+              if (ev === 'end') fn();
+            }
+          };
+          cb(res);
+        },
+        on: () => null,
+        destroy: () => null
+      };
+      return req;
+    } };
+  }
+  const clientOk = vd.creaClientOcr({ apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'testo finto' }] }) });
+  const o1 = await clientOk.ocrDocumento('visura.pdf', Buffer.from('%PDF-finto'));
+  ok(o1.ok === true && o1.testo === 'testo finto' && o1.pagine === 1,
+    'verifica doc: il client OCR legge la risposta e concatena il testo delle pagine');
+  const clientErr = vd.creaClientOcr({ apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ message: 'quota esaurita' }, 429) });
+  const o2 = await clientErr.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(o2.ok === false && /quota esaurita/.test(o2.error),
+    'verifica doc: errore OCR restituito come fail-open (mai un throw)');
+  const clientZip = vd.creaClientOcr({ apiKey: 'k', httpsMod: httpsFinto({}) });
+  const o3 = await clientZip.ocrDocumento('archivio.zip', Buffer.from('x'));
+  ok(o3.ok === false && /Formato/.test(o3.error),
+    'verifica doc: formato non supportato rifiutato senza chiamate di rete');
 })();
 
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
