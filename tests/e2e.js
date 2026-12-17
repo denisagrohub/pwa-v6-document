@@ -43,6 +43,20 @@ for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
 
+/* OCR finto (fase 2): al posto di Mistral OCR risponde un mini-server locale
+ * con un testo fisso (visura della cedente di test). MISTRAL_API_KEY attiva
+ * la verifica del contenuto; V6_OCR_ENDPOINT la punta qui. */
+const ocrSrv = require('http').createServer((rq, rs) => {
+  rq.resume();
+  rq.on('end', () => {
+    rs.setHeader('Content-Type', 'application/json');
+    rs.end(JSON.stringify({ pages: [{ markdown: 'VISURA CAMERALE — ROSSI COSTRUZIONI SRL — depositata il 12/03/2099 — P.IVA 01234567890' }] }));
+  });
+});
+ocrSrv.listen(4199);
+process.env.MISTRAL_API_KEY = 'chiave-ocr-test';
+process.env.V6_OCR_ENDPOINT = 'http://127.0.0.1:4199/ocr';
+
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 srv.stdout.on('data', (d) => { log += d; });
@@ -959,6 +973,16 @@ function assert(cond, msg) {
     'crediti console: l\u2019analisi collega la visura alla checklist della pratica del cedente');
   assert(analisiOp.json().analisi.report.length === 1 && /^[a-zA-Z0-9-]+$/.test(analisiOp.json().analisi.report[0].reportCid || ''),
     'crediti console: l\u2019analisi genera la bozza del report certificato della pratica');
+  const verifiche = analisiOp.json().analisi.verifiche;
+  assert(verifiche && verifiche.attiva === true && verifiche.esaminate >= 1,
+    'crediti OCR: la verifica del contenuto e\u2019 attiva ed esamina i documenti collegati');
+  const esitoVis = (verifiche.esiti || []).find((e) => e.file === 'visura-rossi.pdf');
+  assert(esitoVis && esitoVis.esito === 'ok' && esitoVis.aziendaTrovata === true && (esitoVis.date || []).indexOf('2099-03-12') >= 0,
+    'crediti OCR: la visura supera la verifica del contenuto (ragione sociale e data estratta)');
+  const kycDopoOcr = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
+  const kycVisOcr = kycDopoOcr.json().scheda.voci.find((v) => v.codice === 'kyc-visura');
+  assert(kycVisOcr.files[0].verifica && kycVisOcr.files[0].verifica.esito === 'ok' && kycVisOcr.scadeIl && !kycVisOcr.scaduta,
+    'crediti OCR: l\u2019allegato KYC porta la verifica e la scadenza reale dal documento (12/03/2099 + 90 giorni)');
   const praticaDopoAnalisi = (await req('GET', '/api/app/gestione/crediti', null, tok)).json().registro.find((p) => p.id === pratCed.json().pratica.id);
   assert(praticaDopoAnalisi && praticaDopoAnalisi.reportCid && praticaDopoAnalisi.reportCid === analisiOp.json().analisi.report[0].reportCid,
     'crediti console: la bozza di report e\u2019 registrata sulla pratica');

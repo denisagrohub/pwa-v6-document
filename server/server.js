@@ -4516,6 +4516,7 @@ spedizioniStore.hydrate(persist.leggiJson('v6-sign-spedizioni.json') || []);
  * La tipologia e' un template (app-crediti.js); la scheda cedente (KYC) e'
  * condivisa tra le pratiche dell'azienda. */
 const crediti = require('./app-crediti.js');
+const verificaDoc = require('./app-verifica-doc.js');
 const creditiStore = crediti.createCreditiStore({ spedizioni: spedizioniStore });
 function salvaCrediti() {
   persist.salvaJsonAtomico('v6-sign-crediti.json', creditiStore.serialize());
@@ -5401,8 +5402,26 @@ async function generaReportCredito(id) {
   return { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: esito.pdf.toString('base64') };
 }
 
+/* Legge in chiaro un file conservato (per l'OCR), con un tetto di size. */
+async function leggiFileDecifrato(spedId, fileId, tenant) {
+  const rec = spedizioniStore.lista().find((x) => x.id === String(spedId));
+  const f = rec && (rec.files || []).find((x) => x.id === String(fileId));
+  if (!rec || !f || !rec.conservazione) return null;
+  const blocchi = [];
+  let tot = 0;
+  const esito = await spedizioniStore.scaricaFile(spedId, fileId, tenant, (buf) => {
+    tot += buf.length;
+    if (tot <= 25 * 1024 * 1024) blocchi.push(buf);
+  });
+  if (!esito.ok || !blocchi.length || tot > 25 * 1024 * 1024) return null;
+  return Buffer.concat(blocchi);
+}
+
 /* Analisi automatica dei documenti del cedente: propone le associazioni
- * (KYC + checklist) e prepara le bozze di report delle sue pratiche. */
+ * (KYC + checklist), prepara le bozze di report delle sue pratiche e, se
+ * l'OCR e' configurato (MISTRAL_API_KEY), verifica il contenuto dei documenti
+ * appena collegati: ragione sociale, date reali per le scadenze. */
+const OCR_DOC_MAX = 6;
 async function analizzaCedente(tenant) {
   const files = spedizioniStore.lista()
     .filter((sp) => sp.tenant === tenant)
@@ -5425,6 +5444,58 @@ async function analizzaCedente(tenant) {
   for (const p of creditiStore.listaPratiche(null).filter((x) => x.tenant === tenant)) {
     const g = await generaReportCredito(p.id);
     if (g.ok && g.cid) analisi.report.push({ id: p.id, codice: p.codice, reportCid: g.cid });
+  }
+
+  /* Fase 2: verifica del contenuto con l'OCR (fail-open: senza chiave o con
+   * errori la due diligence continua col solo riconoscimento dal nome file). */
+  analisi.verifiche = { attiva: false, esaminate: 0, ok: 0, avvisi: 0, esiti: [] };
+  if (process.env.MISTRAL_API_KEY && process.env.V6_CREDITI_OCR !== 'off') {
+    const client = verificaDoc.creaClientOcr({
+      apiKey: process.env.MISTRAL_API_KEY,
+      endpoint: process.env.V6_OCR_ENDPOINT,
+      modello: process.env.V6_OCR_MODEL
+    });
+    analisi.verifiche.attiva = client.attiva();
+    const nomeAzienda = creditiStore.nomeCedente(tenant);
+    const bersagli = [];
+    for (const k of analisi.kyc || []) bersagli.push(k);
+    for (const a of analisi.associazioni || []) bersagli.push(a);
+    const visti = new Set();
+    for (const b of bersagli) {
+      const chiave = b.spedizioneId + '|' + b.fileId;
+      if (!b.spedizioneId || !b.fileId || visti.has(chiave)) continue;
+      visti.add(chiave);
+      if (analisi.verifiche.esaminate >= OCR_DOC_MAX) {
+        analisi.verifiche.esiti.push({ file: b.file, voce: b.voce, esito: 'saltato', dettaglio: 'Limite di ' + OCR_DOC_MAX + ' documenti per analisi' });
+        continue;
+      }
+      analisi.verifiche.esaminate++;
+      const buffer = await leggiFileDecifrato(b.spedizioneId, b.fileId, tenant);
+      if (!buffer) {
+        analisi.verifiche.esiti.push({ file: b.file, voce: b.voce, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' });
+        continue;
+      }
+      const ocr = await client.ocrDocumento(b.file, buffer);
+      if (!ocr.ok) {
+        analisi.verifiche.avvisi++;
+        analisi.verifiche.esiti.push({ file: b.file, voce: b.voce, esito: 'saltato', dettaglio: ocr.error });
+        continue;
+      }
+      const esitoV = verificaDoc.verificaTesto(b.file, ocr.testo, { azienda: nomeAzienda });
+      const reg = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoV);
+      if (reg.ok) salvaCrediti();
+      if (esitoV.esito === 'ok') analisi.verifiche.ok++;
+      else analisi.verifiche.avvisi++;
+      analisi.verifiche.esiti.push({
+        file: b.file, voce: b.voce, esito: esitoV.esito,
+        aziendaTrovata: esitoV.aziendaTrovata, date: esitoV.date, pagine: ocr.pagine
+      });
+    }
+    if (analisi.verifiche.esaminate) {
+      audit.append('operatore', 'crediti-verifica-contenuto', {
+        tenant, esaminate: analisi.verifiche.esaminate, ok: analisi.verifiche.ok, avvisi: analisi.verifiche.avvisi
+      });
+    }
   }
   return { ok: true, analisi };
 }

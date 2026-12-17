@@ -379,6 +379,9 @@
   function descriviAnalisi(a) {
     var msg = a.associazioni.length + ' documenti in checklist, ' + a.kyc.length + ' nel KYC, ' + a.ambigui.length + ' da classificare a mano';
     if (a.report && a.report.length) msg += ', bozza report pronta per ' + a.report.length + ' ' + (a.report.length === 1 ? 'pratica' : 'pratiche');
+    if (a.verifiche && a.verifiche.attiva && a.verifiche.esaminate) {
+      msg += ' · 🧾 contenuto: ' + a.verifiche.ok + ' verificati, ' + a.verifiche.avvisi + ' da controllare';
+    }
     return msg;
   }
   function analizzaCedente(tenant) {
@@ -442,7 +445,10 @@
   function rigaVoce(voce, tenant, salva) {
     var riga = document.createElement('div');
     riga.className = 'riga';
-    var files = (voce.files || []).map(function (f) { return esc(f.nome) + (f.cid ? ' (' + esc(f.cid) + ')' : ''); }).join(', ');
+    var files = (voce.files || []).map(function (f) {
+      var badge = f.verifica ? (f.verifica.esito === 'ok' ? ' 🧾 contenuto verificato' : ' ⚠️ contenuto da controllare') : '';
+      return esc(f.nome) + (f.cid ? ' (' + esc(f.cid) + ')' : '') + badge;
+    }).join(', ');
     var dettagli = (voce.obbligatoria ? 'obbligatoria' : 'facoltativa') + (voce.critica ? ' · CRITICA' : '')
       + (voce.validitaGiorni ? ' · scade in ' + voce.validitaGiorni + ' giorni' : '')
       + ' · ' + statoIcona(voce.stato, voce.scaduta) + ' ' + voce.stato
