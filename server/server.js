@@ -5194,7 +5194,14 @@ async function handleGestioneSpedizioneChiudi(req, res, id) {
   salvaSpedizioni();
   audit.append(t.mail, 'spedizione-chiusa', { cid: esito.spedizione.cid, fileCount: esito.spedizione.files.length, manifestHash: esito.spedizione.manifestHash });
   chatMod.scriviAudit(process.env, 'documenti', 'spedizioni', 'Spedizione certificata: ' + esito.spedizione.nome + ' (' + esito.spedizione.files.length + ' file, ' + esito.spedizione.cid + ')').catch(() => null);
-  return sendJson(res, 200, { ok: true, spedizione: spedizioniStore.lista(t.tenant)[0] || null, tsa: tsa && tsa.tsa ? tsa.tsa : null });
+  /* Documenti arrivati e certificati: il sistema li analizza e propone le
+   * associazioni (KYC e checklist) con le bozze di report delle pratiche. */
+  let analisi = null;
+  try {
+    const esitoAnalisi = await analizzaCedente(t.tenant);
+    if (esitoAnalisi.ok) analisi = esitoAnalisi.analisi;
+  } catch (_) { /* l'analisi non blocca mai la certificazione */ }
+  return sendJson(res, 200, { ok: true, spedizione: spedizioniStore.lista(t.tenant)[0] || null, tsa: tsa && tsa.tsa ? tsa.tsa : null, analisi });
 }
 
 async function handleGestioneSpedizioneImporta(req, res, id) {
@@ -5277,6 +5284,22 @@ async function handleGestioneCreditiLista(req, res) {
   });
 }
 
+async function handleGestioneCreditiAnalizza(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Scegli il cedente da analizzare' });
+  const esito = await analizzaCedente(tenant);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  return sendJson(res, 200, esito);
+}
+
 async function handleGestioneCreditiCrea(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -5353,32 +5376,68 @@ async function handleGestioneCreditoVoce(req, res, id, codice, azione) {
   return sendJson(res, 200, { ok: true, pratica: esito.pratica });
 }
 
+/* Genera il report della pratica e lo certifica come lotto (bozza che
+ * l'operatore valida: ogni generazione produce un nuovo cid). */
+async function generaReportCredito(id) {
+  const recOp = creditiStore.mio(id, null);
+  if (!recOp) return { ok: false, error: 'Pratica non trovata' };
+  const esito = await creditiStore.reportPdf(id, null);
+  if (!esito) return { ok: false, error: 'Report non disponibile' };
+  const lotto = await registraDepositoLotto({
+    tenant: recOp.tenant,
+    azienda: recOp.azienda,
+    nome: 'Report DD ' + recOp.codice,
+    dichiarati: 1,
+    note: 'Report di due diligence V6crediti della pratica ' + recOp.codice,
+    files: [{ nome: 'report-' + recOp.codice + '.pdf', bytes: esito.pdf }]
+  });
+  if (lotto.ok) {
+    creditiStore.registraReport(id, null, lotto.deposito.cid, esito.manifestHash);
+    salvaCrediti();
+    audit.append('operatore', 'credito-report-certificato', { id, codice: recOp.codice, cid: lotto.deposito.cid });
+    const pdf = await creditiStore.reportPdf(id, null);
+    return { ok: true, cid: lotto.deposito.cid, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: pdf ? pdf.pdf.toString('base64') : null };
+  }
+  return { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: esito.pdf.toString('base64') };
+}
+
+/* Analisi automatica dei documenti del cedente: propone le associazioni
+ * (KYC + checklist) e prepara le bozze di report delle sue pratiche. */
+async function analizzaCedente(tenant) {
+  const files = spedizioniStore.lista()
+    .filter((sp) => sp.tenant === tenant)
+    .flatMap((sp) => (sp.files || []).map((f) => ({
+      spedizioneId: sp.id, spedizioneNome: sp.nome, fileId: f.id, nome: f.nome, sha256: f.sha256
+    })));
+  const esito = creditiStore.proponiAnalisi(tenant, files);
+  if (!esito.ok) return esito;
+  const analisi = esito.analisi;
+  if (analisi.associazioni.length || analisi.kyc.length) {
+    salvaCrediti();
+    audit.append('operatore', 'crediti-analisi', {
+      tenant,
+      associazioni: analisi.associazioni.length,
+      kyc: analisi.kyc.length,
+      ambigui: analisi.ambigui.length
+    });
+  }
+  analisi.report = [];
+  for (const p of creditiStore.listaPratiche(null).filter((x) => x.tenant === tenant)) {
+    const g = await generaReportCredito(p.id);
+    if (g.ok && g.cid) analisi.report.push({ id: p.id, codice: p.codice, reportCid: g.cid });
+  }
+  return { ok: true, analisi };
+}
+
 async function handleGestioneCreditoReport(req, res, id) {
   if (!accessOk(req, res)) return;
   const t = tenantSpedizioni(req);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   if (req.method === 'POST') {
     if (!soloOperatore(req, res)) return;
-    const recOp = creditiStore.mio(id, null);
-    if (!recOp) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
-    const esito = await creditiStore.reportPdf(id, null);
-    if (!esito) return sendJson(res, 404, { ok: false, error: 'Report non disponibile' });
-    const lotto = await registraDepositoLotto({
-      tenant: recOp.tenant,
-      azienda: recOp.azienda,
-      nome: 'Report DD ' + recOp.codice,
-      dichiarati: 1,
-      note: 'Report di due diligence V6crediti della pratica ' + recOp.codice,
-      files: [{ nome: 'report-' + recOp.codice + '.pdf', bytes: esito.pdf }]
-    });
-    if (lotto.ok) {
-      creditiStore.registraReport(id, null, lotto.deposito.cid, esito.manifestHash);
-      salvaCrediti();
-      audit.append('operatore', 'credito-report-certificato', { id, codice: recOp.codice, cid: lotto.deposito.cid });
-      const pdf = await creditiStore.reportPdf(id, null);
-      return sendJson(res, 200, { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportCid: lotto.deposito.cid, reportPdf: pdf ? pdf.pdf.toString('base64') : null });
-    }
-    return sendJson(res, 200, { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: esito.pdf.toString('base64') });
+    const g = await generaReportCredito(id);
+    if (!g.ok) return sendJson(res, 404, { ok: false, error: g.error });
+    return sendJson(res, 200, { ok: true, pratica: g.pratica, reportCid: g.cid || null, reportPdf: g.reportPdf || null });
   }
   const operatore = !isTenant(req);
   const rec = creditiStore.mio(id, operatore ? null : t.tenant);
@@ -7361,6 +7420,9 @@ const server = http.createServer((req, res) => {
   const spedNuovoFile = /^\/api\/app\/gestione\/spedizioni\/([a-f0-9]{6,40})\/files$/.exec(pathname);
   if (spedNuovoFile && req.method === 'POST') {
     return handleGestioneSpedizioneFile(req, res, spedNuovoFile[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti/analizza' && req.method === 'POST') {
+    return handleGestioneCreditiAnalizza(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti' && (req.method === 'GET' || req.method === 'POST')) {
     return (req.method === 'GET' ? handleGestioneCreditiLista(req, res) : handleGestioneCreditiCrea(req, res)).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
