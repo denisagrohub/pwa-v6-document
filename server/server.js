@@ -5873,6 +5873,72 @@ async function handleGestioneNorme(req, res) {
   return sendJson(res, 200, esito);
 }
 
+/* Porta V6norme&circolari: ingest del motore osservatore. Autenticazione
+ * propria (token condiviso via V6_NORME_INGEST_TOKEN, header x-v6-norme-token):
+ * senza token configurato la porta e' chiusa (fail-closed). La proposta
+ * NON tocca le norme: entra in coda e attende la firma dell'operatore. */
+async function handleGestioneNormeIngest(req, res) {
+  const tokenMotore = process.env.V6_NORME_INGEST_TOKEN;
+  if (!tokenMotore || !String(tokenMotore).trim()) {
+    return sendJson(res, 503, { ok: false, error: 'Motore norme non configurato: imposta V6_NORME_INGEST_TOKEN' });
+  }
+  if (String(req.headers['x-v6-norme-token'] || '').trim() !== String(tokenMotore).trim()) {
+    return sendJson(res, 401, { ok: false, error: 'Token del motore norme non valido' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = creditiStore.propostaNorma(payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('motore-norme', 'crediti-norma-proposta', {
+    id: esito.proposta.id, titolo: esito.proposta.titolo, tema: esito.proposta.tema,
+    idNorma: esito.proposta.idNorma, priorita: esito.proposta.priorita
+  });
+  return sendJson(res, 201, esito);
+}
+
+async function handleGestioneNormeProposte(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const url = new URL(req.url, 'http://x');
+  const stato = url.searchParams.get('stato');
+  return sendJson(res, 200, { ok: true, proposte: creditiStore.listaProposteNorme(stato) });
+}
+
+async function handleGestioneNormaProposta(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const azione = payload && payload.azione;
+  if (azione === 'accetta') {
+    const esito = creditiStore.accettaPropostaNorma(id, 'operatore');
+    if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+    salvaCrediti();
+    audit.append('operatore', 'crediti-norma-proposta-accettata', {
+      id, tema: esito.proposta.tema, idNorma: esito.proposta.idNorma,
+      valore: esito.norma && esito.norma.valore, fonte: esito.norma && esito.norma.fonte
+    });
+    return sendJson(res, 200, esito);
+  }
+  if (azione === 'scarta') {
+    const esito = creditiStore.scartaPropostaNorma(id, payload.motivo);
+    if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+    salvaCrediti();
+    audit.append('operatore', 'crediti-norma-proposta-scartata', { id, motivo: esito.proposta.motivoScarto });
+    return sendJson(res, 200, esito);
+  }
+  return sendJson(res, 400, { ok: false, error: 'Azione non valida: usa "accetta" o "scarta"' });
+}
+
 /* Comparabili di mercato: prezzi osservati con fonte; da qui la forbice. */
 async function handleGestioneComparabili(req, res) {
   if (!accessOk(req, res)) return;
@@ -7913,6 +7979,18 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti-norme' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneNorme(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  /* Porta V6norme&circolari: il motore osservatore deposita proposte di
+   * aggiornamento normativo; l'operatore le accetta o le scarta. */
+  if (pathname === '/api/app/gestione/crediti-norme/ingest' && req.method === 'POST') {
+    return handleGestioneNormeIngest(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-norme/proposte' && req.method === 'GET') {
+    return handleGestioneNormeProposte(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credNormaProposta = /^\/api\/app\/gestione\/crediti-norme\/proposte\/([a-z0-9-]{4,60})$/.exec(pathname);
+  if (credNormaProposta && req.method === 'POST') {
+    return handleGestioneNormaProposta(req, res, credNormaProposta[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-comparabili' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneComparabili(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

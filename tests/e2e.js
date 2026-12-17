@@ -56,6 +56,7 @@ const ocrSrv = require('http').createServer((rq, rs) => {
 ocrSrv.listen(4199);
 process.env.MISTRAL_API_KEY = 'chiave-ocr-test';
 process.env.V6_OCR_ENDPOINT = 'http://127.0.0.1:4199/ocr';
+process.env.V6_NORME_INGEST_TOKEN = 'norme-e2e-token';
 
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
@@ -1309,10 +1310,25 @@ function assert(cond, msg) {
   const detI5b = (await req('GET', '/api/app/gestione/crediti/' + pratI5Id, null, tok)).json().pratica;
   assert(detI5b.esitoCredito.esito === 'completo',
     'crediti 5.0: checklist completa -> credito completo');
+  /* La NORMA decide: il credito 5.0 e' completo ma NON cedibile — il lotto
+   * vendibile viene bloccato dal profilo fiscale, con il piano di consumo
+   * che propone dove e quando consumare (effetto cassa anno per anno). */
   const lottoI5 = await req('POST', '/api/app/gestione/crediti-lotti',
     { tenant: 'email:i5@e2e.it', nome: 'Lotto Industria 5.0', quote: [{ praticaCodice: pratI5.json().pratica.codice, anno: 2025 }], prezzoProposto: 205000 }, tok);
-  assert(lottoI5.status === 200 && lottoI5.json().lotto.tipo === 'vendibile' && lottoI5.json().lotto.cedibile === 250000,
-    'crediti 5.0: acquisto — lotto vendibile sul credito Industria 5.0 (cedibile 250.000)');
+  assert(lottoI5.status === 400 && /non cedibile/.test(lottoI5.json().error),
+    'crediti 5.0: acquisto BLOCCATO — il sistema sa che il credito 5.0 non e’ cedibile e dice come si usa');
+  const detI5c = (await req('GET', '/api/app/gestione/crediti/' + pratI5Id, null, tok)).json().pratica;
+  assert(detI5c.fiscale && detI5c.fiscale.cedibilita === 'nessuna' && /213\/2023/.test(detI5c.fiscale.fonte || ''),
+    'crediti 5.0: il profilo fiscale arriva nella pratica con la fonte della norma');
+  const pfI5 = (await req('GET', '/api/app/gestione/crediti-portafoglio?tenant=' + encodeURIComponent('email:i5@e2e.it'), null, tok)).json().portafoglio;
+  assert(pfI5.strategia && pfI5.strategia.consumo.length === 1 && pfI5.strategia.cessione.length === 0
+    && pfI5.lotti.vendibile.length === 0,
+    'crediti 5.0: il portafoglio lo mette nella strategia «consumo», il vendibile resta vuoto');
+  const pianoI5 = detI5c.pianoConsumo;
+  assert(pianoI5 && pianoI5.applicabile === true && pianoI5.righe.length === 3
+    && pianoI5.righe[0].annoUso === 2026 && pianoI5.imposteCompensabili.join(',') === 'ires,irap'
+    && Math.round(pianoI5.totalePianificato) === 250000,
+    'crediti 5.0: piano di consumo — 3 quote IRES/IRAP 2026-2028 con effetto cassa 250.000');
 
   /* Il difetto insanabile emerge dopo l'acquisto del vendibile: il credito
    * esce dal lotto sano e va nel lotto NPL, con informativa piena. */
@@ -1339,6 +1355,41 @@ function assert(cond, msg) {
   assert(testoNpl.includes('INFORMATIVA SUI DIFETTI') && testoNpl.includes('falliment')
     && testoNpl.includes('Trattamento'),
     'crediti NPL: la informativa dei difetti e nel report, col motivo per iscritto');
+
+  /* Il motore osservatore V6norme&circolari: deposita proposte, l'operatore
+   * firma. Nessuna norma cambia senza riconferma. */
+  const ingestNoTok = await req('POST', '/api/app/gestione/crediti-norme/ingest',
+    { titolo: 'Circolare test', tema: 'aliquota', valore: 65 }, null);
+  assert(ingestNoTok.status === 401, 'V6norme: ingest senza token del motore -> 401');
+  const ingestBadTok = await req('POST', '/api/app/gestione/crediti-norme/ingest',
+    { titolo: 'Circolare test', tema: 'aliquota', valore: 65 }, null, { 'x-v6-norme-token': 'token-sbagliato' });
+  assert(ingestBadTok.status === 401, 'V6norme: ingest con token sbagliato -> 401');
+  const ingest = await req('POST', '/api/app/gestione/crediti-norme/ingest',
+    { titolo: 'Legge di Bilancio: confermata aliquota 65%', tema: 'aliquota', idNorma: 'aliquota-2025', valore: 65, fonte: 'L. test/2026 art. 1', estratto: 'aliquota confermata per il 2026' }, null, { 'x-v6-norme-token': 'norme-e2e-token' });
+  assert(ingest.status === 201 && ingest.json().proposta.stato === 'in-attesa',
+    'V6norme: il motore deposita la proposta e entra in coda in attesa di firma');
+  const propAzienda = await req('GET', '/api/app/gestione/crediti-norme/proposte', null, loginForma.json().token);
+  assert(propAzienda.status === 403, 'V6norme: le proposte si leggono solo da operatore');
+  const propLista = await req('GET', '/api/app/gestione/crediti-norme/proposte?stato=in-attesa', null, tok);
+  assert(propLista.status === 200 && (propLista.json().proposte || []).length === 1,
+    'V6norme: l\u2019operatore vede la proposta in attesa');
+  const accProp = await req('POST', '/api/app/gestione/crediti-norme/proposte/' + ingest.json().proposta.id,
+    { azione: 'accetta' }, tok);
+  assert(accProp.status === 200 && accProp.json().norma.valore === 65 && accProp.json().proposta.accettataDa === 'operatore',
+    'V6norme: accettata — la norma si aggiorna col valore, fonte e firma');
+  const normaDopo = (await req('GET', '/api/app/gestione/crediti-norme', null, tok)).json().norme.find((n) => n.id === 'aliquota-2025');
+  assert(normaDopo.valore === 65 && normaDopo.fonte === 'L. test/2026 art. 1',
+    'V6norme: la tabella delle norme fotografa il nuovo valore con la fonte del motore');
+  const ingestInfo = await req('POST', '/api/app/gestione/crediti-norme/ingest',
+    { titolo: 'Prospetta modifica quote cedibili', tema: 'cedibilita', priorita: 'informativa', fonte: 'Prospetta LdB 2027' }, null, { 'x-v6-norme-token': 'norme-e2e-token' });
+  const accInfo = await req('POST', '/api/app/gestione/crediti-norme/proposte/' + ingestInfo.json().proposta.id,
+    { azione: 'accetta' }, tok);
+  assert(ingestInfo.status === 201 && accInfo.status === 400 && /valore/.test(accInfo.json().error),
+    'V6norme: la proposta informativa senza valore non si accetta come aggiornamento');
+  const scartaInfo = await req('POST', '/api/app/gestione/crediti-norme/proposte/' + ingestInfo.json().proposta.id,
+    { azione: 'scarta', motivo: 'solo informativa, archiviata' }, tok);
+  assert(scartaInfo.status === 200 && scartaInfo.json().proposta.stato === 'scartata',
+    'V6norme: la informativa si archivia scartata con motivo per audit');
 
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');

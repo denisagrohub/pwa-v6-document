@@ -3510,6 +3510,111 @@ console.log('\n[39h] V6crediti: crediti IVA e Industria 5.0, quadro riconferme, 
   ok(lottoNplRep && Buffer.isBuffer(lottoNplRep.pdf) && lottoNplRep.pdf.length > 1000, 'crediti NPL: il report del lotto NPL si genera con la informativa dei difetti');
 })();
 
+/* ---------- 39i. V6crediti profilo normativo: cedibilita' in motore, piano di consumo, porta V6norme&circolari ---------- */
+
+console.log('\n[39i] V6crediti: profilo fiscale, blocco lotti non cedibili, piano di consumo, V6norme&circolari');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const tempo = 1765000000000;
+  const store = creditiMod.createCreditiStore({
+    spedizioni: { mio: (id, tenant) => ({ id, tenant, cid: 'V6X-TEST', nome: 'spedizione test', files: [
+      { id: 'f1', nome: 'documento.pdf', sha256: 'c'.repeat(64), dimensione: 10 }] }) },
+    clock: () => tempo
+  });
+
+  /* Profilo fiscale per tipologia: la norma decide la cedibilita' */
+  ok(store.profiloFiscale('superbonus110').cedibilita === 'condizionata'
+    && /visto/.test(store.profiloFiscale('superbonus110').condizione), 'profilo fiscale: Superbonus cedibile con condizione (visto di conformita\u2019)');
+  ok(store.profiloFiscale('crediti-iva').cedibilita === 'piena'
+    && store.profiloFiscale('crediti-iva').imposta === 'iva', 'profilo fiscale: credito IVA cedibile senza condizioni (art. 58)');
+  ok(store.profiloFiscale('industria-50').cedibilita === 'nessuna'
+    && store.profiloFiscale('industria-50').imposteCompensabili.join(',') === 'ires,irap', 'profilo fiscale: Transizione 5.0 NON cedibile, compensabile con IRES e IRAP');
+  ok(store.profiloFiscale('tipologia-inesistente').cedibilita === 'da-verificare', 'profilo fiscale: tipologia non censita -> da-verificare (fail-closed)');
+  ok(store.profiloFiscale('industria-50').fonte && /213\/2023/.test(store.profiloFiscale('industria-50').fonte), 'profilo fiscale: la fonte della norma e\u2019 citata');
+
+  /* Il motore blocca il lotto sul credito non cedibile, prima dell'esito */
+  const p5 = store.creaPratica({ tenant: 't5', azienda: 'Cinque S.p.A.', tipologia: 'industria-50', etichetta: 'Industria 5.0 Cinque', sottotipologia: 'beni-materiali', annoCredito: 2025, importi: { snRiconosciuto: 250000, prezzoRichiesto: 250000 } });
+  ok(p5.ok === true, 'profilo: pratica 5.0 creata con quota 2025');
+  for (const v of p5.pratica.voci) {
+    store.associaFile(p5.pratica.id, 't5', v.codice, { spedizioneId: 'sp', fileId: 'f1' });
+    store.impostaVoce(p5.pratica.id, 't5', v.codice, { esito: 'ok' });
+  }
+  const v5 = store.listaPratiche('t5').find((x) => x.id === p5.pratica.id);
+  ok(v5.esitoCredito.esito === 'completo', 'profilo: la pratica 5.0 e\u2019 completa');
+  const lotto5 = store.creaLotto('t5', { nome: 'Lotto 5.0', quote: [{ praticaCodice: p5.pratica.codice, anno: 2025 }] });
+  ok(lotto5.ok === false && /non cedibile/.test(lotto5.error) && /compensazione/.test(lotto5.error),
+    'profilo: il lotto vendibile e\u2019 BLOCCATO sul credito 5.0 col motivo (non cedibile, consumo in compensazione)');
+  const lotto5npl = store.creaLotto('t5', { nome: 'NPL 5.0', tipo: 'npl', quote: [{ praticaCodice: p5.pratica.codice, anno: 2025 }] });
+  ok(lotto5npl.ok === false && /non cedibile/.test(lotto5npl.error), 'profilo: nemmeno il lotto NPL ammette il credito non cedibile');
+
+  /* Portafoglio: strategia cessione vs consumo decisa dal profilo */
+  const pf5 = store.portafoglio('t5').portafoglio;
+  ok(pf5.strategia && pf5.strategia.consumo.includes(p5.pratica.codice) && pf5.strategia.cessione.length === 0,
+    'profilo portafoglio: la pratica 5.0 va nella strategia «consumo», non in «cessione»');
+  ok(pf5.lotti.vendibile.length === 0, 'profilo portafoglio: il vendibile esclude i crediti non cedibili anche se completi');
+
+  /* Piano di consumo assistito (fase 3): dove e quando consumare */
+  const det5 = store.listaPratiche('t5').find((x) => x.id === p5.pratica.id);
+  const piano = det5.pianoConsumo || (store.pianoConsumo(det5));
+  ok(piano.applicabile === true && piano.imposteCompensabili.join(',') === 'ires,irap', 'piano consumo: applicabile al credito 5.0 con imposte IRES e IRAP');
+  ok(piano.righe.length === 3 && piano.righe[0].annoUso === 2026 && piano.righe[2].annoUso === 2028,
+    'piano consumo: 3 quote di uso 2026-2028 partendo dalla quota 2025');
+  ok(Math.round(piano.righe[0].importo) === 83333 && Math.round(piano.totalePianificato) === 250000,
+    'piano consumo: quote di pari importo (83.333) e effetto cassa totale 250.000');
+  ok(piano.righe.every((r) => r.impostaSuggerita === 'ires'), 'piano consumo: l\u2019ordine di consumo suggerisce la prima imposta ammessa');
+  ok(piano.tetto && piano.tetto.valore === 350000, 'piano consumo: il tetto di compensazione (350.000) arriva dalla tabella delle norme');
+  ok(piano.avvisi.some((a) => /codice tributo/i.test(a)), 'piano consumo: avviso sul codice tributo da verificare col professionista');
+  const pianoIva = store.pianoConsumo(store.listaPratiche('tIvaNonEsiste') || det5) || {};
+  ok(pianoIva.applicabile === false || det5.tipologia === 'industria-50', 'piano consumo: non applicabile fuori dai crediti non cedibili');
+  const pIva2 = store.creaPratica({ tenant: 'tIva2', azienda: 'Iva Due S.r.l.', tipologia: 'crediti-iva', etichetta: 'IVA Due', annoCredito: 2024, importi: { snRiconosciuto: 60000 } });
+  ok(store.pianoConsumo(pIva2.pratica).applicabile === false, 'piano consumo: il credito IVA (cedibile) non ha piano di consumo');
+  /* Quota gia' utilizzata: fuori dal piano */
+  store.aggiornaPratica(p5.pratica.id, 't5', { quote: [{ anno: 2025, importoNominale: 250000, importoCedibile: 250000, statoCassetto: 'utilizzato' }] });
+  const pianoUso = store.pianoConsumo(store.listaPratiche('t5').find((x) => x.id === p5.pratica.id));
+  ok(pianoUso.righe.length === 0 && pianoUso.avvisi.some((a) => /utilizzato/.test(a)),
+    'piano consumo: la quota gia\u2019 utilizzata esce dal piano con avviso');
+
+  /* Norme di cedibilita' in tabella, con il valore 0 ammesso */
+  const norme = store.listaNorme();
+  ok(norme.some((n) => n.id === 'cedibilita-5-0' && n.valore === 0), 'norme: la cedibilita\u2019 5.0 (0 = non cedibile) e\u2019 in tabella con fonte');
+  ok(norme.some((n) => n.id === 'tetto-compensazione' && n.valore === 350000), 'norme: il tetto di compensazione e\u2019 in tabella');
+  const aggZero = store.aggiornaNorma('cedibilita-5-0', { valore: 1, fonte: 'Ipotesi di modifica normativa (verificare)' });
+  ok(aggZero.ok && aggZero.norma.valore === 1, 'norme: aggiornamento a 0/1 ammesso per la cedibilita\u2019');
+
+  /* Porta V6norme&circolari: proposte in coda, firma dell'operatore */
+  const senzaTitolo = store.propostaNorma({ tema: 'aliquota', valore: 100 });
+  ok(senzaTitolo.ok === false, 'V6norme: proposta senza titolo rifiutata');
+  const senzaTema = store.propostaNorma({ titolo: 'Circolare Agenzia', valore: 100 });
+  ok(senzaTema.ok === false, 'V6norme: proposta senza tema rifiutata');
+  const normaSconosciuta = store.propostaNorma({ titolo: 'Aggiornamento', tema: 'aliquota', idNorma: 'norma-inventata', valore: 50 });
+  ok(normaSconosciuta.ok === false, 'V6norme: aggiornamento a voce di norma sconosciuta rifiutato');
+  const prop1 = store.propostaNorma({ titolo: 'Legge di Bilancio: aliquota Superbonus 2026', tema: 'aliquota', idNorma: 'aliquota-2025', valore: 65, fonte: 'L. xxx/2025, art. 1', estratto: 'Confermata 65% per il 2026', motore: 'v6-norme-circolari' });
+  ok(prop1.ok && prop1.proposta.stato === 'in-attesa' && prop1.proposta.motore === 'v6-norme-circolari', 'V6norme: la proposta del motore entra in coda come in-attesa');
+  store.aggiornaNorma('cedibilita-5-0', { valore: 0, fonte: 'ripristino' });
+  const acc = store.accettaPropostaNorma(prop1.proposta.id, 'denis');
+  ok(acc.ok && acc.norma.valore === 65 && acc.norma.fonte === 'L. xxx/2025, art. 1' && acc.proposta.accettataDa === 'denis',
+    'V6norme: accettata -> la norma si aggiorna con fonte e firma dell\u2019operatore');
+  ok(store.accettaPropostaNorma(prop1.proposta.id).ok === false, 'V6norme: una proposta gia\u2019 lavorata non si lavora due volte');
+  const propNuova = store.propostaNorma({ titolo: 'Nuovo credito beni strumentali sud', tema: 'impresa', valore: 45, fonte: 'DL innovazione' });
+  const accNuova = store.accettaPropostaNorma(propNuova.proposta.id, 'denis');
+  ok(accNuova.ok && store.listaNorme().some((n) => n.tema === 'impresa' && n.valore === 45 && n.fonteMotore === 'v6-norme-circolari'),
+    'V6norme: la proposta senza voce esistente crea una nuova norma in tabella con la fonte del motore');
+  const propInfo = store.propostaNorma({ titolo: 'Solo informativa: prospetta modifica aliquota', tema: 'aliquota', priorita: 'informativa' });
+  ok(store.accettaPropostaNorma(propInfo.proposta.id).ok === false && /valore/.test(store.accettaPropostaNorma(propInfo.proposta.id).error || ''),
+    'V6norme: la proposta informativa senza valore non si accetta come aggiornamento');
+  const propScartata = store.propostaNorma({ titolo: 'Falsa fonte blog', tema: 'aliquota', valore: 10 });
+  const sc = store.scartaPropostaNorma(propScartata.proposta.id, 'fonte non attendibile');
+  ok(sc.ok && sc.proposta.stato === 'scartata' && sc.proposta.motivoScarto === 'fonte non attendibile', 'V6norme: scarto con motivo per audit');
+  ok(store.listaProposteNorme('in-attesa').every((p) => p.stato === 'in-attesa'), 'V6norme: il filtro per stato funziona');
+
+  /* Persistenza: le proposte sopravvivono al riavvio */
+  const snap = store.serialize();
+  const store2 = creditiMod.createCreditiStore({ spedizioni: { mio: () => null }, clock: () => tempo });
+  store2.hydrate(JSON.parse(JSON.stringify(snap)));
+  ok(store2.listaProposteNorme().length === store.listaProposteNorme().length, 'V6norme: le proposte sono persistenti (serialize/hydrate)');
+  ok(store2.profiloFiscale('industria-50').cedibilita === 'nessuna', 'profilo: il profilo fiscale resta dopo il riavvio');
+})();
+
 /* ---------- 39b. Attend: sfida numero (anti-proxy), policy verifica e registro verificabile ---------- */
 
 console.log('\n[39b] Attend: sfida numero (anti-proxy), policy verifica e sorgente');

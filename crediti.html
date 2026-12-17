@@ -524,6 +524,7 @@
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-quote" type="button">🧮 Quote</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-rimedio" type="button">🛠 Rimedio</button>' : '') +
       (scheda.esitoCredito ? '<button class="btn mini ghost" id="checklist-cassetto" type="button">🧾 Cassetto</button>' : '') +
+      (scheda.fiscale && scheda.fiscale.cedibilita === 'nessuna' ? '<button class="btn mini ghost" id="checklist-consumo" type="button">🔌 Piano di consumo</button>' : '') +
       '<button class="btn mini ghost" id="checklist-chiudi" type="button">Chiudi</button></div>';
     wrap.insertBefore(box, wrap.firstChild);
     box.querySelector('#checklist-chiudi').addEventListener('click', function () { box.remove(); });
@@ -532,6 +533,7 @@
     lega('#checklist-quote', function (pp) { chiediQuote(pp); });
     lega('#checklist-rimedio', function (pp) { chiediRimedio(pp); });
     lega('#checklist-cassetto', function (pp) { chiediCassetto(tenant, pp); });
+    lega('#checklist-consumo', function (pp) { apriPianoConsumo(pp); });
     var btnTutto = box.querySelector('#checklist-conferma-tutto');
     if (btnTutto && confermaTutto) {
       btnTutto.addEventListener('click', function () {
@@ -884,6 +886,9 @@
       if ((p.mancanti || []).length) dettagli += ' · mancanti: ' + p.mancanti.length;
       if ((p.bloccanti || []).length) dettagli += ' · ⛔ critiche aperte: ' + p.bloccanti.length;
       if (p.esitoCredito) dettagli += ' · 🎯 ' + esitoCreditoIcona(p.esitoCredito.esito) + (p.esitoCredito.override ? ' (override)' : '');
+      if (p.fiscale && p.fiscale.cedibilita === 'nessuna') dettagli += ' · ⛔ non cedibile: consumo in compensazione';
+      else if (p.fiscale && p.fiscale.cedibilita === 'condizionata') dettagli += ' · 📎 cedibile col visto di conformita\u2019';
+      else if (p.fiscale && p.fiscale.cedibilita === 'da-verificare') dettagli += ' · ❓ profilo fiscale da verificare';
       if (p.importi && p.importi.snRiconosciuto != null) dettagli += ' · SN ' + Number(p.importi.snRiconosciuto).toLocaleString('it-IT') + ' €';
       if (p.reportCid) dettagli += ' · 📄 report ' + esc(p.reportCid);
       riga.innerHTML =
@@ -1157,11 +1162,50 @@
         });
       }).catch(gestisci);
   }
+  function apriPianoConsumo(p) {
+    var vecchio = $('consumo-box');
+    if (vecchio) vecchio.remove();
+    var box = document.createElement('div');
+    box.className = 'modulo';
+    box.id = 'consumo-box';
+    box.style.flexDirection = 'column';
+    box.style.alignItems = 'stretch';
+    var piano = p.pianoConsumo;
+    if (!piano || !piano.applicabile) {
+      box.innerHTML = '<strong>🔌 Piano di consumo</strong>' +
+        '<p class="vuoto" style="display:block">' + esc((piano && piano.motivo) || 'Il piano di consumo serve ai crediti non cedibili.') + '</p>' +
+        '<button class="btn mini ghost" id="consumo-chiudi" type="button">Chiudi</button>';
+    } else {
+      var righe = (piano.righe || []).map(function (r) {
+        return '<div class="riga"><div class="principale"><strong>Uso ' + r.annoUso + ' (quota ' + r.quotaAnno + ')</strong>' +
+          '<span class="dettaglio">' + (r.importo != null ? fmtEuro(r.importo) : 'quota da definire') +
+          ' in ' + esc((r.impostaSuggerita || 'imposta da definire').toUpperCase()) +
+          (r.avviso ? ' · ⚠️ ' + esc(r.avviso) : '') + '</span></div></div>';
+      }).join('');
+      var avvisi = (piano.avvisi || []).map(function (a) {
+        return '<div class="riga"><div class="principale"><span class="dettaglio">⚠️ ' + esc(a) + '</span></div></div>';
+      }).join('');
+      box.innerHTML = '<strong>🔌 Piano di consumo — credito NON cedibile (compensazione)</strong>' +
+        '<p class="vuoto" style="display:block">' + esc(piano.uso || '') +
+        (piano.tetto ? ' · tetto di compensazione ' + fmtEuro(piano.tetto.valore) + ' per anno' : '') + '</p>' +
+        (righe || '<p class="vuoto" style="display:block">Nessuna riga: definisci le quote annuali della pratica.</p>') +
+        '<p class="vuoto" style="display:block"><strong>Effetto cassa pianificato: ' + fmtEuro(piano.totalePianificato || 0) + '</strong></p>' +
+        (avvisi) +
+        '<p class="vuoto" style="display:block">Il piano propone, non decide: il primo F24 si firma col professionista.' +
+        (piano.fonte ? ' Fonte: ' + esc(piano.fonte) : '') + '</p>' +
+        '<button class="btn mini ghost" id="consumo-chiudi" type="button">Chiudi</button>';
+    }
+    $('lista-pratiche').insertBefore(box, $('lista-pratiche').firstChild);
+    box.querySelector('#consumo-chiudi').addEventListener('click', function () { box.remove(); });
+  }
   function apriNorme() {
     richiedi('/api/app/gestione/crediti-norme')
       .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
       .then(function (r) {
         if (!r.ok) throw new Error(r.d.error || 'Norme non disponibili');
+        return richiedi('/api/app/gestione/crediti-norme/proposte?stato=in-attesa')
+          .then(function (res2) { return leggiJson(res2).then(function (d2) { return { ok: res2.ok, d: d2 }; }); })
+          .then(function (r2) { return { ok: r.ok, d: r.d, proposte: r2.ok ? (r2.d.proposte || []) : [] }; });
         var vecchio = $('norme-box');
         if (vecchio) vecchio.remove();
         var box = document.createElement('div');
@@ -1175,7 +1219,20 @@
             (n.aggiornataAt ? ' · aggiornata: ' + esc(n.aggiornataAt.slice(0, 10)) : ' · valore di default') + '</span></div>' +
             '<div class="azioni"></div></div>';
         }).join('');
-        box.innerHTML = '<strong>⚖️ Tabella delle norme — aliquota, quote annue, massimali</strong>' +
+        var proposte = (r.proposte || []).map(function (pr) {
+          return '<div class="riga"><div class="principale"><strong>📡 ' + esc(pr.titolo) + '</strong>' +
+            '<span class="dettaglio">' + esc(pr.tema) + (pr.idNorma ? ' · aggiorna ' + esc(pr.idNorma) : ' · voce nuova') +
+            (pr.valore != null ? ' → valore ' + esc(String(pr.valore)) : ' · informativa (senza valore)') +
+            (pr.fonte ? ' · fonte: ' + esc(pr.fonte) : '') + ' · da ' + esc(pr.motore) + '</span></div>' +
+            '<div class="azioni"><button class="btn mini" data-accetta="' + esc(pr.id) + '" type="button">✅ Accetta</button>' +
+            '<button class="btn mini ghost" data-scarta="' + esc(pr.id) + '" type="button">🚫 Scarta</button></div></div>';
+        }).join('');
+        var pannello = '<div style="border:1px solid #ccc;padding:6px;margin-bottom:8px">' +
+          '<strong>📡 V6norme & circolari — proposte del motore osservatore</strong>' +
+          '<p class="vuoto" style="display:block">Il motore controlla in continuo norme, circolari e leggi finanziarie e deposita qui le proposte. Nessuna norma cambia senza la tua firma.</p>' +
+          (proposte || '<p class="vuoto" style="display:block">Nessuna proposta in attesa.</p>') +
+          '</div>';
+        box.innerHTML = pannello + '<strong>⚖️ Tabella delle norme — aliquota, quote annue, massimali, cedibilita\u2019</strong>' +
           '<p class="vuoto" style="display:block">La legge cambia: aggiorna il valore con la fonte (norma, comma, data). I controlli della pratica (aliquota vs anno, massimale) usano questa tabella, e il report attesta la versione in vigore.</p>' +
           (righe || '<p class="vuoto" style="display:block">Nessuna norma configurata.</p>') +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
@@ -1183,6 +1240,32 @@
           '<button class="btn mini ghost" id="norme-chiudi" type="button">Chiudi</button></div>';
         $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
         box.querySelector('#norme-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelectorAll('[data-accetta]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            richiedi('/api/app/gestione/crediti-norme/proposte/' + encodeURIComponent(b.getAttribute('data-accetta')), {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ azione: 'accetta' })
+            }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+              .then(function (r2) {
+                if (!r2.ok) throw new Error(r2.d.error || 'Accettazione non riuscita');
+                stato('⚖️ Proposta accettata: norma aggiornata con fonte e data.');
+                apriNorme();
+              }).catch(gestisci);
+          });
+        });
+        box.querySelectorAll('[data-scarta]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var motivo = window.prompt('Motivo dello scarto (per audit):', '');
+            if (motivo === null) return;
+            richiedi('/api/app/gestione/crediti-norme/proposte/' + encodeURIComponent(b.getAttribute('data-scarta')), {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ azione: 'scarta', motivo: motivo })
+            }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+              .then(function (r2) {
+                if (!r2.ok) throw new Error(r2.d.error || 'Scarto non riuscito');
+                stato('📡 Proposta scartata con motivo.');
+                apriNorme();
+              }).catch(gestisci);
+          });
+        });
         box.querySelector('#norme-aggiorna').addEventListener('click', function () {
           var id = window.prompt('Id della voce da aggiornare (es. aliquota-2025):', '');
           if (!id) return;
