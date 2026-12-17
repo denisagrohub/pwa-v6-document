@@ -114,7 +114,17 @@ function sceglieFonte(salvata, ambiente, off) {
   return { chiave: null, fonte: null, off: false };
 }
 
-/* Client OCR (Mistral OCR). Iniettabile `httpsMod` e `endpoint` per i test. */
+/* Client OCR (Mistral OCR). Iniettabile `httpsMod` e `endpoint` per i test.
+ * Proxy: in deploy dietro proxy corporate (o su piattaforme che espongono la
+ * chiave solo tramite il loro proxy) la richiesta parte con un tunnel
+ * CONNECT: V6_OCR_PROXY ha la precedenza, poi MISTRAL_API_HTTP_PROXY,
+ * poi HTTPS_PROXY/https_proxy. */
+function urlProxy(opzioni) {
+  const v = String((opzioni && opzioni.proxy) || process.env.V6_OCR_PROXY || process.env.MISTRAL_API_HTTP_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || '').trim();
+  if (!v) return null;
+  try { return new URL(v); } catch (_) { return null; }
+}
+
 function creaClientOcr(opzioni) {
   const apiKey = String((opzioni && opzioni.apiKey) || '');
   const endpoint = String((opzioni && opzioni.endpoint) || OCR_URL_DEFAULT);
@@ -124,12 +134,21 @@ function creaClientOcr(opzioni) {
    * che i test non iniettino un httpsMod finto. */
   const httpsMod = (opzioni && opzioni.httpsMod)
     || (String(endpoint).startsWith('http://') ? require('http') : https);
+  /* Nei test con httpsMod iniettato la richiesta resta diretta, salvo
+   * proxy esplicito: il proxy d'ambiente non deve sorprendere i test.
+   * Endpoint locale (no_proxy): mai tunnel verso loopback. */
+  const loopback = /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/.test(new URL(endpoint).hostname);
+  const proxy = (opzioni && opzioni.proxy !== undefined)
+    ? (opzioni.proxy ? urlProxy(opzioni) : null)
+    : ((opzioni && opzioni.httpsMod) || loopback ? null : urlProxy());
 
+  /* Tunnel CONNECT verso il proxy, poi la richiesta https dentro il tunnel.
+   * Senza proxy e' la richiesta diretta di sempre. */
   function posta(corpo) {
     return new Promise((resolve, reject) => {
       const dati = Buffer.from(JSON.stringify(corpo));
       const url = new URL(endpoint);
-      const req = httpsMod.request({
+      const opzioniRichiesta = {
         hostname: url.hostname,
         port: url.port || 443,
         path: url.pathname + url.search,
@@ -140,20 +159,41 @@ function creaClientOcr(opzioni) {
           Authorization: 'Bearer ' + apiKey
         },
         timeout: 120000
-      }, (res) => {
-        let raw = '';
-        res.on('data', (c) => { raw += c; });
-        res.on('end', () => {
-          let out = {};
-          try { out = JSON.parse(raw); } catch (_) { /* risposta non JSON */ }
-          if (res.statusCode !== 200) return reject(new Error((out && out.message) || 'OCR ' + res.statusCode));
-          resolve(out);
+      };
+      const esegui = (socket) => {
+        const req = httpsMod.request(socket ? Object.assign({}, opzioniRichiesta, { socket, agent: false }) : opzioniRichiesta, (res) => {
+          let raw = '';
+          res.on('data', (c) => { raw += c; });
+          res.on('end', () => {
+            let out = {};
+            try { out = JSON.parse(raw); } catch (_) { /* risposta non JSON */ }
+            if (res.statusCode !== 200) return reject(new Error((out && out.message) || 'OCR ' + res.statusCode));
+            resolve(out);
+          });
         });
+        req.on('timeout', () => { req.destroy(new Error('OCR timeout')); });
+        req.on('error', reject);
+        req.write(dati);
+        req.end();
+      };
+      if (!proxy) return esegui(null);
+      const httpMod = (opzioni && opzioni.httpMod) || require('http');
+      const conn = httpMod.request({
+        host: proxy.hostname,
+        port: Number(proxy.port) || 80,
+        method: 'CONNECT',
+        path: url.hostname + ':' + (url.port || 443),
+        headers: { Host: url.hostname + ':' + (url.port || 443) },
+        timeout: 30000
       });
-      req.on('timeout', () => { req.destroy(new Error('OCR timeout')); });
-      req.on('error', reject);
-      req.write(dati);
-      req.end();
+      conn.on('connect', (res, sock) => {
+        if (res.statusCode !== 200) { sock.destroy(); return reject(new Error('OCR proxy ' + res.statusCode)); }
+        sock.on('error', reject);
+        esegui(sock);
+      });
+      conn.on('timeout', () => { conn.destroy(new Error('OCR proxy timeout')); });
+      conn.on('error', reject);
+      conn.end();
     });
   }
 
