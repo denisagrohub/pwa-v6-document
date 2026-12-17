@@ -386,6 +386,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       },
       quote: quoteIniziali,
       rimedio: [],
+      cassetto: { estratto: null, riconciliatoAt: null, fonte: null, discrepanze: [] },
       esitoOverride: null,
       motivoOverride: null,
       raccomandazione: null,
@@ -436,6 +437,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       rimedio: p.rimedio,
       esitoOverride: p.esitoOverride,
       motivoOverride: p.motivoOverride,
+      cassetto: p.cassetto,
       raccomandazione: p.raccomandazione,
       note: p.note,
       spedizioneId: p.spedizioneId,
@@ -1256,8 +1258,291 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return { ok: true, analisi: risultato };
   }
 
+  /* ── Cassetto fiscale assistito ─────────────────────────
+   * Il PARSE dell'estratto e' euristico (OCR): propone, non decide.
+   * L'operatore conferma le quote; solo allora i dati entrano nella
+   * pratica e l'esito del credito li rispecchia (sospeso -> da-depurare,
+   * ceduto/utilizzato -> non-depurabile). */
+  function parsaCassetto(testo) {
+    const righe = String(testo || '').split(/\r?\n/).map((r) => r.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const ANNO = /\b(20[2-3][0-9])\b/;
+    const IMPORTO = /(\d{1,3}(?:[. ]\d{3})*,\d{2}|\d{4,})/;
+    const STATI = [
+      [/\bsospes[oa]\b/i, 'sospeso'],
+      [/\bbloccat[oa]\b/i, 'bloccato'],
+      [/\bcedut[oa]\b/i, 'ceduto'],
+      [/\butilizzat[oa]\b/i, 'utilizzato']
+    ];
+    const trovati = new Map();
+    for (const riga of righe) {
+      const anno = ANNO.exec(riga);
+      if (!anno) continue;
+      const y = Number(anno[1]);
+      if (y < 2020 || y > 2035) continue;
+      const rigaSenzaAnno = riga.replace(ANNO, ' ');
+      const importo = IMPORTO.exec(rigaSenzaAnno);
+      let stato = null;
+      for (const [re, nome] of STATI) if (re.test(riga)) { stato = nome; break; }
+      const rec = { anno: y, importoNominale: importo ? Number(importo[1].replace(/[. ]/g, '').replace(',', '.')) : null, statoCassetto: stato, riga: riga.slice(0, 120) };
+      const prev = trovati.get(y);
+      if (!prev || (stato && !prev.statoCassetto) || (importo && prev.importoNominale == null)) trovati.set(y, rec);
+    }
+    return { ok: true, righe: Array.from(trovati.values()).sort((a, b) => a.anno - b.anno) };
+  }
+
+  /* Confronto estratto <-> quote della pratica: ogni differenza e' una
+   * discrepanza da confermare o correggere a mano. */
+  function riconciliaCassetto(id, tenant, righe) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    const quoteRilevate = Array.isArray(righe) ? righe : [];
+    const discrepanze = [];
+    const anni = new Set((p.quote || []).map((q) => q.anno).concat(quoteRilevate.map((q) => q.anno)));
+    for (const anno of Array.from(anni).sort()) {
+      const attuale = (p.quote || []).find((q) => q.anno === anno) || null;
+      const rilevato = quoteRilevate.find((q) => q.anno === anno) || null;
+      if (!attuale && rilevato) { discrepanze.push({ anno, campo: 'quota', attuale: 'assente', rilevato: rilevato.statoCassetto || 'presente', proposta: rilevato }); continue; }
+      if (attuale && !rilevato) { discrepanze.push({ anno, campo: 'quota', attuale: 'presente', rilevato: 'non trovata nell\u2019estratto', proposta: null }); continue; }
+      if (attuale.importoNominale != null && rilevato.importoNominale != null && Math.abs(attuale.importoNominale - rilevato.importoNominale) > 0.01) {
+        discrepanze.push({ anno, campo: 'importo', attuale: attuale.importoNominale, rilevato: rilevato.importoNominale, proposta: Object.assign({}, attuale, { importoNominale: rilevato.importoNominale }) });
+      }
+      if ((attuale.statoCassetto || null) !== (rilevato.statoCassetto || null)) {
+        discrepanze.push({ anno, campo: 'statoCassetto', attuale: attuale.statoCassetto || 'non rilevato', rilevato: rilevato.statoCassetto || 'non rilevato', proposta: Object.assign({}, attuale, { statoCassetto: rilevato.statoCassetto || attuale.statoCassetto }) });
+      }
+    }
+    return { ok: true, discrepanze, righeRilevate: quoteRilevate, riconciliato: discrepanze.length === 0 };
+  }
+
+  function confermaCassetto(id, tenant, payload) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    if (payload && payload.quote !== undefined) {
+      if (!Array.isArray(payload.quote)) return { ok: false, error: 'Le quote del cassetto devono essere una lista' };
+      const qe = normalizzaQuote(payload.quote);
+      if (!qe.ok) return qe;
+      p.quote = qe.quote;
+    }
+    if (payload && payload.estratto && typeof payload.estratto === 'object') {
+      p.cassetto.estratto = {
+        spedizioneId: pulisci(payload.estratto.spedizioneId, 40) || null,
+        fileId: pulisci(payload.estratto.fileId, 40) || null,
+        nome: pulisci(payload.estratto.nome, 200) || null,
+        sha256: /^[0-9a-fA-F]{64}$/.test(String(payload.estratto.sha256 || '')) ? payload.estratto.sha256 : null,
+        cid: pulisci(payload.estratto.cid, 40) || null
+      };
+    }
+    if (payload && payload.discrepanze !== undefined) {
+      if (!Array.isArray(payload.discrepanze)) return { ok: false, error: 'Le discrepanze devono essere una lista' };
+      p.cassetto.discrepanze = payload.discrepanze.slice(0, 50).map((d) => ({
+        anno: Number(d && d.anno) || null,
+        campo: pulisci(d && d.campo, 30) || null,
+        attuale: pulisci(d && d.attuale, 60) || null,
+        rilevato: pulisci(d && d.rilevato, 60) || null
+      }));
+    }
+    p.cassetto.riconciliatoAt = now();
+    const fonte = payload && payload.fonte && typeof payload.fonte === 'object' ? payload.fonte : null;
+    p.cassetto.fonte = fonte ? {
+      spedizioneId: pulisci(fonte.spedizioneId, 40) || null,
+      fileId: pulisci(fonte.fileId, 40) || null,
+      nome: pulisci(fonte.nome, 200) || null,
+      ocr: fonte.ocr === true
+    } : (pulisci(payload && payload.fonte, 40) || 'ocr-estratto');
+    p.aggiornataAt = now();
+    return { ok: true, pratica: view(p) };
+  }
+
+  /* ── Lotto: l'oggetto che si propone all'acquirente ─────
+   * Selezione di quote annuali (di pratiche COMPLETE) con importi
+   * fotografati al momento della creazione, prezzo proposto e report
+   * certificato proprio. Se una pratica degrada dopo, il lotto resta
+   * com'era: la foto e' questa, il prossimo lotto parte dalle quote
+   * aggiornate. */
+  let lotti = [];
+  function nuovoCodiceLotto() {
+    const d = new Date(now());
+    contatore += 1;
+    return 'VL-' + d.getUTCFullYear() + '-' + String(contatore).padStart(4, '0');
+  }
+
+  function viewLotto(l) {
+    return {
+      id: l.id, codice: l.codice, tenant: l.tenant, nome: l.nome, stato: l.stato,
+      quote: l.quote, crediti: new Set(l.quote.map((q) => q.praticaCodice)).size,
+      nominale: l.nominale, cedibile: l.cedibile,
+      prezzoProposto: l.prezzoProposto, sconto: l.cedibile ? Math.round(((l.cedibile - (l.prezzoProposto || l.cedibile)) / l.cedibile) * 100) : 0,
+      note: l.note, reportCid: l.reportCid, reportHash: l.reportHash, reportAt: l.reportAt,
+      createdAt: l.createdAt
+    };
+  }
+
+  function creaLotto(tenant, dati) {
+    if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
+    const nome = pulisci(dati && dati.nome, 120);
+    if (!nome) return { ok: false, error: 'Dai un nome al lotto (es. «Lotto Deste gennaio»)' };
+    const richieste = Array.isArray(dati && dati.quote) ? dati.quote : [];
+    if (!richieste.length) return { ok: false, error: 'Seleziona almeno una quota annuale (pratica:anno)' };
+    const prezzo = dati && dati.prezzoProposto !== undefined && dati.prezzoProposto !== null && dati.prezzoProposto !== '' ? Number(dati.prezzoProposto) : null;
+    if (prezzo !== null && (!Number.isFinite(prezzo) || prezzo < 0)) return { ok: false, error: 'Prezzo proposto non valido' };
+    const quote = [];
+    for (const r of richieste) {
+      const pr = pratiche.find((x) => (x.id === r.praticaId || x.codice === r.praticaCodice) && x.tenant === tenant);
+      if (!pr) return { ok: false, error: 'Pratica non trovata nel tenant del cedente: ' + (r.praticaCodice || r.praticaId) };
+      const val = valuta(pr);
+      if (val.esitoCredito.esito !== 'completo') {
+        return { ok: false, error: 'La pratica ' + pr.codice + ' non e\u2019 completa (esito: ' + val.esitoCredito.esito + '): solo crediti completi entrano nel lotto vendibile' };
+      }
+      const anno = Number(r.anno);
+      const q = (pr.quote || []).find((x) => x.anno === anno);
+      if (!q) return { ok: false, error: 'La pratica ' + pr.codice + ' non ha la quota ' + anno + ': le quote annuali si vedono nella pratica' };
+      quote.push({ praticaId: pr.id, praticaCodice: pr.codice, etichetta: pr.etichetta, anno: q.anno, importoNominale: q.importoNominale, importoCedibile: q.importoCedibile, statoCassetto: q.statoCassetto });
+    }
+    const at = now();
+    const rec = {
+      id: generaId(),
+      codice: nuovoCodiceLotto(),
+      tenant,
+      nome,
+      stato: 'proposto',
+      quote,
+      nominale: quote.reduce((acc, q) => acc + (q.importoNominale || 0), 0),
+      cedibile: quote.reduce((acc, q) => acc + (q.importoCedibile || 0), 0),
+      prezzoProposto: prezzo,
+      note: pulisci(dati && dati.note, 500) || null,
+      reportCid: null, reportHash: null, reportAt: null,
+      createdAt: at
+    };
+    lotti.push(rec);
+    return { ok: true, lotto: viewLotto(rec) };
+  }
+
+  function listaLotti(tenant) {
+    return lotti.filter((l) => !tenant || l.tenant === tenant).map(viewLotto).reverse();
+  }
+
+  function lottoMio(id, tenant) {
+    const l = lotti.find((x) => x.id === String(id || ''));
+    if (!l) return null;
+    if (tenant && l.tenant !== tenant) return null;
+    return l;
+  }
+
+  async function lottoReportPdf(id, tenant) {
+    const l = lottoMio(id, tenant);
+    if (!l) return null;
+    const pdfLib = require('pdf-lib');
+    const pagina = require('./certificato-pagina.js');
+    const kyc = viewScheda(scheda(l.tenant));
+    const L = await pagina.creaLayoutCertificato(await pdfLib.PDFDocument.create(), pdfLib, {
+      intestazione: 'REPORT DI LOTTO N. ' + l.codice,
+      titolo: 'Report di lotto \u2014 ' + l.nome,
+      sottotitolo: 'Crediti inclusi con quote annuali, importi fotografati alla creazione e prezzo proposto: la proposta all\u2019acquirente',
+      issued: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z',
+      tsaOk: false
+    });
+    const fmtEuro = (n) => (n || 0).toLocaleString('it-IT') + ' \u20ac';
+    const manifestHash = sha256hex(Buffer.from(JSON.stringify({ quote: l.quote, prezzoProposto: l.prezzoProposto })));
+    L.section('1. SINTESI DEL LOTTO');
+    L.kv('Codice lotto', l.codice);
+    L.kv('Nome', l.nome);
+    L.kv('Cedente', nomeCedente(l.tenant));
+    L.kv('Crediti inclusi', String(new Set(l.quote.map((q) => q.praticaCodice)).size) + ' (quote annuali: ' + l.quote.length + ')');
+    L.kv('Importo nominale', fmtEuro(l.nominale), true);
+    L.kv('Importo cedibile', fmtEuro(l.cedibile), true);
+    L.kv('Prezzo proposto', l.prezzoProposto != null ? fmtEuro(l.prezzoProposto) : 'da definire', true);
+    if (l.prezzoProposto != null && l.cedibile) L.kv('Sconto implicito', Math.round(((l.cedibile - l.prezzoProposto) / l.cedibile) * 100) + '%', true);
+    L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
+    if (l.note) L.kv('Note', l.note, true);
+    L.section('2. CREDITI INCLUSI');
+    for (const q of l.quote) {
+      const riga = q.praticaCodice + ' \u2014 ' + q.etichetta + ' \u2014 anno ' + q.anno + ': nominale ' + fmtEuro(q.importoNominale)
+        + (q.importoCedibile != null ? ', cedibile ' + fmtEuro(q.importoCedibile) : '')
+        + (q.statoCassetto ? ', cassetto: ' + q.statoCassetto : '');
+      if (L.y < M + 60) L.newPage();
+      L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
+      const righe = L.wrapTesto(L.pulito(riga), (t2) => L.tw(t2, 7.8), W - M * 2 - 14);
+      for (const ln of righe) {
+        L.page.drawText(ln, { x: M + 14, y: L.y, size: 7.8, color: L.INK });
+        L.y -= 10.5;
+      }
+      L.y -= 2;
+    }
+    L.section('3. TRACCIABILITA\u2019');
+    for (const codice of new Set(l.quote.map((q) => q.praticaCodice))) {
+      const pr = pratiche.find((x) => x.codice === codice && x.tenant === l.tenant);
+      L.kv('Pratica ' + codice, pr ? (pr.etichetta + ' \u2014 report DD: ' + (pr.reportCid || 'non ancora certificato') + ' \u2014 esito: ' + valuta(pr).esitoCredito.esito) : 'pratica non piu\u2019 presente', true);
+    }
+    L.kv('Impronta del lotto', manifestHash);
+    if (l.reportCid) L.kv('Report certificato precedente', l.reportCid + ' del ' + new Date(l.reportAt).toISOString().slice(0, 10));
+    L.y -= 6;
+    const nota = [
+      'Il report attesta la composizione del lotto al momento della proposta: importi fotografati',
+      'alla creazione, esiti delle pratiche e tracciabilita\u2019 dei documenti (spedizioni certificate',
+      'V6 Sign con SHA-256 e verifica pubblica del CID). Il report NON esprime la validita\u2019 fiscale',
+      'dei crediti: la verifica spetta ai professionisti abilitati. Documenti riservati: si consegna',
+      'solo ai soggetti previsti dal contratto.'
+    ];
+    for (const ln of L.wrapTesto(L.pulito(nota.join(' ')), (t2) => L.tw(t2, 7.4), W - M * 2)) {
+      if (L.y < M + 30) L.newPage();
+      L.page.drawText(ln, { x: M, y: L.y, size: 7.4, color: L.MUTED });
+      L.y -= 10;
+    }
+    return { pdf: Buffer.from(await L.doc.save()), manifestHash };
+  }
+
+  function registraReportLotto(id, tenant, cid, hash) {
+    const l = lottoMio(id, tenant);
+    if (!l) return { ok: false, error: 'Lotto non trovato' };
+    l.reportCid = pulisci(cid, 40) || null;
+    l.reportHash = /^[0-9a-fA-F]{64}$/.test(String(hash || '')) ? String(hash).toLowerCase() : l.reportHash;
+    l.reportAt = now();
+    return { ok: true, lotto: viewLotto(l) };
+  }
+
+  function eliminaLotto(id, tenant) {
+    const i = lotti.findIndex((l) => l.id === String(id || '') && (!tenant || l.tenant === tenant));
+    if (i < 0) return false;
+    lotti.splice(i, 1);
+    return true;
+  }
+
+  /* ── Scadenze del piano di rimedio (per l'alert email) ──
+   * Finestra: scadenze passate o entro i prossimi 7 giorni, senza avviso
+   * gia\u2019 inviato. L'operatore riceve l'email; il cedente la ricevera\u2019
+   * quando avra\u2019 il suo accesso diretto. */
+  function scadenzeRimedio(oraArg) {
+    const ora = Number(oraArg) || now();
+    const finestra = 7 * 86400000;
+    const avvisi = [];
+    for (const p of pratiche) {
+      for (const r of p.rimedio || []) {
+        if (!r.scadenza || r.avvisoInviatoAt) continue;
+        const scaduta = r.scadenza < ora;
+        if (!scaduta && r.scadenza > ora + finestra) continue;
+        avvisi.push({
+          praticaId: p.id, praticaCodice: p.codice, praticaEtichetta: p.etichetta,
+          tenant: p.tenant, azienda: p.azienda,
+          anomalia: r.anomalia, azione: r.azione, responsabile: r.responsabile,
+          scadenza: r.scadenza, scaduta,
+          esitoCredito: valuta(p).esitoCredito.esito
+        });
+      }
+    }
+    return avvisi.sort((a, b) => a.scadenza - b.scadenza);
+  }
+
+  function segnaAvvisoRimedio(praticaId, scadenza, oraArg) {
+    const p = pratiche.find((x) => x.id === String(praticaId || ''));
+    if (!p) return false;
+    const r = (p.rimedio || []).find((x) => x.scadenza === scadenza);
+    if (!r) return false;
+    r.avvisoInviatoAt = Number(oraArg) || now();
+    p.aggiornataAt = now();
+    return true;
+  }
+
   function serialize() {
-    return { pratiche, schede, cedenti, contatore };
+    return { pratiche, schede, cedenti, lotti, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -1276,6 +1561,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     for (const k of ['codiceTributo', 'tipoIntervento', 'aliquota']) if (!(k in p.credito)) p.credito[k] = null;
     if (!Array.isArray(p.quote)) p.quote = [];
     if (!Array.isArray(p.rimedio)) p.rimedio = [];
+    if (!p.cassetto || typeof p.cassetto !== 'object') p.cassetto = { estratto: null, riconciliatoAt: null, fonte: null };
+    if (!Array.isArray(p.cassetto.discrepanze)) p.cassetto.discrepanze = [];
   }
 
   function hydrate(dati) {
@@ -1284,17 +1571,21 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     pratiche.forEach(normalizzaPraticaSalvata);
     schede = Array.isArray(dati.schede) ? dati.schede : [];
     cedenti = Array.isArray(dati.cedenti) ? dati.cedenti : [];
+    lotti = Array.isArray(dati.lotti) ? dati.lotti : [];
     contatore = Number(dati.contatore) || 0;
   }
 
   function stats() {
-    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, contatore };
+    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, contatore };
   }
 
   return {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
     schedaCedente, voceCedente, confermaTuttoCedente, portafoglio,
+    parsaCassetto, riconciliaCassetto, confermaCassetto,
+    creaLotto, listaLotti, lottoMio, lottoReportPdf, registraReportLotto, eliminaLotto,
+    scadenzeRimedio, segnaAvvisoRimedio,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
     serialize, hydrate, stats
