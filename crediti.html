@@ -1047,7 +1047,7 @@
         box.style.flexDirection = 'column';
         box.style.alignItems = 'stretch';
         var righe = miei.map(function (l) {
-          return '<div class="riga"><div class="principale"><strong>📦 ' + esc(l.nome) + ' (' + esc(l.codice) + ')</strong>' +
+          return '<div class="riga"><div class="principale"><strong>📦 ' + (l.tipo === 'npl' ? '⚖️ ' : '') + esc(l.nome) + ' (' + esc(l.codice) + ')' + (l.tipo === 'npl' ? ' · NPL' : '') + '</strong>' +
             '<span class="dettaglio">' + (l.quote || []).length + ' quote · cedibile ' + fmtEuro(l.cedibile) +
             ' · prezzo ' + (l.prezzoProposto == null ? '—' : fmtEuro(l.prezzoProposto)) +
             (l.sconto != null ? ' · sconto ' + l.sconto + '%' : '') +
@@ -1058,7 +1058,38 @@
         box.innerHTML = '<strong>📦 Lotti del cedente</strong>' +
           (righe || '<p class="vuoto" style="display:block">Nessun lotto: seleziona le quote (solo crediti «completo») da proporre all\u2019acquirente.</p>') +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-          '<button class="btn mini" id="lotto-crea" type="button">➕ Crea lotto</button>' +
+          '<button class="btn mini" id="lotto-crea-npl" type="button">⚖️ Crea lotto NPL</button>' +
+          '<button class="btn mini ghost" id="lotti-chiudi" type="button">Chiudi</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#lotti-chiudi').addEventListener('click', function () { box.remove(); });
+        function chiediQuoteNpl() {
+          var candidati = pratiche.filter(function (p) { return p.tenant === tenant && p.esitoCredito && p.esitoCredito.esito === 'non-depurabile'; });
+          if (!candidati.length) { stato('\u26A0\uFE0F Nessun credito non depurabile: il lotto NPL serve solo ai crediti fuori dal lotto vendibile.'); return null; }
+          var v = window.prompt('Quote del lotto NPL, formato codice:anno separate da «;».\nSolo crediti con esito «non-depurabile». Esempio:\n' +
+            candidati[0].codice + ':' + ((candidati[0].quote || [])[0] || {}).anno, '');
+          if (v === null) return null;
+          var prezzo = window.prompt('Prezzo proposto per il lotto NPL (€, vuoto = nessuno):', '');
+          if (prezzo === null) return null;
+          var quote = v.split(';').map(function (x) { return x.trim(); }).filter(Boolean).map(function (x) {
+            var f = x.split(':');
+            return { praticaCodice: f[0].trim(), anno: (f[1] || '').trim() || null };
+          });
+          return { quote: quote, prezzo: prezzo.trim() || null };
+        }
+        function creaLottoNpl() {
+          var q = chiediQuoteNpl();
+          if (!q) return;
+          richiedi('/api/app/gestione/crediti-lotti', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tenant: tenant, nome: (window.prompt('Nome del lotto NPL:', 'NPL ' + nomeCedente(tenant)) || '').trim() || 'NPL', tipo: 'npl', quote: q.quote, prezzoProposto: q.prezzo })
+          }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+            .then(function (r2) {
+              if (!r2.ok) throw new Error(r2.d.error || 'Creazione non riuscita');
+              stato('⚖️ Lotto NPL creato: ' + r2.d.lotto.codice + ' · nominale ' + fmtEuro(r2.d.lotto.nominale) + '. Informativa dei difetti nel report.');
+              apriLotti(tenant);
+            }).catch(gestisci);
+        }
+        box.querySelector('#lotto-crea-npl').addEventListener('click', creaLottoNpl);
           '<button class="btn mini ghost" id="lotti-chiudi" type="button">Chiudi</button></div>';
         $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
         box.querySelector('#lotti-chiudi').addEventListener('click', function () { box.remove(); });
@@ -1353,7 +1384,12 @@
         if (pf.lotti.rimedio.length) lotti += '<span class="dettaglio">🟠 in rimedio: ' + esc(pf.lotti.rimedio.join(', ')) + '</span>';
         if (pf.lotti.depurare.length) lotti += '<span class="dettaglio">🟣 da depurare: ' + esc(pf.lotti.depurare.join(', ')) + '</span>';
         if (pf.lotti.npl.length) lotti += '<span class="dettaglio">🔴 NPL a parte: ' + esc(pf.lotti.npl.join(', ')) + '</span>';
+        var auto = (pf.autoInAttesa && pf.autoInAttesa.totale) || 0;
         box.innerHTML = '<strong>💼 Portafoglio — ' + esc(pf.cedente) + ' · ' + pf.crediti + ' crediti</strong>' +
+          (auto ? '<div class="riga"><div class="principale"><strong>🤖 ' + auto + ' esiti compilati dal sistema attendono la tua riconferma</strong>' +
+            '<span class="dettaglio">' + (pf.autoInAttesa.kyc ? 'KYC: ' + pf.autoInAttesa.kyc : '') +
+            (pf.autoInAttesa.pratiche.length ? (pf.autoInAttesa.kyc ? ' · ' : '') + 'pratiche: ' + esc(pf.autoInAttesa.pratiche.map(function (x) { return x.codice + ' (' + x.voci + ')'; }).join(', ')) : '') + '</span></div>' +
+            '<div class="azioni"><button class="btn mini" id="portafoglio-riconferma" type="button">🤝 Riconferma ora</button></div></div>' : '') +
           (righe || '<p class="vuoto" style="display:block">Nessuna pratica per questo cedente.</p>') +
           (lotti ? '<div style="display:flex;flex-direction:column;gap:4px">' + lotti + '</div>' : '') +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
@@ -1366,6 +1402,14 @@
         box.querySelector('#portafoglio-lotti').addEventListener('click', function () { apriLotti(tenant); });
         box.querySelector('#portafoglio-norme').addEventListener('click', function () { apriNorme(); });
         box.querySelector('#portafoglio-prezzi').addEventListener('click', function () { apriComparabili(); });
+        var btnRiconf = box.querySelector('#portafoglio-riconferma');
+        if (btnRiconf) {
+          btnRiconf.addEventListener('click', function () {
+            btnRiconf.disabled = true;
+            riconfermaTenant(tenant, function () { carica().then(function () { apriPortafoglio(tenant); }); })
+              .catch(function (err) { gestisci(err); btnRiconf.disabled = false; });
+          });
+        }
       }).catch(gestisci);
   }
 

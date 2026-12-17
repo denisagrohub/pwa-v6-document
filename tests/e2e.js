@@ -1225,6 +1225,121 @@ function assert(cond, msg) {
   await req('DELETE', '/api/app/gestione/crediti/' + pCasId, null, tok);
   await req('DELETE', '/api/app/gestione/crediti/' + pLottoId, null, tok);
 
+  /* Acquisto di crediti IVA e Industria 5.0: due acquisti completi
+   * (analisi -> auto-compilazione -> riconferma -> lotto -> report) e il
+   * lotto NPL separato quando emerge un difetto insanabile. */
+  /* Il registro cedenti da il nome azienda: la verifica del contenuto OCR
+   * cerca la ragione sociale nel documento, senza registro la due diligence
+   * trattiene le voci per l'operatore (giusto, ma qui vogliamo l'auto). */
+  const cedIva = await req('POST', '/api/app/gestione/crediti-cedenti', { nome: 'Rossi Costruzioni Srl', email: 'iva@e2e.it' }, tok);
+  const cedI5 = await req('POST', '/api/app/gestione/crediti-cedenti', { nome: 'Rossi Costruzioni Srl', email: 'i5@e2e.it' }, tok);
+  assert(cedIva.status === 200 && cedI5.status === 200,
+    'crediti acquisti: cedenti IVA e 5.0 registrati nel registro con la loro ragione sociale');
+  const pratIva = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:iva@e2e.it', tipologia: 'crediti-iva', etichetta: 'Cessione IVA Rossi', sottotipologia: 'recupero-patrimonio', annoCredito: 2024, importi: { snRiconosciuto: 60000, prezzoRichiesto: 60000 } }, tok);
+  assert(pratIva.status === 200 && pratIva.json().pratica.voci.some((v) => v.codice === 'iva-opzione-ae'),
+    'crediti iva: pratica aperta sul template crediti IVA (sottotipologia recupero-patrimonio)');
+  const pratIvaId = pratIva.json().pratica.id;
+  const spedIva = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'pacchetto-iva', dichiarati: 2, conservazione: true, tenant: 'email:iva@e2e.it' }, tok);
+  const spedIvaId = spedIva.json().spedizione.id;
+  const fileOpz = await req('POST', '/api/app/gestione/spedizioni/' + spedIvaId + '/files',
+    { nome: 'opzione-iva-rossi.pdf', dimensione: corpoA.length }, tok);
+  const chunkOpz = await spedRaw('/api/app/gestione/spedizioni/' + spedIvaId + '/files/' + fileOpz.json().file.id + '/0', corpoA, tok);
+  const fileFatIva = await req('POST', '/api/app/gestione/spedizioni/' + spedIvaId + '/files',
+    { nome: 'fatture-lavori-rossi.pdf', dimensione: corpoA.length }, tok);
+  const chunkFatIva = await spedRaw('/api/app/gestione/spedizioni/' + spedIvaId + '/files/' + fileFatIva.json().file.id + '/0', corpoA, tok);
+  assert(chunkOpz.status === 200 && chunkFatIva.status === 200, 'crediti iva: documenti del pacchetto caricati');
+  const chiudiIva = await req('POST', '/api/app/gestione/spedizioni/' + spedIvaId + '/chiudi', {}, tok);
+  const assIva = (chiudiIva.json().analisi || {}).associazioni || [];
+  assert(chiudiIva.status === 200 && assIva.some((a) => a.voce === 'iva-opzione-ae') && assIva.some((a) => a.voce === 'iva-fatture'),
+    'crediti iva: opzione e fatture riconosciute e proposte sulle voci IVA (matching per suffisso)');
+  const detIva = (await req('GET', '/api/app/gestione/crediti/' + pratIvaId, null, tok)).json().pratica;
+  const voceOpz = detIva.voci.find((v) => v.codice === 'iva-opzione-ae');
+  assert(voceOpz.esito === 'ok' && voceOpz.esitoAuto === true,
+    'crediti iva: la comunicazione di opzione compilata in automatico dall’analisi di chiusura');
+  const pfIva = (await req('GET', '/api/app/gestione/crediti-portafoglio?tenant=' + encodeURIComponent('email:iva@e2e.it'), null, tok)).json().portafoglio;
+  assert(pfIva.autoInAttesa && pfIva.autoInAttesa.totale >= 1,
+    'crediti portafoglio: il quadro «in attesa di riconferma» visibile sul portafoglio IVA');
+  for (const v of detIva.voci) {
+    if (v.esito === 'ok') continue;
+    await req('POST', '/api/app/gestione/crediti/' + pratIvaId + '/voci/' + v.codice + '/associa',
+      { spedizioneId: spedIvaId, fileId: fileOpz.json().file.id }, tok);
+    await req('POST', '/api/app/gestione/crediti/' + pratIvaId + '/voci/' + v.codice, { esito: 'ok' }, tok);
+  }
+  const riconfIva = await req('POST', '/api/app/gestione/crediti-riconferma', { tenant: 'email:iva@e2e.it' }, tok);
+  assert(riconfIva.status === 200 && riconfIva.json().riconfermate >= 1,
+    'crediti iva: riconferma del quadro compilato dal sistema');
+  const detIva2 = (await req('GET', '/api/app/gestione/crediti/' + pratIvaId, null, tok)).json().pratica;
+  assert(detIva2.esitoCredito.esito === 'completo',
+    'crediti iva: checklist completa -> credito completo, pronto all’acquisto');
+  const lottoIva = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:iva@e2e.it', nome: 'Lotto IVA Rossi', quote: [{ praticaCodice: pratIva.json().pratica.codice, anno: 2024 }], prezzoProposto: 51000 }, tok);
+  assert(lottoIva.status === 200 && lottoIva.json().lotto.tipo === 'vendibile' && lottoIva.json().lotto.cedibile === 60000,
+    'crediti iva: acquisto — il lotto vendibile si apre sul credito IVA completo (cedibile 60.000)');
+  const repIva = await req('POST', '/api/app/gestione/crediti-lotti/' + lottoIva.json().lotto.id + '/report', {}, tok);
+  assert(repIva.status === 200 && repIva.json().cid, 'crediti iva: report dell’offerta certificato col CID');
+
+  const pratI5 = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:i5@e2e.it', tipologia: 'industria-50', etichetta: 'Industria 5.0 Rossi', sottotipologia: 'beni-materiali', annoCredito: 2025, importi: { snRiconosciuto: 250000, prezzoRichiesto: 250000 } }, tok);
+  assert(pratI5.status === 200 && pratI5.json().pratica.voci.some((v) => v.codice === 'i5-relazione-consumi'),
+    'crediti 5.0: pratica aperta sul template Industria 5.0');
+  const pratI5Id = pratI5.json().pratica.id;
+  const spedI5 = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'pacchetto-i5', dichiarati: 2, conservazione: true, tenant: 'email:i5@e2e.it' }, tok);
+  const spedI5Id = spedI5.json().spedizione.id;
+  const fileRel = await req('POST', '/api/app/gestione/spedizioni/' + spedI5Id + '/files',
+    { nome: 'relazione-consumi-rossi.pdf', dimensione: corpoA.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedI5Id + '/files/' + fileRel.json().file.id + '/0', corpoA, tok);
+  const fileCam = await req('POST', '/api/app/gestione/spedizioni/' + spedI5Id + '/files',
+    { nome: 'visura-camerala-rossi.pdf', dimensione: corpoA.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedI5Id + '/files/' + fileCam.json().file.id + '/0', corpoA, tok);
+  const chiudiI5 = await req('POST', '/api/app/gestione/spedizioni/' + spedI5Id + '/chiudi', {}, tok);
+  const assI5 = (chiudiI5.json().analisi || {}).associazioni || [];
+  assert(chiudiI5.status === 200 && assI5.some((a) => a.voce === 'i5-relazione-consumi') && assI5.some((a) => a.voce === 'i5-visura-camerala'),
+    'crediti 5.0: relazione consumi e visura camerala riconosciute e proposte');
+  const detI5 = (await req('GET', '/api/app/gestione/crediti/' + pratI5Id, null, tok)).json().pratica;
+  for (const v of detI5.voci) {
+    if (v.esito === 'ok') continue;
+    await req('POST', '/api/app/gestione/crediti/' + pratI5Id + '/voci/' + v.codice + '/associa',
+      { spedizioneId: spedI5Id, fileId: fileRel.json().file.id }, tok);
+    await req('POST', '/api/app/gestione/crediti/' + pratI5Id + '/voci/' + v.codice, { esito: 'ok' }, tok);
+  }
+  await req('POST', '/api/app/gestione/crediti-riconferma', { tenant: 'email:i5@e2e.it' }, tok);
+  const detI5b = (await req('GET', '/api/app/gestione/crediti/' + pratI5Id, null, tok)).json().pratica;
+  assert(detI5b.esitoCredito.esito === 'completo',
+    'crediti 5.0: checklist completa -> credito completo');
+  const lottoI5 = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:i5@e2e.it', nome: 'Lotto Industria 5.0', quote: [{ praticaCodice: pratI5.json().pratica.codice, anno: 2025 }], prezzoProposto: 205000 }, tok);
+  assert(lottoI5.status === 200 && lottoI5.json().lotto.tipo === 'vendibile' && lottoI5.json().lotto.cedibile === 250000,
+    'crediti 5.0: acquisto — lotto vendibile sul credito Industria 5.0 (cedibile 250.000)');
+
+  /* Il difetto insanabile emerge dopo l'acquisto del vendibile: il credito
+   * esce dal lotto sano e va nel lotto NPL, con informativa piena. */
+  const kycIns = await req('POST', '/api/app/gestione/crediti-cedente/kyc-insolvenze',
+    { tenant: 'email:iva@e2e.it', esito: 'bloccante', note: 'fallimento in corso' }, tok);
+  assert(kycIns.status === 200, 'crediti NPL: KYC negativo registrato sul cedente IVA');
+  const detNpl = (await req('GET', '/api/app/gestione/crediti/' + pratIvaId, null, tok)).json().pratica;
+  assert(detNpl.esitoCredito.esito === 'non-depurabile',
+    'crediti NPL: il credito IVA degrada a non-depurabile con la procedura concorsuale');
+  const lottoNeg = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:iva@e2e.it', nome: 'Lotto rifiutato', quote: [{ praticaCodice: pratIva.json().pratica.codice, anno: 2024 }] }, tok);
+  assert(lottoNeg.status === 400 && /depurabile/.test(lottoNeg.json().error),
+    'crediti NPL: il lotto vendibile rifiuta il credito non depurabile');
+  const lottoNpl = await req('POST', '/api/app/gestione/crediti-lotti',
+    { tenant: 'email:iva@e2e.it', nome: 'NPL Rossi', tipo: 'npl', quote: [{ praticaCodice: pratIva.json().pratica.codice, anno: 2024 }], prezzoProposto: 24000 }, tok);
+  assert(lottoNpl.status === 200 && lottoNpl.json().lotto.tipo === 'npl' && lottoNpl.json().lotto.difetti.length === 1
+    && lottoNpl.json().lotto.difetti[0].motivo.some((m) => /fallimenti/i.test(m)),
+    'crediti NPL: lotto separato col motivo del difetto dichiarato per iscritto');
+  const repNpl = await req('POST', '/api/app/gestione/crediti-lotti/' + lottoNpl.json().lotto.id + '/report', {}, tok);
+  assert(repNpl.status === 200 && repNpl.json().cid && repNpl.json().reportPdf,
+    'crediti NPL: report del lotto NPL generato e certificato');
+  const pdfNpl = Buffer.from(repNpl.json().reportPdf, 'base64');
+  const testoNpl = await testoPdf(pdfNpl);
+  assert(testoNpl.includes('INFORMATIVA SUI DIFETTI') && testoNpl.includes('falliment')
+    && testoNpl.includes('Trattamento'),
+    'crediti NPL: la informativa dei difetti e nel report, col motivo per iscritto');
+
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
   const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);

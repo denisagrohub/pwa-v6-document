@@ -41,6 +41,19 @@ const KYC_CEDENTE = [
  * voce giusta della checklist o del KYC. L'esito resta sempre in mano
  * all'operatore: il sistema collega, l'operatore conferma. */
 const PATTERN_FILE = [
+  /* Crediti IVA e Industria 5.0: pattern specifici prima dei generici,
+   * cosi' «visura catastale» non finisce sulla visura camerala e viceversa. */
+  { parole: ['opzione iva', 'iva opzione', 'opzione cessione iva'], voci: ['iva-opzione-ae'], kyc: [] },
+  { parole: ['riscontro iva', 'crediti iva', 'credito iva'], voci: ['iva-evidenza-credito'], kyc: [] },
+  { parole: ['visto iva', 'conformita iva'], voci: ['iva-visto-conformita'], kyc: [] },
+  { parole: ['visura catastale', 'catastale'], voci: ['iva-visura-catastale'], kyc: [] },
+  { parole: ['atto di provenienza', 'rogito', 'titolarita immobile'], voci: ['iva-titolarita'], kyc: [] },
+  { parole: ['accesso al beneficio', 'impresa in un giorno', 'accesso beneficio'], voci: ['i5-accesso-beneficio'], kyc: [] },
+  { parole: ['consumi energetici', 'relazione consumi'], voci: ['i5-relazione-consumi'], kyc: [] },
+  { parole: ['ordine di acquisto', 'ordini di acquisto', 'ordine acquisto'], voci: ['i5-ordini-acquisto'], kyc: [] },
+  { parole: ['collaudo', 'marcatura ce', 'cespiti'], voci: ['i5-dotazione-beni'], kyc: [] },
+  { parole: ['integrita aziendale', 'integrita'], voci: ['i5-integrita-aziendale'], kyc: [] },
+  { parole: ['camerala'], voci: ['i5-visura-camerala'], kyc: [] },
   { parole: ['visura'], voci: ['sb-visura-pre', 'sb-visura-post'], kyc: ['kyc-visura'] },
   { parole: ['statuto', 'atto costitutivo', 'costitutivo'], voci: [], kyc: ['kyc-statuto'] },
   { parole: ['identita', 'tessera', 'carta d identita'], voci: ['sb-identita-parti'], kyc: ['kyc-identita'] },
@@ -178,6 +191,80 @@ const TEMPLATES = {
       'sb-contratto-cessione': { famiglia: 'F', criterio: 'Catena di titolarita\u2019 senza buchi (obbligatorio se il credito e\u2019 gia\u2019 stato ceduto)', difetto: 'non-depurabile' },
       'sb-titolo-titolarita': { famiglia: 'F', criterio: 'Titolo di titolarita\u2019 del cedente senza interruzioni e procedure in corso', difetto: 'non-depurabile' },
       'sb-extra': { famiglia: 'F', criterio: 'Documentazione aggiuntiva della pratica utile alla due diligence', difetto: 'incompleto' }
+    }
+  },
+  'crediti-iva': {
+    id: 'crediti-iva',
+    nome: 'Crediti d\u2019imposta IVA da ristrutturazioni',
+    famiglia: 'edilizia',
+    perimetro: 'crediti cedibili ex art. 58 L. 111/2023: recupero patrimonio edilizio, barriere architettoniche, riqualificazione energetica',
+    sottotipologie: ['recupero-patrimonio', 'barriere', 'riqualificazione-energetica'],
+    campi: ['sottotipologia', 'annoCredito'],
+    checklist: [
+      { codice: 'iva-opzione-ae', titolo: 'Comunicazione di opzione cessione con ricevuta e protocollo Agenzia delle Entrate', sezione: 'Fiscale', obbligatoria: true, critica: true },
+      { codice: 'iva-evidenza-credito', titolo: 'Evidenza del credito: denuncia o liquidazione crediti d\u2019imposta, estratto cassetto fiscale', sezione: 'Fiscale', obbligatoria: true, critica: true },
+      { codice: 'iva-visto-conformita', titolo: 'Visto di conformita\u2019 del sostituto d\u2019imposta abilitato', sezione: 'Fiscale', obbligatoria: true, critica: true },
+      { codice: 'iva-as-tecnica', titolo: 'Asseverazione tecnica (per gli interventi che la prevedono)', sezione: 'Fiscale', obbligatoria: false },
+      { codice: 'iva-titolo-edilizio', titolo: 'Titolo abilitativo edilizio (CILA/SCIA) con data di presentazione', sezione: 'Edilizia e tecnica', obbligatoria: true, critica: true },
+      { codice: 'iva-fatture', titolo: 'Fatture dei lavori e delle forniture', sezione: 'Documentazione fiscale', obbligatoria: true, critica: true, multipla: true },
+      { codice: 'iva-bonifici', titolo: 'Pagamenti tracciati (bonifici o estratti conto coerenti con le fatture)', sezione: 'Documentazione fiscale', obbligatoria: true, critica: true, multipla: true },
+      { codice: 'iva-sal', titolo: 'Stati di avanzamento lavori (SAL)', sezione: 'Documentazione fiscale', obbligatoria: false },
+      { codice: 'iva-visura-catastale', titolo: 'Visura catastale dell\u2019immobile', sezione: 'Immobile e beneficiario', obbligatoria: true },
+      { codice: 'iva-titolarita', titolo: 'Titolo di proprieta\u2019 o detenzione dell\u2019immobile', sezione: 'Immobile e beneficiario', obbligatoria: true, critica: true },
+      { codice: 'iva-identita-parti', titolo: 'Documenti di identita\u2019 del beneficiario e delle parti coinvolte', sezione: 'Soggetto cedente', obbligatoria: true },
+      { codice: 'iva-antiriciclaggio', titolo: 'Verifica antiriciclaggio e titolarita\u2019 effettiva', sezione: 'Soggetto cedente', obbligatoria: true, critica: true },
+      { codice: 'iva-contratto-cessione', titolo: 'Catena di cessioni precedenti (obbligatoria se il credito e\u2019 gia\u2019 stato ceduto)', sezione: 'Soggetto cedente', obbligatoria: false }
+    ],
+    matrice: {
+      'iva-opzione-ae': { famiglia: 'A', criterio: 'Presente con ricevuta e protocollo leggibile; importo e anno uguali al cassetto', difetto: 'incompleto' },
+      'iva-evidenza-credito': { famiglia: 'A', criterio: 'Credito visibile nel cassetto, non sospeso, non ceduto ne\u2019 gia\u2019 utilizzato', difetto: 'da-depurare' },
+      'iva-visto-conformita': { famiglia: 'B', criterio: 'Firmato da sostituto d\u2019imposta abilitato, data coerente con la comunicazione', difetto: 'da-rigenerare' },
+      'iva-as-tecnica': { famiglia: 'B', criterio: 'Asseverazione tecnica presente o non dovuta per l\u2019intervento', difetto: 'incompleto' },
+      'iva-titolo-edilizio': { famiglia: 'C', criterio: 'Protocollato al comune, data compatibile con l\u2019aliquota applicata', difetto: 'da-depurare' },
+      'iva-fatture': { famiglia: 'D', criterio: 'Fatture conformi agli interventi, importi coerenti col credito', difetto: 'incompleto' },
+      'iva-bonifici': { famiglia: 'D', criterio: 'Pagamenti tracciati e causali corrette, importi pari alle fatture', difetto: 'da-depurare' },
+      'iva-sal': { famiglia: 'D', criterio: 'SAL coerenti con l\u2019avanzamento e i pagamenti', difetto: 'incompleto' },
+      'iva-visura-catastale': { famiglia: 'E', criterio: 'Visura catastale coerente con l\u2019immobile agevolato', difetto: 'incompleto' },
+      'iva-titolarita': { famiglia: 'E', criterio: 'Titolarita\u2019 del beneficiario alla data dei lavori', difetto: 'da-depurare' },
+      'iva-identita-parti': { famiglia: 'F', criterio: 'Documenti di identita\u2019 di tutte le parti coinvolte', difetto: 'incompleto' },
+      'iva-antiriciclaggio': { famiglia: 'F', criterio: 'Verifica clientela, titolarita\u2019 effettiva e tracciabilita\u2019 dei pagamenti', difetto: 'non-depurabile' },
+      'iva-contratto-cessione': { famiglia: 'F', criterio: 'Catena di titolarita\u2019 senza buchi (obbligatoria se il credito e\u2019 gia\u2019 stato ceduto)', difetto: 'non-depurabile' }
+    }
+  },
+  'industria-50': {
+    id: 'industria-50',
+    nome: 'Industria 5.0 (Trasmissione 5.0)',
+    famiglia: 'impresa',
+    perimetro: 'crediti d\u2019imposta per investimenti in beni strumentali 4.0 condizionati alla riduzione dei consumi energetici',
+    sottotipologie: ['beni-materiali', 'software-sistemi-digitali'],
+    campi: ['sottotipologia', 'annoCredito'],
+    checklist: [
+      { codice: 'i5-accesso-beneficio', titolo: 'Comunicazione di accesso al beneficio (Portale Impresa in un Giorno) con ricevuta', sezione: 'Fiscale', obbligatoria: true, critica: true },
+      { codice: 'i5-evidenza-credito', titolo: 'Evidenza del credito: denuncia o liquidazione crediti d\u2019imposta, estratto cassetto', sezione: 'Fiscale', obbligatoria: true, critica: true },
+      { codice: 'i5-visto-conformita', titolo: 'Visto di conformita\u2019 del sostituto d\u2019imposta abilitato', sezione: 'Fiscale', obbligatoria: true, critica: true },
+      { codice: 'i5-relazione-consumi', titolo: 'Relazione tecnica sulla riduzione dei consumi energetici (almeno 3%, 5% per la vendita al dettaglio)', sezione: 'Tecnica', obbligatoria: true, critica: true },
+      { codice: 'i5-ordini-acquisto', titolo: 'Ordini d\u2019acquisto e progetto coerenti con i beni ammessi (tabelle A e A-bis)', sezione: 'Tecnica', obbligatoria: true },
+      { codice: 'i5-fatture', titolo: 'Fatture elettroniche dei beni strumentali e dei software', sezione: 'Documentazione fiscale', obbligatoria: true, critica: true, multipla: true },
+      { codice: 'i5-bonifici', titolo: 'Bonifici con IBAN dedicato e causale corretta (coerenti con le fatture)', sezione: 'Documentazione fiscale', obbligatoria: true, critica: true, multipla: true },
+      { codice: 'i5-dotazione-beni', titolo: 'Dotazione dei beni: marcatura CE, verbali di collaudo, piano dei cespiti', sezione: 'Tecnica', obbligatoria: true },
+      { codice: 'i5-integrita-aziendale', titolo: 'Dichiarazione di integrita\u2019 aziendale e DURC regolare', sezione: 'Soggetto cedente', obbligatoria: true, critica: true },
+      { codice: 'i5-visura-camerala', titolo: 'Visura camerale con attivita\u2019 ammesse (manifatturiera o servizi ammessi)', sezione: 'Soggetto cedente', obbligatoria: true, critica: true },
+      { codice: 'i5-antiriciclaggio', titolo: 'Verifica antiriciclaggio e titolarita\u2019 effettiva del cedente', sezione: 'Soggetto cedente', obbligatoria: true, critica: true },
+      { codice: 'i5-contratto-cessione', titolo: 'Catena di cessioni precedenti (obbligatoria se il credito e\u2019 gia\u2019 stato ceduto)', sezione: 'Soggetto cedente', obbligatoria: false }
+    ],
+    matrice: {
+      'i5-accesso-beneficio': { famiglia: 'A', criterio: 'Comunicazione presentata nei termini, ricevuta e protocollo leggibili', difetto: 'incompleto' },
+      'i5-evidenza-credito': { famiglia: 'A', criterio: 'Credito visibile nel cassetto, non sospeso, non ceduto ne\u2019 gia\u2019 utilizzato', difetto: 'da-depurare' },
+      'i5-visto-conformita': { famiglia: 'B', criterio: 'Firmato da sostituto d\u2019imposta abilitato, data coerente con la denuncia del credito', difetto: 'da-rigenerare' },
+      'i5-relazione-consumi': { famiglia: 'B', criterio: 'Firmata da ingegnere o esperto iscritto, riduzione dei consumi dentro la soglia, energia rinnovabile autoconsumata ove prevista', difetto: 'da-rigenerare' },
+      'i5-ordini-acquisto': { famiglia: 'C', criterio: 'Ordini e progetto coerenti con i beni ammessi e la data di accesso al beneficio', difetto: 'incompleto' },
+      'i5-fatture': { famiglia: 'D', criterio: 'Fatture elettroniche conformi, importi coerenti col credito', difetto: 'incompleto' },
+      'i5-bonifici': { famiglia: 'D', criterio: 'Bonifici con IBAN dedicato e causale corretta, importi pari alle fatture', difetto: 'da-depurare' },
+      'i5-dotazione-beni': { famiglia: 'E', criterio: 'Beni dotati e in uso: marcatura CE, collaudi, iscrizione a piano dei cespiti', difetto: 'da-rigenerare' },
+      'i5-integrita-aziendale': { famiglia: 'F', criterio: 'Dichiarazione di integrita\u2019 valida e DURC regolare alla data', difetto: 'da-depurare' },
+      'i5-visura-camerala': { famiglia: 'F', criterio: 'Attivita\u2019 ATECO ammessa tra quelle del beneficio', difetto: 'da-depurare' },
+      'i5-antiriciclaggio': { famiglia: 'F', criterio: 'Verifica clientela, titolarita\u2019 effettiva e tracciabilita\u2019 dei pagamenti', difetto: 'non-depurabile' },
+      'i5-contratto-cessione': { famiglia: 'F', criterio: 'Catena di titolarita\u2019 senza buchi (obbligatoria se il credito e\u2019 gia\u2019 stato ceduto)', difetto: 'non-depurabile' }
     }
   }
 };
@@ -825,6 +912,13 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       depurare: perEsito['da-depurare'].codici,
       npl: perEsito['non-depurabile'].codici
     };
+    /* Cosa manca solo alla firma: esiti compilati dal sistema e non ancora
+     * riconfermati dall'operatore. Finche' il numero non e' zero, il quadro
+     * e' preparato ma non firmato. */
+    const autoKyc = (scheda(tenant).voci || []).filter((v) => v.esitoAuto).length;
+    const autoPratiche = lista
+      .map((p) => ({ codice: p.codice, etichetta: p.etichetta, voci: (p.voci || []).filter((v) => v.esitoAuto).length }))
+      .filter((x) => x.voci > 0);
     return {
       ok: true,
       portafoglio: {
@@ -833,6 +927,11 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         crediti: lista.length,
         perEsito,
         lotti,
+        autoInAttesa: {
+          totale: autoKyc + autoPratiche.reduce((acc, x) => acc + x.voci, 0),
+          kyc: autoKyc,
+          pratiche: autoPratiche
+        },
         generatoAt: now()
       }
     };
@@ -1363,6 +1462,18 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
     const elenco = Array.isArray(files) ? files : [];
     const risultato = { associazioni: [], kyc: [], ambigui: [] };
+    /* I pattern parlano la lingua del Superbonus (sb-*), ma un file «fatture»
+     * arriva anche su una pratica IVA o Industria 5.0: le voci candidate si
+     * espandono a tutti i template che hanno la stessa voce (per suffisso),
+     * e decide la pratica che la possiede davvero. */
+    const perSuffisso = new Map();
+    for (const t of Object.values(TEMPLATES)) {
+      for (const i of t.checklist) {
+        const s = i.codice.slice(i.codice.indexOf('-') + 1);
+        if (!perSuffisso.has(s)) perSuffisso.set(s, []);
+        perSuffisso.get(s).push(i.codice);
+      }
+    }
     /* Il file gia' presente su una voce non viene riproposto: lo stesso
      * documento puo' pero' servire sia il KYC che la checklist. */
     for (const f of elenco) {
@@ -1381,7 +1492,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
           break;
         }
       }
-      for (const codice of pat.voci) {
+      const candidati = pat.voci.flatMap((c) => perSuffisso.get(c.slice(c.indexOf('-') + 1)) || [c]);
+      for (const codice of candidati) {
         const p = pratiche.find((x) => x.tenant === tenant && (x.voci || []).some((v) => v.codice === codice));
         if (!p) continue;
         const item = template(p.tipologia).checklist.find((i) => i.codice === codice);
@@ -1509,13 +1621,15 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   }
 
   function viewLotto(l) {
+    const tipo = l.tipo || 'vendibile';
     return {
-      id: l.id, codice: l.codice, tenant: l.tenant, nome: l.nome, stato: l.stato,
+      id: l.id, codice: l.codice, tenant: l.tenant, nome: l.nome, tipo, stato: l.stato,
       quote: l.quote, crediti: new Set(l.quote.map((q) => q.praticaCodice)).size,
+      difetti: l.difetti || [],
       nominale: l.nominale, cedibile: l.cedibile,
       prezzoProposto: l.prezzoProposto, sconto: l.cedibile ? Math.round(((l.cedibile - (l.prezzoProposto || l.cedibile)) / l.cedibile) * 100) : 0,
       forbice: (() => {
-        const f = forbicePrezzo(l.quote.map((q) => q.anno), 'completo');
+        const f = forbicePrezzo(l.quote.map((q) => q.anno), tipo === 'npl' ? 'non-depurabile' : 'completo');
         if (!f || !l.cedibile) return null;
         return Object.assign({}, f, {
           prezzoMin: Math.round(l.cedibile * (1 - f.scontoMax / 100)),
@@ -1531,17 +1645,30 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
     const nome = pulisci(dati && dati.nome, 120);
     if (!nome) return { ok: false, error: 'Dai un nome al lotto (es. «Lotto Deste gennaio»)' };
+    const tipo = dati && dati.tipo === 'npl' ? 'npl' : 'vendibile';
     const richieste = Array.isArray(dati && dati.quote) ? dati.quote : [];
     if (!richieste.length) return { ok: false, error: 'Seleziona almeno una quota annuale (pratica:anno)' };
     const prezzo = dati && dati.prezzoProposto !== undefined && dati.prezzoProposto !== null && dati.prezzoProposto !== '' ? Number(dati.prezzoProposto) : null;
     if (prezzo !== null && (!Number.isFinite(prezzo) || prezzo < 0)) return { ok: false, error: 'Prezzo proposto non valido' };
     const quote = [];
+    const difetti = [];
     for (const r of richieste) {
       const pr = pratiche.find((x) => (x.id === r.praticaId || x.codice === r.praticaCodice) && x.tenant === tenant);
       if (!pr) return { ok: false, error: 'Pratica non trovata nel tenant del cedente: ' + (r.praticaCodice || r.praticaId) };
       const val = valuta(pr);
-      if (val.esitoCredito.esito !== 'completo') {
-        return { ok: false, error: 'La pratica ' + pr.codice + ' non e\u2019 completa (esito: ' + val.esitoCredito.esito + '): solo crediti completi entrano nel lotto vendibile' };
+      const esito = val.esitoCredito.esito;
+      if (tipo === 'npl') {
+        /* Il lotto NPL e' solo per i crediti con difetto insanabile: l'acquirente
+         * li riceve a prezzo pieno di informazione, col motivo del difetto
+         * dichiarato per iscritto (niente omissioni). */
+        if (esito !== 'non-depurabile') {
+          return { ok: false, error: 'La pratica ' + pr.codice + ' non e\u2019 non depurabile (esito: ' + esito + '): nel lotto NPL entrano solo i crediti con difetto insanabile' };
+        }
+        if (!difetti.some((d) => d.praticaCodice === pr.codice)) {
+          difetti.push({ praticaCodice: pr.codice, etichetta: pr.etichetta, esito, motivo: val.esitoCredito.motivo || [] });
+        }
+      } else if (esito !== 'completo') {
+        return { ok: false, error: 'La pratica ' + pr.codice + ' non e\u2019 completa (esito: ' + esito + '): solo crediti completi entrano nel lotto vendibile' };
       }
       const anno = Number(r.anno);
       const q = (pr.quote || []).find((x) => x.anno === anno);
@@ -1554,8 +1681,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       codice: nuovoCodiceLotto(),
       tenant,
       nome,
+      tipo,
       stato: 'proposto',
       quote,
+      difetti: tipo === 'npl' ? difetti : [],
       nominale: quote.reduce((acc, q) => acc + (q.importoNominale || 0), 0),
       cedibile: quote.reduce((acc, q) => acc + (q.importoCedibile || 0), 0),
       prezzoProposto: prezzo,
@@ -1584,10 +1713,13 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const pdfLib = require('pdf-lib');
     const pagina = require('./certificato-pagina.js');
     const kyc = viewScheda(scheda(l.tenant));
+    const tipo = l.tipo || 'vendibile';
     const L = await pagina.creaLayoutCertificato(await pdfLib.PDFDocument.create(), pdfLib, {
-      intestazione: 'REPORT DI LOTTO N. ' + l.codice,
+      intestazione: (tipo === 'npl' ? 'REPORT DI LOTTO NPL N. ' : 'REPORT DI LOTTO N. ') + l.codice,
       titolo: 'Report di lotto \u2014 ' + l.nome,
-      sottotitolo: 'Crediti inclusi con quote annuali, importi fotografati alla creazione e prezzo proposto: la proposta all\u2019acquirente',
+      sottotitolo: tipo === 'npl'
+        ? 'Crediti non depurabili: motivo del difetto dichiarato per iscritto per ogni credito, senza omissioni: la proposta all\u2019acquirente a prezzo pieno di informazione'
+        : 'Crediti inclusi con quote annuali, importi fotografati alla creazione e prezzo proposto: la proposta all\u2019acquirente',
       issued: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z',
       tsaOk: false
     });
@@ -1595,6 +1727,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const manifestHash = sha256hex(Buffer.from(JSON.stringify({ quote: l.quote, prezzoProposto: l.prezzoProposto })));
     L.section('1. SINTESI DEL LOTTO');
     L.kv('Codice lotto', l.codice);
+    L.kv('Tipo di lotto', tipo === 'npl' ? 'NPL \u2014 crediti non depurabili, valutati a parte' : 'vendibile \u2014 crediti completi', true);
     L.kv('Nome', l.nome);
     L.kv('Cedente', nomeCedente(l.tenant));
     L.kv('Crediti inclusi', String(new Set(l.quote.map((q) => q.praticaCodice)).size) + ' (quote annuali: ' + l.quote.length + ')');
@@ -1602,7 +1735,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     L.kv('Importo cedibile', fmtEuro(l.cedibile), true);
     L.kv('Prezzo proposto', l.prezzoProposto != null ? fmtEuro(l.prezzoProposto) : 'da definire', true);
     if (l.prezzoProposto != null && l.cedibile) L.kv('Sconto implicito', Math.round(((l.cedibile - l.prezzoProposto) / l.cedibile) * 100) + '%', true);
-    const fb = forbicePrezzo(l.quote.map((q) => q.anno), 'completo');
+    const fb = forbicePrezzo(l.quote.map((q) => q.anno), tipo === 'npl' ? 'non-depurabile' : 'completo');
     if (fb) {
       L.kv('Forbice di mercato', 'sconto osservato ' + fb.scontoMin + '-' + fb.scontoMax + '% (mediana ' + fb.mediana + '% su ' + fb.n + ' comparabili)', true);
       L.kv('Prezzo di riferimento', fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMax / 100))) + ' - ' + fmtEuro(Math.round(l.cedibile * (1 - fb.scontoMin / 100))), true);
@@ -1610,7 +1743,25 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     }
     L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
     if (l.note) L.kv('Note', l.note, true);
-    L.section('2. CREDITI INCLUSI');
+    /* Informativa NPL: il motivo del difetto, per iscritto, credito per
+     * credito. L'acquirente decide con tutte le carte, non con un prezzo
+     * da cui solo il difetto traspare. */
+    if (tipo === 'npl') {
+      L.section('2. INFORMATIVA SUI DIFETTI (NPL)');
+      for (const d of l.difetti || []) {
+        L.kv('Credito ' + d.praticaCodice, d.etichetta + ' \u2014 esito: ' + (d.esito || 'non-depurabile').toUpperCase(), true);
+        for (const m of (d.motivo || []).length ? d.motivo : ['Motivo non registrato: completare la informativa prima della proposta']) {
+          const righe = L.wrapTesto(L.pulito('\u2022 ' + m), (t2) => L.tw(t2, 7.8), W - M * 2 - 14);
+          for (const ln of righe) {
+            if (L.y < M + 40) L.newPage();
+            L.page.drawText(ln, { x: M + 14, y: L.y, size: 7.8, color: L.INK });
+            L.y -= 10.5;
+          }
+        }
+      }
+      L.kv('Trattamento', 'Lotto separato dal portafoglio vendibile; fee e prezzo fissati a parte nella scheda operazione', true);
+    }
+    L.section(tipo === 'npl' ? '3. CREDITI INCLUSI' : '2. CREDITI INCLUSI');
     for (const q of l.quote) {
       const riga = q.praticaCodice + ' \u2014 ' + q.etichetta + ' \u2014 anno ' + q.anno + ': nominale ' + fmtEuro(q.importoNominale)
         + (q.importoCedibile != null ? ', cedibile ' + fmtEuro(q.importoCedibile) : '')
@@ -1624,7 +1775,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       }
       L.y -= 2;
     }
-    L.section('3. TRACCIABILITA\u2019');
+    L.section(tipo === 'npl' ? '4. TRACCIABILITA\u2019' : '3. TRACCIABILITA\u2019');
     for (const codice of new Set(l.quote.map((q) => q.praticaCodice))) {
       const pr = pratiche.find((x) => x.codice === codice && x.tenant === l.tenant);
       L.kv('Pratica ' + codice, pr ? (pr.etichetta + ' \u2014 report DD: ' + (pr.reportCid || 'non ancora certificato') + ' \u2014 esito: ' + valuta(pr).esitoCredito.esito) : 'pratica non piu\u2019 presente', true);
