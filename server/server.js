@@ -5491,11 +5491,6 @@ async function analizzaCedente(tenant) {
       ambigui: analisi.ambigui.length
     });
   }
-  analisi.report = [];
-  for (const p of creditiStore.listaPratiche(null).filter((x) => x.tenant === tenant)) {
-    const g = await generaReportCredito(p.id);
-    if (g.ok && g.cid) analisi.report.push({ id: p.id, codice: p.codice, reportCid: g.cid });
-  }
 
   /* Fase 2: verifica del contenuto con l'OCR (fail-open: senza chiave o con
    * errori la due diligence continua col solo riconoscimento dal nome file). */
@@ -5555,6 +5550,29 @@ async function analizzaCedente(tenant) {
         pagine: analisi.verifiche.pagine
       });
     }
+  }
+
+  /* Fase 3: il sistema COMPILA gli esiti di tutto cio' che ha riconosciuto
+   * (documento arrivato e contenuto verificato se l'OCR era attivo),
+   * marcandoli come automatici. L'operatore non conferma piu' una a una:
+   * riconferma o corregge in un colpo solo da console. Le voci con verifica
+   * non superata restano a lui, con il quadro di cosa manca o non ha
+   * passato il controllo. */
+  const auto = creditiStore.autoConferma(tenant);
+  if (auto.ok) {
+    analisi.auto = { certificati: auto.auto, ritenuti: auto.ritenuti };
+    if (auto.auto) {
+      salvaCrediti();
+      audit.append('operatore', 'crediti-auto-conferma', { tenant, certificati: auto.auto, ritenuti: auto.ritenuti });
+    }
+  }
+
+  /* I report si generano per ultimi, cosi' fotografano anche gli esiti
+   * appena compilati in automatico. */
+  analisi.report = [];
+  for (const p of creditiStore.listaPratiche(null).filter((x) => x.tenant === tenant)) {
+    const g = await generaReportCredito(p.id);
+    if (g.ok && g.cid) analisi.report.push({ id: p.id, codice: p.codice, reportCid: g.cid });
   }
   return { ok: true, analisi };
 }
@@ -5651,6 +5669,24 @@ async function handleGestioneCedenteConferma(req, res) {
   salvaCrediti();
   audit.append('operatore', 'credito-cedente-conferma', { tenant, confermate: esito.confermate });
   return sendJson(res, 200, { ok: true, confermate: esito.confermate, scheda: esito.scheda });
+}
+
+async function handleGestioneRiconferma(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Tenant del cedente mancante' });
+  const esito = creditiStore.riconfermaTutto(tenant);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'crediti-riconferma', { tenant, riconfermate: esito.riconfermate });
+  return sendJson(res, 200, { ok: true, riconfermate: esito.riconfermate, scheda: esito.scheda });
 }
 
 async function handleGestionePraticaConferma(req, res, id) {
@@ -7887,6 +7923,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti-cedenti/conferma' && req.method === 'POST') {
     return handleGestioneCedenteConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-riconferma' && req.method === 'POST') {
+    return handleGestioneRiconferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credVoce = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/voci\/([a-z0-9-]{3,60})(?:\/(associa|rimuovi))?$/.exec(pathname);
   if (credVoce && req.method === 'POST') {
