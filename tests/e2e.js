@@ -580,6 +580,100 @@ function assert(cond, msg) {
   assert(depDopo.status === 200 && depDopo.json().miei.length === 1 && depDopo.json().registro.length === 2,
     'deposito: la dashboard distingue miei/registro (il deposito SaaS sta solo nel registro)');
 
+  /* Lotto di depositi: attesta l'ARRIVO di piu' file insieme con un solo
+   * certificato (elenco nome/dimensione/SHA-256 per file, manifesto in
+   * catena). Il server conserva solo il manifesto: niente download
+   * "documento" per un lotto. */
+  const pdfjs = require('../server/node_modules/pdfjs-dist/legacy/build/pdf.js');
+  async function testoPdf(buf) {
+    const d = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
+    let out = '';
+    for (let i = 1; i <= d.numPages; i++) {
+      const tc = await (await d.getPage(i)).getTextContent();
+      out += tc.items.map((x) => x.str).join(' ') + '\n';
+    }
+    return out;
+  }
+  const lottoRes = await req('POST', '/api/app/gestione/depositi-lotto', {
+    nome: 'Lotto e2e', dichiarati: 4, note: 'invio del commercialista',
+    files: [
+      { nome: 'contratto.pdf', pdfBase64: depPdf },
+      { nome: 'allegato.docx', pdfBase64: Buffer.from('contenuto word').toString('base64') },
+      { nome: 'foglio.xlsx', pdfBase64: Buffer.from('contenuto excel').toString('base64') }
+    ]
+  }, tok);
+  assert(lottoRes.status === 200 && lottoRes.json().lotto && lottoRes.json().lotto.tipo === 'lotto'
+    && lottoRes.json().lotto.cid.startsWith('V6L-') && lottoRes.json().lotto.fileCount === 3,
+    'lotto: la dashboard certifica 3 file in un solo atto con cid V6L-');
+  const lottoZero = await req('POST', '/api/app/gestione/depositi-lotto', { nome: 'vuoto', files: [] }, tok);
+  assert(lottoZero.status === 400, 'lotto senza file -> 400');
+  const lottoNoTok = await req('POST', '/api/app/gestione/depositi-lotto', { files: [{ nome: 'x.pdf', pdfBase64: depPdf }] });
+  assert(lottoNoTok.status === 401, 'lotto senza token -> 401');
+  const listaConLotto = await req('GET', '/api/app/gestione/depositi', null, tok);
+  const voceLotto = (listaConLotto.json().miei || []).find((d) => d.tipo === 'lotto');
+  assert(voceLotto && voceLotto.fileCount === 3 && voceLotto.dichiarati === 4,
+    'lotto: la lista depositi mostra il lotto con file ricevuti e dichiarati');
+  const lottoDoc = await req('GET', '/api/app/gestione/depositi/' + lottoRes.json().lotto.id + '/documento', null, tok);
+  assert(lottoDoc.status === 400, 'lotto: download "documento" -> 400 (il server conserva solo il manifesto)');
+  const lottoCert = await req('GET', '/api/app/gestione/depositi-lotto/' + lottoRes.json().lotto.id + '/certificato', null, tok);
+  const lottoCertTesto = lottoCert.status === 200 ? await testoPdf(lottoCert.buf) : '';
+  assert(lottoCert.status === 200 && lottoCert.buf.subarray(0, 5).toString() === '%PDF-'
+    && lottoCertTesto.includes('Certificato di ricevimento') && lottoCertTesto.includes('contratto.pdf')
+    && lottoCertTesto.includes('allegato.docx') && lottoCertTesto.includes('foglio.xlsx'),
+    'lotto: il certificato elenca ogni file con nome e hash (stessa grafica dei certificati V6 Sign)');
+  assert(lottoCertTesto.includes('ATTENZIONE') && lottoCertTesto.includes('dichiarato non corrisponde'),
+    'lotto: dichiarati (4) diverso da ricevuti (3) -> il certificato lo evidenzia');
+  const lottoCertNope = await req('GET', '/api/app/gestione/depositi-lotto/inventato/certificato', null, tok);
+  assert(lottoCertNope.status === 404, 'lotto: certificato di lotto inesistente -> 404');
+  const verLotto = await req('GET', '/api/verifica/' + lottoRes.json().lotto.cid);
+  assert(verLotto.status === 200 && verLotto.json().ok && verLotto.json().hash === lottoRes.json().lotto.sha256,
+    'lotto: la verifica pubblica mostra l\'impronta del manifesto');
+
+  /* Auto-firma dalla dashboard: l'azienda firma subito il documento del
+   * wizard (senza inviti): il server appone le firme, la pagina di
+   * certificato e registra il certificato nel registro pubblico. */
+  const autoNoTok = await req('POST', '/api/app/gestione/documenti/auto-firma', { pdfBase64: depPdf, firme: [{ p: 0, x: 100, y: 100, w: 150, h: 50 }] });
+  assert(autoNoTok.status === 401, 'auto-firma senza token -> 401');
+  const docAuto = await PDFlDep.create();
+  const pgAuto = docAuto.addPage([595.28, 841.89]);
+  pgAuto.drawText('Contratto auto-firma e2e', { x: 48, y: 780, size: 14, font: await docAuto.embedFont(SFD.Helvetica) });
+  const autoPdf = Buffer.from(await docAuto.save()).toString('base64');
+  const autoNoAree = await req('POST', '/api/app/gestione/documenti/auto-firma', { pdfBase64: autoPdf, firme: [] }, tok);
+  assert(autoNoAree.status === 400, 'auto-firma senza aree firma -> 400');
+  const autoNoFirma = await req('POST', '/api/app/gestione/documenti/auto-firma', { pdfBase64: autoPdf, firme: [{ p: 0, x: 100, y: 680, w: 150, h: 50 }] }, tok);
+  assert(autoNoFirma.status === 400, 'auto-firma senza firma disegnata e senza campione -> 400');
+  const autoBadPng = await req('POST', '/api/app/gestione/documenti/auto-firma',
+    { pdfBase64: autoPdf, firme: [{ p: 0, x: 100, y: 680, w: 150, h: 50 }], firmaPngBase64: Buffer.from('non-un-png').toString('base64') }, tok);
+  assert(autoBadPng.status === 400, 'auto-firma con PNG non valido -> 400');
+  const autoBadPdf = await req('POST', '/api/app/gestione/documenti/auto-firma',
+    { pdfBase64: Buffer.from('%PDF- corrotto non apribile').toString('base64'), firme: [{ p: 0, x: 100, y: 680, w: 150, h: 50 }], campione: 'firma' }, tok);
+  assert(autoBadPdf.status === 400, 'auto-firma con PDF non apribile -> 400');
+  const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const autoOk = await req('POST', '/api/app/gestione/documenti/auto-firma', {
+    nome: 'contratto-auto.pdf', codice: 'V6-E2E-AUTO',
+    pdfBase64: autoPdf,
+    firme: [{ p: 0, x: 100, y: 680, w: 150, h: 50 }, { p: 0, x: 100, y: 600, w: 150, h: 50 }],
+    firmaPngBase64: PNG_1PX
+  }, tok);
+  const autoOkPdf = autoOk.status === 200 ? Buffer.from(autoOk.json().pdfBase64, 'base64') : null;
+  const autoOkTesto = autoOkPdf ? await testoPdf(autoOkPdf) : '';
+  assert(autoOk.status === 200 && autoOk.json().cid && String(autoOk.json().cid).startsWith('V6S-')
+    && autoOk.json().areeFirmate === 2 && autoOkPdf && autoOkPdf.subarray(0, 5).toString() === '%PDF-',
+    'auto-firma: 2 aree firmate in un colpo, PDF firmato con cid di certificato');
+  assert(autoOkPdf && (await PDFlDep.load(autoOkPdf)).getPageCount() === 2,
+    'auto-firma: il PDF finale porta la pagina di certificato in coda');
+  assert(autoOkTesto.includes('Certificato delle evidenze di firma') && autoOkTesto.includes('denis@e2e.it')
+    && autoOkTesto.includes('V6-E2E-AUTO') && autoOkTesto.includes('MARCA TEMPORALE'),
+    'auto-firma: il certificato riporta firmatario, codice documento e stato marca temporale');
+  const verAuto = await req('GET', '/api/verifica/' + autoOk.json().cid);
+  assert(verAuto.status === 200 && verAuto.json().ok && verAuto.json().tipo === 'firma'
+    && verAuto.json().nome === 'contratto-auto.pdf',
+    'auto-firma: il certificato e registrato e verificabile pubblicamente');
+  const autoNoEmail = await req('POST', '/api/app/gestione/documenti/auto-firma', {
+    pdfBase64: autoPdf, firme: [{ p: 0, x: 100, y: 680, w: 150, h: 50 }]
+  }, loginForma.json().token);
+  assert([400, 503].includes(autoNoEmail.status), 'auto-firma azienda senza email configurata -> rifiutato con messaggio');
+
   const env1 = await req('POST', '/api/saas/v1/envelopes', { name: 'E1.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g1' }, apiKey);
   assert(env1.status === 200 && env1.json().envelope.partnerId === partnerId, 'la chiave appena emessa apre una envelope');
   const env2 = await req('POST', '/api/saas/v1/envelopes', { name: 'E2.pdf', pdfBase64: envPdf, signers: [{ email: 'a@esempio.it' }], idempotencyKey: 'e2e-g2' }, apiKey);

@@ -2532,6 +2532,52 @@ const depositiAsync = (async () => {
     ok(true, 'pdf-lib non installata: unione documento+certificato saltata');
   }
 
+  /* Lotto di depositi: attesta l'ARRIVO di piu' file insieme con un solo
+   * certificato (elenco nome/dimensione/SHA-256, manifesto in catena). */
+  let tempoLotto = 1735689600000;
+  const storeLotto = dep.createDepositiStore({
+    clock: () => tempoLotto,
+    tsaFn: async () => ({ ok: true, tsr: Buffer.from([4, 5, 6]), tsaUrl: 'http://tsa-finta' })
+  });
+  const fileLotto = [
+    { nome: 'contratto.pdf', bytes: pdfA },
+    { nome: 'allegato.docx', bytes: Buffer.from('contenuto word') },
+    { nome: 'foglio.xlsx', bytes: Buffer.from('contenuto excel') }
+  ];
+  const lottoR = storeLotto.creaLotto({ tenant: 't1', azienda: 'Azienda Uno', nome: 'lotto di gennaio', dichiarati: 3, files: fileLotto });
+  ok(lottoR.ok === true && lottoR.deposito.cid.startsWith('V6L-') && lottoR.deposito.tipo === 'lotto' && lottoR.deposito.files.length === 3,
+    'lotti: lotto di 3 file accettato con cid V6L- e tipo lotto');
+  ok(lottoR.deposito.manifestHash === dep.sha256hex(JSON.stringify(lottoR.deposito.files)),
+    'lotti: impronta del manifesto = sha256 del JSON canonico (nome+hash+dimensione per file)');
+  const catenaLotto = dep.sha256hex((lottoR.deposito.catena.prev || '') + '|' + lottoR.deposito.cid + '|' + lottoR.deposito.manifestHash);
+  ok(lottoR.deposito.catena.entry === catenaLotto, 'lotti: il lotto entra nella stessa catena di hash dei depositi singoli');
+  await storeLotto.ancoraTsa(lottoR.deposito.id);
+  ok(lottoR.deposito.tsa && lottoR.deposito.tsa.ok === true, 'lotti: marca temporale ancorata (al manifesto del lotto)');
+  const vistaLotto = storeLotto.lista('t1')[0];
+  ok(vistaLotto.tipo === 'lotto' && vistaLotto.fileCount === 3 && vistaLotto.dichiarati === 3 && vistaLotto.dimensioneTotale > 0,
+    'lotti: la vista lista mostra tipo, file ricevuti, dichiarati e dimensione totale');
+  ok(storeLotto.documento(lottoR.deposito.id) === null || Buffer.compare(storeLotto.documento(lottoR.deposito.id), pdfA) !== 0,
+    'lotti: i byte conservati sono il manifesto, non i contenuti dei file');
+  ok(await storeLotto.documentoConCertificato(lottoR.deposito.id) === null, 'lotti: nessun download "documento" (il server conserva solo il manifesto)');
+  ok(storeLotto.creaLotto({ tenant: 't1', files: [] }).ok === false, 'lotti: lotto senza file rifiutato');
+  ok(storeLotto.creaLotto({ tenant: 't1', files: Array.from({ length: 51 }, (_, i) => ({ nome: 'f' + i + '.bin', bytes: Buffer.from('x') })) }).ok === false,
+    'lotti: oltre 50 file rifiutato');
+  ok(storeLotto.creaLotto({ tenant: 't1', files: [{ nome: 'grosso.bin', bytes: Buffer.alloc(11 * 1024 * 1024) }] }).ok === false,
+    'lotti: file oltre 10 MB rifiutato');
+  const cloneLotto = dep.createDepositiStore({});
+  cloneLotto.hydrate(JSON.parse(JSON.stringify(storeLotto.serialize())));
+  ok(cloneLotto.get(lottoR.deposito.id).manifestHash === lottoR.deposito.manifestHash
+    && JSON.stringify(cloneLotto.get(lottoR.deposito.id).files) === JSON.stringify(lottoR.deposito.files)
+    && cloneLotto.stats().ultimoHash === storeLotto.stats().ultimoHash,
+    'lotti: serialize/hydrate roundtrip conserva manifesto, files e catena');
+  if (pdfLibDep) {
+    const certLotto = await storeLotto.certificato(lottoR.deposito.id);
+    ok(Buffer.isBuffer(certLotto) && certLotto.subarray(0, 5).toString() === '%PDF-' && certLotto.length > 10000,
+      'lotti: certificato PDF del lotto con la stessa grafica dei certificati V6 Sign (' + (certLotto ? certLotto.length : 0) + ' byte)');
+  } else {
+    ok(true, 'pdf-lib non installata: certificato del lotto saltato');
+  }
+
   ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
   const primaDi = store.lista().length;
   ok(store.elimina(r2.deposito.id, 't1') === false, 'depositi: un tenant non elimina i depositi di un altro');

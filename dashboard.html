@@ -350,8 +350,12 @@
         <label class="btn mini" style="display:inline-flex;align-items:center;gap:6px">📜 Certifica documento
           <input type="file" id="file-deposito" accept="application/pdf" style="display:none">
         </label>
+        <label class="btn mini ghost" style="display:inline-flex;align-items:center;gap:6px">📦 Certifica un lotto di documenti
+          <input type="file" id="file-deposito-lotto" multiple accept="application/pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg" style="display:none">
+        </label>
       </div>
       <p class="vuoto" id="nota-depositi" style="display:none">Nessun deposito: carica un documento (anche già firmato a penna) e V6 Sign ne attesta esistenza, integrità e data certa con impronta SHA-256, catena di hash e marca temporale, senza modificare il file. Attesta che il documento esisteva così in quella data: non certifica l’autenticità delle firme a penna.</p>
+      <p class="vuoto" id="nota-lotti" style="display:none">Con «Certifica un lotto» V6 Sign attesta l’ARRIVO di più file insieme (pdf, word, excel, immagini): un solo certificato elenca ogni file con nome, dimensione e SHA-256, così hai la garanzia di cosa è arrivato — e di cosa no. I contenuti NON restano sul server: conservali tu (max 50 file, 15 MB totali).</p>
       <div id="lista-depositi"></div>
     </section>
 
@@ -952,6 +956,12 @@
       (Object.keys(campioniAzienda).length
         ? '<label style="display:block;margin:8px 0"><input type="checkbox" id="wz-campioni" checked> 🖇 Allega i campioni firma dell\'azienda (' + ['firma', 'iniziali', 'timbro'].filter(function (t) { return campioniAzienda[t]; }).join(', ') + '): chi riceve l\'invito li applica con un clic</label>'
         : '') +
+      '<label style="display:block;margin:8px 0"><input type="checkbox" id="wz-autofirma"> ✍️ <strong>Firma ora dal dashboard</strong>: la tua azienda firma subito questo documento, senza inviti né email — scarichi subito il PDF firmato con la pagina di certificato' + (campioniAzienda.firma ? ' (usa il campione firma salvato)' : '') + '</label>' +
+      '<div id="wz-autofirma-pad" style="display:none;margin:8px 0;border:1px dashed var(--linea);border-radius:10px;padding:10px">' +
+      '<strong>Disegna la firma dell\u2019azienda</strong> <span class="dettaglio">(o salva un campione firma nelle Impostazioni per saltare questo passaggio)</span>' +
+      '<canvas id="wz-firma-canvas" width="420" height="120" style="border:1px solid var(--linea);border-radius:8px;touch-action:none;display:block;margin-top:6px;background:#ffffff;max-width:100%"></canvas>' +
+      '<button class="btn mini ghost" id="wz-firma-canc" type="button">🧹 Pulisci</button>' +
+      '</div>' +
       '<div id="wz-parti"></div>' +
       '<button class="btn mini ghost" id="wz-add" type="button">➕ Aggiungi parte</button>' +
       (wizardCampi.length
@@ -974,6 +984,19 @@
     renderDocWizard();
     $('wz-add').addEventListener('click', function () { aggiungiParte(); });
     $('wz-invia').addEventListener('click', inviaWizard);
+    var chkAuto = $('wz-autofirma');
+    if (chkAuto) chkAuto.addEventListener('change', function () {
+      var pad = $('wz-autofirma-pad');
+      if (pad) pad.style.display = (chkAuto.checked && !campioniAzienda.firma) ? 'block' : 'none';
+    });
+    var telaFirma = $('wz-firma-canvas');
+    if (telaFirma) {
+      attivaDisegnoCampione(telaFirma);
+      $('wz-firma-canc').addEventListener('click', function () {
+        var ctx = telaFirma.getContext('2d');
+        ctx.clearRect(0, 0, telaFirma.width, telaFirma.height);
+      });
+    }
   }
 
   var partiWizard = [];
@@ -1360,6 +1383,7 @@
     var giorni = $('wz-giorni') ? Number($('wz-giorni').value) : 15;
     var nota = $('wz-nota') ? $('wz-nota').value.trim() : '';
     var codice = $('wz-codice') ? $('wz-codice').value.trim().slice(0, 80) : '';
+    if ($('wz-autofirma') && $('wz-autofirma').checked) { autoFirmaWizard(nome, codice); return; }
     var parti = partiWizard.map(function (p, i) {
       var campi = [];
       if (p.firma) campi.push('firma');
@@ -1396,6 +1420,58 @@
       btn.disabled = false;
       $('wz-esito').textContent = '❌ ' + msgUmano(err.message);
     });
+  }
+
+  /* Firma diretta dell'azienda dal wizard: niente inviti, il server appone
+   * le firme (campione salvato o firma disegnata ora), la pagina di
+   * certificato e la marca temporale, e il PDF firmato torna qui per il
+   * download immediato. */
+  function autoFirmaWizard(nome, codice) {
+    var esito = $('wz-esito');
+    var altreParti = partiWizard.filter(function (p) { return !p.io; }).length;
+    if (altreParti) { esito.textContent = '❌ La firma immediata vale solo quando l\u2019unica parte \u00e8 la tua azienda: rimuovi le altre parti, o deseleziona e invia gli inviti.'; return; }
+    var idxIo = partiWizard.findIndex(function (p) { return p.io; });
+    var firme = wizardFirme.filter(function (f) { return f.parte === idxIo; })
+      .map(function (f) { return { p: f.pag, x: f.x, y: f.y, w: f.w, h: f.h }; });
+    if (!firme.length) { esito.textContent = '❌ Clicca sul documento dove deve finire la firma dell\u2019azienda (almeno un\u2019area firma).'; return; }
+    var body = { nome: nome, codice: codice, pdfBase64: wizardPdfBase64, firme: firme };
+    var pad = $('wz-firma-canvas');
+    if (campioniAzienda.firma) {
+      body.campione = 'firma';
+    } else if (pad && campioneCanvasPieno(pad)) {
+      body.firmaPngBase64 = ritagliaCampione(pad);
+    } else {
+      esito.textContent = '❌ Disegna la firma dell\u2019azienda nel riquadro, o salva un campione firma nelle Impostazioni.'; return;
+    }
+    var btn = $('wz-invia');
+    btn.disabled = true;
+    esito.textContent = '⏳ Applico le firme, la marca temporale e il certificato…';
+    richiedi('/api/app/gestione/documenti/auto-firma', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      btn.disabled = false;
+      if (!res.ok) { esito.textContent = '❌ ' + (data.error || 'Firma non riuscita'); return; }
+      scaricaBase64(data.pdfBase64, (nome || 'documento').replace(/\.pdf$/i, '') + '-firmato.pdf');
+      esito.innerHTML = '✅ Firmato e certificato <strong>' + esc(data.cid || '') + '</strong> (' + data.areeFirmate + ' aree firma): il PDF firmato con il certificato \u00e8 stato scaricato' + (!campioniAzienda.firma ? '' : ' e una copia arriva via email') + '.';
+      carica();
+    }); }).catch(function (err) {
+      btn.disabled = false;
+      esito.textContent = '❌ ' + msgUmano(err.message);
+    });
+  }
+
+  function scaricaBase64(b64, nomeFile) {
+    var bin = atob(String(b64 || ''));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    a.download = nomeFile || 'documento-firmato.pdf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   }
 
   function renderTutto() {
@@ -1496,16 +1572,10 @@
     if (!file) return;
     stato('\u23f3 Certifico "' + file.name + '"\u2026');
     file.arrayBuffer().then(function (buf) {
-      var bin = '';
-      var bytes = new Uint8Array(buf);
-      var CHUNK = 8192;
-      for (var i = 0; i < bytes.length; i += CHUNK) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
-      }
       return richiedi('/api/app/gestione/depositi', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nome: file.name, pdfBase64: btoa(bin) })
+        body: JSON.stringify({ nome: file.name, pdfBase64: base64Di(buf) })
       });
     }).then(function (res) { return leggiJson(res).then(function (data) {
       if (!res.ok) throw new Error(data.error || 'Deposito rifiutato');
@@ -1516,33 +1586,96 @@
       if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true);
     });
   }
+  /* Lotto di depositi: attesta l'arrivo di piu' file insieme (pdf, word,
+   * excel, immagini) con un solo certificato che elenca ogni file (nome,
+   * dimensione, SHA-256). I contenuti non restano sul server: solo il
+   * manifesto. */
+  function base64Di(buf) {
+    var bin = '';
+    var bytes = new Uint8Array(buf);
+    var CHUNK = 8192;
+    for (var i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length)));
+    }
+    return btoa(bin);
+  }
+  function uploadDepositoLotto(files) {
+    files = Array.prototype.slice.call(files || []);
+    if (!files.length) return;
+    if (files.length > 50) { stato('\u274c Massimo 50 file per lotto (selezionati ' + files.length + ')', true); return; }
+    var totale = files.reduce(function (s, f) { return s + f.size; }, 0);
+    if (totale > 15 * 1024 * 1024) { stato('\u274c Lotto oltre il limite di 15 MB (selezionati ' + Math.round(totale / 1024 / 1024) + ' MB)', true); return; }
+    stato('\u23f3 Certifico il lotto di ' + files.length + ' file\u2026');
+    Promise.all(files.map(function (f) { return f.arrayBuffer().then(function (buf) { return { nome: f.name, bytes: buf }; }); }))
+      .then(function (letti) {
+        return richiedi('/api/app/gestione/depositi-lotto', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nome: 'Lotto del ' + new Date().toISOString().slice(0, 10), dichiarati: letti.length, files: letti.map(function (x) { return { nome: x.nome, pdfBase64: base64Di(x.bytes) }; }) })
+        });
+      })
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Lotto rifiutato');
+        var l = data.lotto || {};
+        stato('\u2705 Lotto certificato ' + (l.cid || '') + ' \u00b7 ' + (l.fileCount || files.length) + ' file \u00b7 certificato con l\u2019elenco di ogni file');
+        carica();
+      }); })
+      .catch(function (err) {
+        if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true);
+      });
+  }
   function renderDepositi() {
     var wrap = $('lista-depositi');
     var nota = $('nota-depositi');
+    var notaLotti = $('nota-lotti');
     if (!wrap) return;
     var elenco = TENANT ? depositiMiei : depositiRegistro;
+    var nLotti = elenco.filter(function (d) { return d.tipo === 'lotto'; }).length;
     if (nota) nota.style.display = elenco.length ? 'none' : 'block';
+    if (notaLotti) notaLotti.style.display = nLotti ? 'none' : 'block';
     wrap.innerHTML = '';
     elenco.forEach(function (d) {
+      var lotto = d.tipo === 'lotto';
       var riga = document.createElement('div');
       riga.className = 'riga';
       riga.innerHTML =
-        '<div class="principale"><strong>' + esc(d.nome || 'Documento') + '</strong>' +
+        '<div class="principale"><strong>' + (lotto ? '📦 ' : '') + esc(d.nome || 'Documento') + '</strong>' +
+        (lotto ? '<span class="dettaglio">Lotto \u00b7 ' + (d.fileCount || 0) + ' file' + (d.dichiarati && d.dichiarati !== d.fileCount ? ' (dichiarati ' + d.dichiarati + ')' : '') + ' \u00b7 ' + Math.round((d.dimensioneTotale || 0) / 1024) + ' KB totali</span>' : '') +
         '<span class="dettaglio">' + esc(d.cid || '') + ' \u00b7 ' + esc(d.depositatoAt || '') + ' UTC \u00b7 SHA-256 ' + esc(String(d.sha256 || '').slice(0, 16)) + '\u2026</span>' +
         (!TENANT && d.azienda ? '<span class="dettaglio">Azienda: ' + esc(d.azienda) + '</span>' : '') +
+        (lotto && d.note ? '<span class="dettaglio">Nota: ' + esc(d.note) + '</span>' : '') +
         '</div>' +
         '<div class="azioni">' +
         (d.tsa && d.tsa.ok ? '<span class="dettaglio">\u23f1\ufe0f Marca temporale ottenuta · data certa</span>' : '<span class="dettaglio">\u26a0\ufe0f Marca temporale assente · data del registro</span>') +
-        '<button class="btn mini ghost" type="button" data-dep="documento">\U0001f4c4 Documento</button>' +
-        '<button class="btn mini" type="button" data-dep="certificato">\U0001f4dc Certificato</button>' +
+        (!lotto ? '<button class="btn mini ghost" type="button" data-dep="documento">\U0001f4c4 Documento</button>' : '') +
+        '<button class="btn mini" type="button" data-dep="certificato">\U0001f4dc ' + (lotto ? 'Certificato del lotto' : 'Certificato') + '</button>' +
         '</div>';
       riga.querySelectorAll('[data-dep]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var tipo = btn.getAttribute('data-dep');
+          if (lotto) {
+            scaricaDepositoPdfLotto(d.id, 'certificato-' + (d.cid || 'lotto') + '.pdf');
+            return;
+          }
           scaricaDepositoPdf(d.id, tipo, tipo === 'certificato' ? 'certificato-' + (d.cid || 'deposito') + '.pdf' : (d.nome || 'documento.pdf'));
         });
       });
       wrap.appendChild(riga);
+    });
+  }
+  function scaricaDepositoPdfLotto(id, nome) {
+    richiedi('/api/app/gestione/depositi-lotto/' + encodeURIComponent(id) + '/certificato').then(function (res) {
+      if (!res.ok) throw new Error('Download non riuscito');
+      return res.blob();
+    }).then(function (blob) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = nome || 'certificato-lotto.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('\u274c ' + msgUmano(err.message), true);
     });
   }
   var inputDeposito = $('file-deposito');
@@ -1550,6 +1683,12 @@
     var f = this.files && this.files[0];
     this.value = '';
     uploadDeposito(f);
+  });
+  var inputDepositoLotto = $('file-deposito-lotto');
+  if (inputDepositoLotto) inputDepositoLotto.addEventListener('change', function () {
+    var fs = this.files;
+    this.value = '';
+    uploadDepositoLotto(fs);
   });
   function uploadModello(file) {
     if (!file) return;
