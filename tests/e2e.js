@@ -934,6 +934,9 @@ function assert(cond, msg) {
   const spedCedChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedCedId + '/chiudi', {}, tok);
   assert(spedCedChiudi.status === 200 && spedCedChiudi.json().ok && String(spedCedChiudi.json().spedizione.cid || '').startsWith('V6X-'),
     'crediti console: chiusura e certificato della spedizione del cedente');
+  const analisiChiudi = spedCedChiudi.json().analisi;
+  assert(analisiChiudi && Array.isArray(analisiChiudi.kyc) && analisiChiudi.kyc.some((k) => k.voce === 'kyc-visura'),
+    'crediti console: alla chiusura l\u2019analisi propone la visura per il KYC del cedente');
   const spedCedFdl = await req('GET', '/api/app/gestione/spedizioni/' + spedCedId + '/files/' + spedCedReg.json().file.id, null, tok);
   assert(spedCedFdl.status === 200 && Buffer.compare(spedCedFdl.buf, corpoA) === 0,
     'crediti console: file del cedente scaricabile identico dall\u2019operatore');
@@ -948,6 +951,17 @@ function assert(cond, msg) {
     { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', multiutenza: false }, tok);
   assert(pratCed.status === 200 && pratCed.json().pratica.azienda === 'Rossi Costruzioni Srl',
     'crediti console: pratica sul cedente manuale con nome azienda risolto dal registro');
+  const analizzaAzienda = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, loginForma.json().token);
+  assert(analizzaAzienda.status === 403, 'crediti console: l\u2019azienda non puo\u2019 lanciare l\u2019analisi (operativa dell\u2019operatore)');
+  const analisiOp = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);
+  const associazioniOp = analisiOp.json().analisi ? analisiOp.json().analisi.associazioni : [];
+  assert(analisiOp.status === 200 && associazioniOp.some((a) => a.voce === 'sb-visura-pre' && a.pratica === pratCed.json().pratica.codice),
+    'crediti console: l\u2019analisi collega la visura alla checklist della pratica del cedente');
+  assert(analisiOp.json().analisi.report.length === 1 && /^[a-zA-Z0-9-]+$/.test(analisiOp.json().analisi.report[0].reportCid || ''),
+    'crediti console: l\u2019analisi genera la bozza del report certificato della pratica');
+  const praticaDopoAnalisi = (await req('GET', '/api/app/gestione/crediti', null, tok)).json().registro.find((p) => p.id === pratCed.json().pratica.id);
+  assert(praticaDopoAnalisi && praticaDopoAnalisi.reportCid && praticaDopoAnalisi.reportCid === analisiOp.json().analisi.report[0].reportCid,
+    'crediti console: la bozza di report e\u2019 registrata sulla pratica');
   const pratCedAssoc = await req('POST', '/api/app/gestione/crediti/' + pratCed.json().pratica.id + '/voci/sb-visura-pre/associa',
     { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, tok);
   const voceCedAssoc = pratCedAssoc.json().pratica && pratCedAssoc.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre');

@@ -34,6 +34,67 @@ const KYC_CEDENTE = [
  * e titolarita' (ai sensi del comma 6-bis DL 34/2020 come modificato dal
  * DL 11/2023). condizione: la voce e' attiva solo se la pratica ha quel
  * campo con quel valore (multiutenza, sottotipologia). */
+/* ── Analisi automatica dei documenti ────────────────────────────────
+ * Riconosce la tipologia dal nome del file e PROPONE l'associazione alla
+ * voce giusta della checklist o del KYC. L'esito resta sempre in mano
+ * all'operatore: il sistema collega, l'operatore conferma. */
+const PATTERN_FILE = [
+  { parole: ['visura'], voci: ['sb-visura-pre', 'sb-visura-post'], kyc: ['kyc-visura'] },
+  { parole: ['statuto', 'atto costitutivo', 'costitutivo'], voci: [], kyc: ['kyc-statuto'] },
+  { parole: ['identita', 'tessera', 'carta d identita'], voci: ['sb-identita-parti'], kyc: ['kyc-identita'] },
+  { parole: ['bilancio'], voci: [], kyc: ['kyc-bilanci'] },
+  { parole: ['centrale rischi', 'rischi'], voci: [], kyc: ['kyc-centrale-rischi'] },
+  { parole: ['estratto ruolo', 'ruolo'], voci: [], kyc: ['kyc-estratto-ruolo'] },
+  { parole: ['protesti'], voci: [], kyc: ['kyc-protesti'] },
+  { parole: ['durc'], voci: [], kyc: ['kyc-durc'] },
+  { parole: ['enea'], voci: ['sb-as-tecnica'], kyc: ['kyc-enea'] },
+  { parole: ['asseverazione fiscale', 'asseveraz fiscale'], voci: ['sb-as-fiscale'], kyc: ['kyc-asseverazione-fiscale'] },
+  { parole: ['asseverazione', 'asseverazioni', 'asseveraz'], voci: ['sb-as-tecnica'], kyc: ['kyc-enea'] },
+  { parole: ['ape'], voci: ['sb-ape-ante', 'sb-ape-post'], kyc: [] },
+  { parole: ['bonifici', 'bonifico'], voci: ['sb-bonifici'], kyc: [] },
+  { parole: ['fatture', 'fattura'], voci: ['sb-fatture'], kyc: [] },
+  { parole: ['contratto', 'appalto'], voci: ['sb-contratti'], kyc: ['kyc-banche-iban'] },
+  { parole: ['conformita', 'visto'], voci: ['sb-visto-conformita'], kyc: [] },
+  { parole: ['delibera', 'delibere'], voci: ['sb-delibera'], kyc: [] },
+  { parole: ['millesimali'], voci: ['sb-millesimali'], kyc: [] },
+  { parole: ['riparto'], voci: ['sb-piano-riparto'], kyc: [] },
+  { parole: ['sal ', ' sal', 'stato avanzamento'], voci: ['sb-sal'], kyc: [] },
+  { parole: ['opzione'], voci: ['sb-opzione-ae'], kyc: [] },
+  { parole: ['cessione'], voci: ['sb-contratto-cessione'], kyc: [] },
+  { parole: ['cila', 'scia', 'permesso di costruire', 'pdc', 'titolo edilizio'], voci: ['sb-titolo-edilizio'], kyc: [] },
+  { parole: ['notoria', 'notorieta'], voci: ['sb-dich-notoria'], kyc: [] },
+  { parole: ['antiriciclaggio'], voci: ['sb-antiriciclaggio'], kyc: [] },
+  { parole: ['liquidazione', 'protocollo', 'provvedimento'], voci: ['sb-evidenza-credito', 'sb-titolo-titolarita'], kyc: [] },
+  { parole: ['cassetto fiscale', 'cassetto'], voci: [], kyc: ['kyc-cassetto-fiscale'] },
+  { parole: ['dipendenti', 'organico'], voci: [], kyc: ['kyc-dipendenti'] },
+  { parole: ['polizze', 'polizza'], voci: [], kyc: ['kyc-polizze-as'] },
+  { parole: ['fideiussione'], voci: ['sb-fideiussione'], kyc: [] },
+  { parole: ['relazione tecnica'], voci: ['sb-relazione-tecnica'], kyc: [] },
+  { parole: ['iban', 'banche'], voci: [], kyc: ['kyc-banche-iban'] },
+  { parole: ['presentazione', 'brochure', 'company profile'], voci: [], kyc: ['kyc-presentazione'] }
+];
+
+function analizzaNome(nome) {
+  const n = String(nome || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ');
+  for (const pat of PATTERN_FILE) {
+    if (!pat.parole.some((par) => n.includes(par))) continue;
+    /* Stessa tipologia in versione ante e post (visura, APE): il nome del
+     * file decide quale delle due voci viene proposta per prima. */
+    let voci = pat.voci;
+    if (/( post | postimpegno )/.test(' ' + n + ' ')) {
+      voci = pat.voci.slice().sort((a, b) => (b.endsWith('-post') ? 1 : 0) - (a.endsWith('-post') ? 1 : 0));
+    } else if (/( pre | ante )/.test(' ' + n + ' ')) {
+      voci = pat.voci.slice().sort((a, b) => (a.endsWith('-post') ? 1 : 0) - (b.endsWith('-post') ? 1 : 0));
+    }
+    return voci === pat.voci ? pat : Object.assign({}, pat, { voci });
+  }
+  return null;
+}
+
 const TEMPLATES = {
   superbonus110: {
     id: 'superbonus110',
@@ -584,6 +645,51 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return true;
   }
 
+  /* Analisi automatica: prende l'elenco dei file delle spedizioni del
+   * cedente e collega ciascuno alla voce giusta (KYC prima, poi checklist).
+   * File gia' associati vengono saltati; i non riconosciuti finiscono in
+   * 'ambigui' per la classifica manuale. L'esito non tocca: resta
+   * 'caricata' finche' l'operatore non lo conferma. */
+  function proponiAnalisi(tenant, files) {
+    if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
+    const elenco = Array.isArray(files) ? files : [];
+    const risultato = { associazioni: [], kyc: [], ambigui: [] };
+    /* Il file gia' presente su una voce non viene riproposto: lo stesso
+     * documento puo' pero' servire sia il KYC che la checklist. */
+    for (const f of elenco) {
+      if (!f.fileId) continue;
+      const pat = analizzaNome(f.nome);
+      if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId }); continue; }
+      for (const codice of pat.kyc) {
+        const item = KYC_CEDENTE.find((i) => i.codice === codice);
+        const voce = (scheda(tenant).voci || []).find((x) => x.codice === codice);
+        if (!item || !voce) continue;
+        const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
+        if ((voce.files || []).length && !item.multipla) continue;
+        const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId } });
+        if (esito.ok && !prima) {
+          risultato.kyc.push({ voce: codice, file: f.nome });
+          break;
+        }
+      }
+      for (const codice of pat.voci) {
+        const p = pratiche.find((x) => x.tenant === tenant && (x.voci || []).some((v) => v.codice === codice));
+        if (!p) continue;
+        const item = template(p.tipologia).checklist.find((i) => i.codice === codice);
+        const voce = p.voci.find((v) => v.codice === codice);
+        if (!item || !voce) continue;
+        const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
+        if ((voce.files || []).length && !item.multipla) continue;
+        const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId });
+        if (esito.ok && !prima) {
+          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome });
+          break;
+        }
+      }
+    }
+    return { ok: true, analisi: risultato };
+  }
+
   function serialize() {
     return { pratiche, schede, cedenti, contatore };
   }
@@ -604,10 +710,10 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
     schedaCedente, voceCedente,
-    creaCedente, listaCedenti, cedenteDa, nomeCedente,
+    creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome,
     reportPdf, registraReport, eliminaPratica,
     serialize, hydrate, stats
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, analizzaNome };

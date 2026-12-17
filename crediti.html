@@ -341,6 +341,7 @@
         azioni.appendChild(b);
       }
       btn('🏛 KYC', function () { apriCedente(c.tenant); });
+      btn('🔍 Analisi', function () { analizzaCedente(c.tenant); }, true);
       btn('🚚 Spedizione', function () {
         opzioniCedenti($('sped-cedente'));
         $('sped-cedente').value = c.tenant;
@@ -373,6 +374,25 @@
         return carica();
       }).catch(gestisci);
   });
+
+  /* ── Analisi automatica dei documenti ───────────────────────────────── */
+  function descriviAnalisi(a) {
+    var msg = a.associazioni.length + ' documenti in checklist, ' + a.kyc.length + ' nel KYC, ' + a.ambigui.length + ' da classificare a mano';
+    if (a.report && a.report.length) msg += ', bozza report pronta per ' + a.report.length + ' ' + (a.report.length === 1 ? 'pratica' : 'pratiche');
+    return msg;
+  }
+  function analizzaCedente(tenant) {
+    stato('⏳ Analizzo i documenti di ' + nomeCedente(tenant) + '…');
+    richiedi('/api/app/gestione/crediti/analizza', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant: tenant })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Analisi non riuscita');
+        stato('🔍 Analisi completata: ' + descriviAnalisi(r.d.analisi) + '. Controlla le voci e conferma gli esiti.');
+        return carica();
+      }).catch(gestisci);
+  }
 
   /* ── Scheda KYC del cedente ─────────────────────────────────────────── */
   function apriCedente(tenant) {
@@ -669,7 +689,9 @@
       .then(function (r) {
         if (!r.ok) throw new Error(r.d.error || 'Chiusura non riuscita');
         var sp = r.d.spedizione || {};
-        stato('✅ Spedizione certificata ' + (sp.cid || '') + ': ' + (sp.fileCount || 0) + ' file attestati come arrivati. Scarica il certificato.');
+        var msg = '✅ Spedizione certificata ' + (sp.cid || '') + ': ' + (sp.fileCount || 0) + ' file attestati come arrivati.';
+        if (r.d.analisi) msg += ' 🔍 ' + descriviAnalisi(r.d.analisi) + '.';
+        stato(msg);
         return carica();
       }).catch(gestisci);
   }

@@ -2663,7 +2663,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   let tempo = 1750000000000;
   const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
-    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }] }
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }] }
     : null };
   const storeCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
 
@@ -2798,6 +2798,31 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   cloneCed.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
   ok(cloneCed.listaCedenti().length === storeCr.listaCedenti().length && cloneCed.nomeCedente('email:rossi@example.it') === 'Rossi Building Srl',
     'crediti: il registro cedenti sopravvive al roundtrip serialize/hydrate');
+
+  /* Analisi automatica: riconoscimento dal nome file e proposta di associazione */
+  ok(creditiMod.analizzaNome('Visura post intervento.pdf').voci[0] === 'sb-visura-post'
+    && creditiMod.analizzaNome('APE-ante-intervento.pdf').voci[0] === 'sb-ape-ante'
+    && creditiMod.analizzaNome('foto-cantiere.jpg') === null,
+    'crediti analisi: il nome file distingue ante/post e i file non riconoscibili restano null');
+  const pAn = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Analisi auto', sottotipologia: 'ecobonus' });
+  ok(pAn.ok, 'crediti analisi: pratica di prova creata');
+  const fileAnalisi = [
+    { spedizioneId: 'sp1', fileId: 'f3', nome: 'bonifici-parlanti.pdf' },
+    { spedizioneId: 'sp1', fileId: 'f5', nome: 'presentazione-azienda.pdf' },
+    { spedizioneId: 'sp1', fileId: 'f4', nome: 'foto-cantiere.jpg' }
+  ];
+  const an1 = storeCr.proponiAnalisi('t1', fileAnalisi);
+  ok(an1.ok && an1.analisi.associazioni.some((a) => a.voce === 'sb-bonifici' && a.file === 'bonifici-parlanti.pdf'),
+    'crediti analisi: i bonifici parlanti vengono associati alla voce della checklist');
+  ok(an1.analisi.kyc.some((k) => k.voce === 'kyc-presentazione')
+    && storeCr.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-presentazione').stato === 'caricata',
+    'crediti analisi: la presentazione azienda finisce nel KYC con stato caricata (esito resta all\u2019operatore)');
+  ok(an1.analisi.ambigui.some((a) => a.fileId === 'f4'),
+    'crediti analisi: i file non riconoscibili finiscono tra gli ambigui');
+  const an2 = storeCr.proponiAnalisi('t1', fileAnalisi);
+  ok(an2.ok && an2.analisi.associazioni.length === 0 && an2.analisi.kyc.length === 0 && an2.analisi.ambigui.length === 1,
+    'crediti analisi: seconda passata idempotente (nessuna doppia associazione)');
+  ok(!storeCr.proponiAnalisi('', fileAnalisi).ok, 'crediti analisi: analisi senza tenant rifiutata');
 
   /* Isolamento: il tenant vede solo le sue pratiche */
   ok(storeCr.listaPratiche('t2').length === 0 && storeCr.schedaCedente('t2').scheda.verificata === false,
