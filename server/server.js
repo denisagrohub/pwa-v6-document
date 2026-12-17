@@ -5193,8 +5193,10 @@ async function handleGestioneSpedizioneChiudi(req, res, id) {
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
   const tsa = await spedizioniStore.ancoraTsa(id, t.tenant);
   salvaSpedizioni();
-  audit.append(t.mail, 'spedizione-chiusa', { cid: esito.spedizione.cid, fileCount: esito.spedizione.files.length, manifestHash: esito.spedizione.manifestHash });
-  chatMod.scriviAudit(process.env, 'documenti', 'spedizioni', 'Spedizione certificata: ' + esito.spedizione.nome + ' (' + esito.spedizione.files.length + ' file, ' + esito.spedizione.cid + ')').catch(() => null);
+  if (!esito.giaChiusa) {
+    audit.append(t.mail, 'spedizione-chiusa', { cid: esito.spedizione.cid, fileCount: esito.spedizione.files.length, manifestHash: esito.spedizione.manifestHash });
+    chatMod.scriviAudit(process.env, 'documenti', 'spedizioni', 'Spedizione certificata: ' + esito.spedizione.nome + ' (' + esito.spedizione.files.length + ' file, ' + esito.spedizione.cid + ')').catch(() => null);
+  }
   /* Documenti arrivati e certificati: il sistema li analizza e propone le
    * associazioni (KYC e checklist) con le bozze di report delle pratiche. */
   let analisi = null;
