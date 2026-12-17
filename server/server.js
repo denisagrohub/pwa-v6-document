@@ -5819,6 +5819,62 @@ async function handleGestioneLottoElimina(req, res, id) {
   return sendJson(res, 200, { ok: true });
 }
 
+/* Tabella delle norme: lettura e aggiornamento con fonte obbligatoria. */
+async function handleGestioneNorme(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') return sendJson(res, 200, { ok: true, norme: creditiStore.listaNorme() });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = creditiStore.aggiornaNorma(payload && payload.id, payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-norma-aggiornata', { id: payload.id, valore: esito.norma.valore, fonte: esito.norma.fonte });
+  return sendJson(res, 200, esito);
+}
+
+/* Comparabili di mercato: prezzi osservati con fonte; da qui la forbice. */
+async function handleGestioneComparabili(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') {
+    const url = new URL(req.url, 'http://x');
+    return sendJson(res, 200, {
+      ok: true,
+      comparabili: creditiStore.listaComparabili({
+        anno: url.searchParams.get('anno'),
+        esito: url.searchParams.get('esito')
+      })
+    });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = creditiStore.aggiungiComparabile(payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-comparabile-aggiunto', {
+    anno: esito.comparabile.anno, esito: esito.comparabile.esito, sconto: esito.comparabile.sconto, fonte: esito.comparabile.fonte
+  });
+  return sendJson(res, 200, esito);
+}
+
+async function handleGestioneComparabileElimina(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (!creditiStore.eliminaComparabile(id)) return sendJson(res, 404, { ok: false, error: 'Comparabile non trovato (i comparabili pubblici non si toccano)' });
+  salvaCrediti();
+  audit.append('operatore', 'credito-comparabile-eliminato', { id });
+  return sendJson(res, 200, { ok: true });
+}
+
 async function handleGestioneScadenzeRimedio(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -7818,6 +7874,16 @@ const server = http.createServer((req, res) => {
   const credLottoSingolo = /^\/api\/app\/gestione\/crediti-lotti\/([a-f0-9]{6,40})$/.exec(pathname);
   if (credLottoSingolo && req.method === 'DELETE') {
     return handleGestioneLottoElimina(req, res, credLottoSingolo[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-norme' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneNorme(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-comparabili' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneComparabili(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credComparabile = /^\/api\/app\/gestione\/crediti-comparabili\/([a-z0-9-]{6,60})$/.exec(pathname);
+  if (credComparabile && req.method === 'DELETE') {
+    return handleGestioneComparabileElimina(req, res, credComparabile[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-cedenti/conferma' && req.method === 'POST') {
     return handleGestioneCedenteConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

@@ -1024,6 +1024,7 @@
             '<span class="dettaglio">' + (l.quote || []).length + ' quote · cedibile ' + fmtEuro(l.cedibile) +
             ' · prezzo ' + (l.prezzoProposto == null ? '—' : fmtEuro(l.prezzoProposto)) +
             (l.sconto != null ? ' · sconto ' + l.sconto + '%' : '') +
+            (l.forbice ? ' · mercato: sconto ' + l.forbice.scontoMin + '-' + l.forbice.scontoMax + '% (rif. ' + fmtEuro(l.forbice.prezzoMin) + ' - ' + fmtEuro(l.forbice.prezzoMax) + ')' : '') +
             (l.reportCid ? ' · report ' + esc(l.reportCid) : '') + '</span></div>' +
             '<div class="azioni"></div></div>';
         }).join('');
@@ -1095,6 +1096,118 @@
                 apriLotti(tenant);
               }).catch(gestisci);
           });
+        });
+      }).catch(gestisci);
+  }
+  function apriNorme() {
+    richiedi('/api/app/gestione/crediti-norme')
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Norme non disponibili');
+        var vecchio = $('norme-box');
+        if (vecchio) vecchio.remove();
+        var box = document.createElement('div');
+        box.className = 'modulo';
+        box.id = 'norme-box';
+        box.style.flexDirection = 'column';
+        box.style.alignItems = 'stretch';
+        var righe = (r.d.norme || []).map(function (n) {
+          return '<div class="riga"><div class="principale"><strong>' + esc(n.tema) + (n.anno ? ' ' + n.anno : '') + ': ' + esc(String(n.valore)) + (n.tema === 'aliquota' ? '%' : '') + '</strong>' +
+            '<span class="dettaglio">' + esc(n.nota || '') + ' · fonte: ' + esc(n.fonte) +
+            (n.aggiornataAt ? ' · aggiornata: ' + esc(n.aggiornataAt.slice(0, 10)) : ' · valore di default') + '</span></div>' +
+            '<div class="azioni"></div></div>';
+        }).join('');
+        box.innerHTML = '<strong>⚖️ Tabella delle norme — aliquota, quote annue, massimali</strong>' +
+          '<p class="vuoto" style="display:block">La legge cambia: aggiorna il valore con la fonte (norma, comma, data). I controlli della pratica (aliquota vs anno, massimale) usano questa tabella, e il report attesta la versione in vigore.</p>' +
+          (righe || '<p class="vuoto" style="display:block">Nessuna norma configurata.</p>') +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="norme-aggiorna" type="button">✏️ Aggiorna una voce</button>' +
+          '<button class="btn mini ghost" id="norme-chiudi" type="button">Chiudi</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#norme-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#norme-aggiorna').addEventListener('click', function () {
+          var id = window.prompt('Id della voce da aggiornare (es. aliquota-2025):', '');
+          if (!id) return;
+          var valore = window.prompt('Nuovo valore:', '');
+          if (valore === null) return;
+          var fonte = window.prompt('Fonte dell\u2019aggiornamento (norma, comma, data):', '');
+          if (fonte === null) return;
+          richiedi('/api/app/gestione/crediti-norme', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: id.trim(), valore: valore.trim(), fonte: fonte.trim() })
+          }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+            .then(function (r2) {
+              if (!r2.ok) throw new Error(r2.d.error || 'Aggiornamento non riuscito');
+              stato('⚖️ Norma aggiornata: ' + r2.d.norma.tema + ' ' + (r2.d.norma.anno || '') + ' = ' + r2.d.norma.valore + '.');
+              apriNorme();
+            }).catch(gestisci);
+        });
+      }).catch(gestisci);
+  }
+  function apriComparabili() {
+    richiedi('/api/app/gestione/crediti-comparabili')
+      .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Comparabili non disponibili');
+        var vecchio = $('comparabili-box');
+        if (vecchio) vecchio.remove();
+        var box = document.createElement('div');
+        box.className = 'modulo';
+        box.id = 'comparabili-box';
+        box.style.flexDirection = 'column';
+        box.style.alignItems = 'stretch';
+        var righe = (r.d.comparabili || []).map(function (c) {
+          return '<div class="riga"><div class="principale"><strong>' + c.anno + ' · ' + esc(c.esito) + ' · sconto ' + c.sconto + '%</strong>' +
+            '<span class="dettaglio">' + (c.default ? 'fonte pubblica: ' : 'fonte: ') + esc(c.fonte) +
+            (c.nota ? ' · ' + esc(c.nota) : '') + '</span></div>' +
+            '<div class="azioni"></div></div>';
+        }).join('');
+        box.innerHTML = '<strong>💹 Prezzi di mercato osservati (comparabili)</strong>' +
+          '<p class="vuoto" style="display:block">La forbice dei lotti nasce solo da prezzi documentati e citati. Aggiungi i deal reali che vedi, con la fonte: il sistema non inventa prezzi.</p>' +
+          (righe || '<p class="vuoto" style="display:block">Nessun comparabile.</p>') +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="comparabili-aggiungi" type="button">➕ Aggiungi deal osservato</button>' +
+          '<button class="btn mini ghost" id="comparabili-chiudi" type="button">Chiudi</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#comparabili-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#comparabili-aggiungi').addEventListener('click', function () {
+          var anno = window.prompt('Anno della quota:', '2024');
+          if (anno === null) return;
+          var esito = window.prompt('Esito del credito (completo | incompleto | da-rigenerare | da-depurare | non-depurabile):', 'completo');
+          if (esito === null) return;
+          var nominale = window.prompt('Importo nominale (\u20ac):', '');
+          if (nominale === null) return;
+          var prezzo = window.prompt('Prezzo effettivo osservato (\u20ac):', '');
+          if (prezzo === null) return;
+          var fonte = window.prompt('Fonte (controparte, report, contratto):', '');
+          if (fonte === null) return;
+          richiedi('/api/app/gestione/crediti-comparabili', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ anno: anno.trim(), esito: esito.trim(), nominale: nominale.trim(), prezzo: prezzo.trim(), fonte: fonte.trim() })
+          }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+            .then(function (r2) {
+              if (!r2.ok) throw new Error(r2.d.error || 'Aggiunta non riuscita');
+              stato('💹 Comparabile aggiunto: ' + r2.d.comparabile.anno + ' · ' + r2.d.comparabile.esito + ' · sconto ' + r2.d.comparabile.sconto + '%.');
+              apriComparabili();
+            }).catch(gestisci);
+        });
+        var azioni = box.querySelectorAll('.azioni');
+        (r.d.comparabili || []).forEach(function (c, i) {
+          if (c.default) return;
+          var x = document.createElement('button');
+          x.className = 'btn mini ghost';
+          x.type = 'button';
+          x.textContent = '🗑';
+          x.addEventListener('click', function () {
+            richiedi('/api/app/gestione/crediti-comparabili/' + encodeURIComponent(c.id), { method: 'DELETE' })
+              .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+              .then(function (r2) {
+                if (!r2.ok) throw new Error(r2.d.error || 'Eliminazione non riuscita');
+                stato('🗑 Comparabile eliminato.');
+                apriComparabili();
+              }).catch(gestisci);
+          });
+          azioni[i].appendChild(x);
         });
       }).catch(gestisci);
   }
@@ -1216,10 +1329,14 @@
           (lotti ? '<div style="display:flex;flex-direction:column;gap:4px">' + lotti + '</div>' : '') +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
           '<button class="btn mini" id="portafoglio-lotti" type="button">📦 Lotti</button>' +
+          '<button class="btn mini ghost" id="portafoglio-norme" type="button">⚖️ Norme</button>' +
+          '<button class="btn mini ghost" id="portafoglio-prezzi" type="button">💹 Prezzi</button>' +
           '<button class="btn mini ghost" id="portafoglio-chiudi" type="button">Chiudi</button></div>';
         $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
         box.querySelector('#portafoglio-chiudi').addEventListener('click', function () { box.remove(); });
         box.querySelector('#portafoglio-lotti').addEventListener('click', function () { apriLotti(tenant); });
+        box.querySelector('#portafoglio-norme').addEventListener('click', function () { apriNorme(); });
+        box.querySelector('#portafoglio-prezzi').addEventListener('click', function () { apriComparabili(); });
       }).catch(gestisci);
   }
 
