@@ -374,6 +374,23 @@
       <div id="lista-spedizioni"></div>
     </section>
 
+    <section class="sezione" id="sec-crediti">
+      <div class="intestazione">
+        <h2>💰 V6crediti <span class="badge oro">Add-on</span></h2>
+      </div>
+      <p class="vuoto" id="nota-crediti" style="display:none">La due diligence del credito cedibile: apri una pratica, carica i documenti come spedizione certificata e collegali alla checklist — ogni documento ha data certa, SHA-256 e verifica pubblica. V6 verifica le voci critiche e, quando la pratica è completa, emetti il report di due diligence certificato.</p>
+      <div id="box-cedente-crediti"></div>
+      <div class="modulo" id="credito-nuovo" style="display:none;border-style:dashed">
+        <label style="flex:1 1 160px">Cedente <select id="credito-cedente"></select></label>
+        <label style="flex:1 1 160px">Tipologia <select id="credito-tipologia"></select></label>
+        <label style="flex:2 1 220px">Nome della pratica <input id="credito-etichetta" type="text" maxlength="120" placeholder="Es. Superbonus Rossi"></label>
+        <label style="flex:0 1 auto;display:flex;align-items:center;gap:6px"><input id="credito-multiutenza" type="checkbox"> Condominio/multiutenza</label>
+        <button class="btn mini" id="credito-crea" type="button">➕ Apri pratica</button>
+      </div>
+      <div style="margin:8px 0"><button class="btn mini ghost" id="credito-toggle" type="button">💰 Nuova pratica credito</button></div>
+      <div id="lista-crediti"></div>
+    </section>
+
     <section class="sezione" id="sec-revisioni">
       <div class="intestazione"><h2>⚖️ Revisioni professionali</h2></div>
       <div id="lista-revisioni"></div>
@@ -466,6 +483,8 @@
   var modelli = [], documenti = [], mieApi = [], richieste = [], aziende = [], erroreAziende = null;
   var depositiMiei = [], depositiRegistro = [];
   var spedizioniMie = [], spedizioniRegistro = [], spedizioniLimiti = null;
+  var creditiMiei = [], creditiRegistro = [], creditiTipologie = [];
+  var cedenteScheda = null;
   var mieQuota = null;
   var invitiArrivoLista = [];
   var servizioOn = false;
@@ -1532,6 +1551,7 @@
     renderAziende();
     renderDepositi();
     renderSpedizioni();
+    renderCrediti();
     if (TENANT) renderImpostazioni(); else renderSistema();
     aggiornaOnboarding();
   }
@@ -1554,13 +1574,17 @@
       richiedi('/api/app/gestione/depositi').then(leggiJson).catch(function () { return null; }),
       TENANT ? Promise.resolve([]) : richiedi('/api/app/gestione/osservabilita').then(leggiJson).then(function (r) { erroreAziende = null; return r.aziende || []; }).catch(function (err) { erroreAziende = (err && err.message) || 'errore'; return []; }),
       TENANT ? richiedi('/api/app/gestione/inviti-in-arrivo').then(leggiJson).then(function (r) { return r.inviti || []; }).catch(function () { return []; }) : Promise.resolve([]),
-      richiedi('/api/app/gestione/spedizioni').then(leggiJson).catch(function () { return null; })
+      richiedi('/api/app/gestione/spedizioni').then(leggiJson).catch(function () { return null; }),
+      richiedi('/api/app/gestione/crediti').then(leggiJson).catch(function () { return null; }),
+      richiedi('/api/app/gestione/crediti-cedente').then(leggiJson).catch(function () { return null; })
     ]).then(function (esiti) {
       modelli = esiti[0]; documenti = esiti[1]; mieApi = esiti[3]; richieste = esiti[4]; aziende = esiti[7] || [];
       if (TENANT) { impostazioni = esiti[5]; invitiArrivoLista = esiti[8] || []; }
       else sistema = esiti[5];
       if (esiti[6]) { depositiMiei = esiti[6].miei || []; depositiRegistro = esiti[6].registro || []; }
       if (esiti[9]) { spedizioniMie = esiti[9].miei || []; spedizioniRegistro = esiti[9].registro || []; spedizioniLimiti = esiti[9].limiti || null; }
+      if (esiti[10]) { creditiMiei = esiti[10].miei || []; creditiRegistro = esiti[10].registro || []; creditiTipologie = esiti[10].tipologie || []; }
+      if (esiti[11] && esiti[11].scheda) cedenteScheda = esiti[11].scheda;
       renderTutto();
       if (TENANT) caricaCampioniAzienda();
       stato('');
@@ -1923,6 +1947,373 @@
       }); }).catch(function (err) {
         if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
       });
+  }
+
+  /* ── V6crediti: operativa di due diligence (add-on) ──────────────
+   * Le pratiche si aprono e si verificano dalla console dell'operatore
+   * (che sceglie l'azienda cedente); le aziende vedono le LORO pratiche
+   * in sola lettura e caricano i documenti nelle spedizioni certificate. */
+  function spedizioniConFile(tenant) {
+    var elenco = TENANT ? spedizioniMie : spedizioniRegistro;
+    return elenco.filter(function (s) { return (s.files || []).length && (!tenant || s.tenant === tenant); });
+  }
+  function statoIcona(stato, scaduta) {
+    if (scaduta) return '⏰';
+    return { mancante: '⬜', 'da-richiedere': '📨', caricata: '📎', certificata: '✅' }[stato] || '⬜';
+  }
+  function esitoIcona(esito) {
+    return { ok: '✅', 'da-approfondire': '🔍', bloccante: '⛔' }[esito] || '';
+  }
+  function renderCrediti() {
+    var wrap = $('lista-crediti');
+    var nota = $('nota-crediti');
+    if (!wrap) return;
+    var elenco = TENANT ? creditiMiei : creditiRegistro;
+    if (nota) nota.style.display = elenco.length ? 'none' : 'block';
+    var toggle = $('credito-toggle'), box = $('credito-nuovo');
+    if (toggle) toggle.style.display = TENANT ? 'none' : '';
+    if (box && TENANT) box.style.display = 'none';
+    if (!TENANT) renderCedenteSelect();
+    if (TENANT) renderCedenteBox();
+    var sel = $('credito-tipologia');
+    if (sel && !sel.options.length) {
+      creditiTipologie.forEach(function (t) {
+        var o = document.createElement('option');
+        o.value = t.id;
+        o.textContent = t.nome;
+        sel.appendChild(o);
+      });
+    }
+    wrap.innerHTML = '';
+    elenco.forEach(function (p) { wrap.appendChild(rigaCredito(p)); });
+  }
+  function renderCedenteSelect() {
+    var box = $('box-cedente-crediti');
+    if (!box) return;
+    var sel = $('credito-cedente');
+    if (!sel || sel.options.length) return;
+    aziende.forEach(function (a) {
+      var o = document.createElement('option');
+      o.value = a.partnerId;
+      o.textContent = (a.azienda || a.email || a.partnerId);
+      sel.appendChild(o);
+    });
+  }
+  function renderCedenteBox() {
+    var box = $('box-cedente-crediti');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!cedenteScheda) return;
+    var head = document.createElement('div');
+    head.className = 'riga';
+    head.innerHTML = '<div class="principale"><strong>🏛 Scheda cedente (KYC)</strong>' +
+      '<span class="dettaglio">completezza ' + (cedenteScheda.completezza || 0) + '%' +
+      (cedenteScheda.verificata ? ' · verificata ✅' : ' · da completare (' + (cedenteScheda.mancanti || []).length + ' voci obbligatorie)') +
+      ' — si verifica una volta e vale per tutte le pratiche</span></div>' +
+      '<div class="azioni"><button class="btn mini" type="button">🏛 Apri</button></div>';
+    head.querySelector('button').addEventListener('click', function () { apriChecklistCedente(null, cedenteScheda, false); });
+    box.appendChild(head);
+  }
+  function rigaCredito(p) {
+    var riga = document.createElement('div');
+    riga.className = 'riga';
+    var dettagli = esc(p.codice) + ' · ' + esc(p.tipologia) + (p.sottotipologia ? '/' + esc(p.sottotipologia) : '');
+    dettagli += ' · ' + esc(p.stato) + ' · checklist ' + (p.completezza || 0) + '%';
+    if ((p.mancanti || []).length) dettagli += ' · mancanti: ' + p.mancanti.length;
+    if ((p.bloccanti || []).length) dettagli += ' · ⛔ critiche aperte: ' + p.bloccanti.length;
+    if (p.importi && p.importi.snRiconosciuto != null) dettagli += ' · SN ' + Number(p.importi.snRiconosciuto).toLocaleString('it-IT') + ' €';
+    if (p.reportCid) dettagli += ' · 📄 report ' + esc(p.reportCid);
+    riga.innerHTML =
+      '<div class="principale"><strong>💰 ' + esc(p.etichetta || p.codice) + '</strong>' +
+      '<span class="dettaglio">' + dettagli + '</span>' +
+      (!TENANT && p.azienda ? '<span class="dettaglio">Azienda: ' + esc(p.azienda) + '</span>' : '') +
+      '</div>' +
+      '<div class="azioni" data-credito="' + esc(p.id) + '"></div>';
+    var azioni = riga.querySelector('.azioni');
+    function btn(label, classe, fn) {
+      var b = document.createElement('button');
+      b.className = 'btn mini ' + (classe || '');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      azioni.appendChild(b);
+    }
+    btn('📋 Checklist', '', function () { apriPratica(p); });
+    if (p.reportCid) btn('📄 Report', 'ghost', function () { scaricaReport(p.id, p.codice); });
+    if (!TENANT) {
+      btn('📄 Nuovo report', 'ghost', function () { generaReport(p); });
+      if (p.stato !== 'pronta' && p.stato !== 'scartata') btn('✅ Marca pronta', 'ghost', function () { impostaStatoPratica(p, 'pronta'); });
+      btn('🗑', 'ghost', function () { eliminaPraticaCredito(p); });
+    }
+    return riga;
+  }
+  function fileAssociabili(tenant) {
+    var elenco = [];
+    spedizioniConFile(tenant).forEach(function (s) {
+      (s.files || []).forEach(function (f) {
+        elenco.push({ spedizioneId: s.id, spedizioneNome: s.nome, fileId: f.id, nome: f.nome, sha256: f.sha256, cid: s.cid });
+      });
+    });
+    return elenco;
+  }
+  /* Pannello di scelta del file certificato (una sola volta, condiviso):
+   * scegli la spedizione, poi il file, poi confermi l'associazione. */
+  function scegliFileCertificato(tenant, fatta) {
+    var wrap = $('lista-crediti');
+    var vecchio = $('scegli-file-box');
+    if (vecchio) vecchio.remove();
+    var disp = fileAssociabili(tenant);
+    var fin = document.createElement('div');
+    fin.className = 'modulo';
+    fin.id = 'scegli-file-box';
+    fin.style.borderStyle = 'dashed';
+    if (!disp.length) {
+      fin.innerHTML = '<strong>📎 Nessun file certificato disponibile</strong><p class="vuoto" style="display:block">L\u2019azienda cedente deve prima caricare i documenti in una spedizione certificata (sezione sopra): poi potrai collegarli alla checklist.</p>';
+      wrap.insertBefore(fin, wrap.firstChild);
+      return;
+    }
+    var perSped = {};
+    disp.forEach(function (f) { (perSped[f.spedizioneId] = perSped[f.spedizioneId] || []).push(f); });
+    fin.innerHTML = '<strong>📎 Associa un documento certificato</strong>' +
+      '<label style="flex:2 1 220px">Spedizione <select id="scegli-sped">' +
+      Object.keys(perSped).map(function (id) { return '<option value="' + esc(id) + '">' + esc(perSped[id][0].spedizioneNome || id) + (perSped[id][0].cid ? ' (' + esc(perSped[id][0].cid) + ')' : '') + '</option>'; }).join('') +
+      '</select></label>' +
+      '<label style="flex:2 1 220px">File <select id="scegli-file"></select></label>' +
+      '<button class="btn mini" id="scegli-conferma" type="button">✅ Associa</button>' +
+      '<button class="btn mini ghost" id="scegli-annulla" type="button">Annulla</button>';
+    wrap.insertBefore(fin, wrap.firstChild);
+    var selS = fin.querySelector('#scegli-sped'), selF = fin.querySelector('#scegli-file');
+    function riempiFile() {
+      selF.innerHTML = (perSped[selS.value] || []).map(function (f) { return '<option value="' + esc(f.fileId) + '">' + esc(f.nome) + '</option>'; }).join('');
+    }
+    riempiFile();
+    selS.addEventListener('change', riempiFile);
+    fin.querySelector('#scegli-annulla').addEventListener('click', function () { fin.remove(); });
+    fin.querySelector('#scegli-conferma').addEventListener('click', function () {
+      var f = (perSped[selS.value] || []).find(function (x) { return x.fileId === selF.value; });
+      fin.remove();
+      if (f) fatta({ spedizioneId: f.spedizioneId, fileId: f.fileId, nome: f.nome });
+    });
+  }
+  function azioniVoce(azioni, opts) {
+    function btn(label, classe, fn) {
+      var b = document.createElement('button');
+      b.className = 'btn mini ' + (classe || '');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      azioni.appendChild(b);
+    }
+    btn('🔗 Associa file', '', function () { scegliFileCertificato(opts.tenant, function (ref) { opts.fatta('associa', ref); }); });
+    if (opts.multipla && (opts.files || []).length) {
+      btn('➖ Rimuovi ultimo', 'ghost', function () {
+        var u = opts.files[opts.files.length - 1];
+        opts.fatta('rimuovi', { fileId: u.fileId, spedizioneId: u.spedizioneId });
+      });
+    }
+    btn('📨 Da richiedere', 'ghost', function () { opts.fatta('voce', { stato: 'da-richiedere' }); });
+    btn('✅ Ok', 'ghost', function () { opts.fatta('voce', { esito: 'ok' }); });
+    btn('🔍 Da approfondire', 'ghost', function () { opts.fatta('voce', { esito: 'da-approfondire' }); });
+    btn('⛔ Bloccante', 'ghost', function () { opts.fatta('voce', { esito: 'bloccante' }); });
+    btn('📝', 'ghost', function () {
+      var nota = window.prompt('Nota sulla voce:');
+      if (nota !== null) opts.fatta('voce', { note: nota });
+    });
+  }
+  function rigaVoce(item, voce, azioniOn, tenant, fatta) {
+    var riga = document.createElement('div');
+    riga.className = 'riga';
+    var files = (voce.files || []).map(function (f) { return esc(f.nome) + (f.cid ? ' (' + esc(f.cid) + ')' : ''); }).join(', ');
+    var dettagli = (item.obbligatoria ? 'obbligatoria' : 'facoltativa') + (item.critica ? ' · CRITICA' : '')
+      + (item.validitaGiorni ? ' · scade in ' + item.validitaGiorni + ' giorni' : '')
+      + ' · ' + statoIcona(voce.stato, voce.scaduta) + ' ' + voce.stato
+      + (voce.esito ? ' · ' + esitoIcona(voce.esito) + ' ' + voce.esito : '')
+      + (files ? ' · 📎 ' + files : '')
+      + (voce.note ? ' · ' + esc(voce.note) : '');
+    riga.innerHTML = '<div class="principale"><strong>' + statoIcona(voce.stato, voce.scaduta) + ' ' + esc(item.titolo) + '</strong>' +
+      '<span class="dettaglio">' + dettagli + '</span></div>' +
+      '<div class="azioni"></div>';
+    if (azioniOn && fatta) {
+      azioniVoce(riga.querySelector('.azioni'), {
+        tenant: tenant,
+        multipla: item.multipla,
+        files: voce.files,
+        fatta: fatta
+      });
+    }
+    return riga;
+  }
+  function apriPratica(p) {
+    var wrap = $('lista-crediti');
+    var vecchio = $('checklist-box');
+    if (vecchio) vecchio.remove();
+    var item = document.createElement('div');
+    item.className = 'modulo';
+    item.id = 'checklist-box';
+    item.innerHTML = '<strong>📋 ' + esc(p.etichetta) + ' (' + esc(p.codice) + ') — ' + esc(p.tipologia) + (p.sottotipologia ? '/' + esc(p.sottotipologia) : '') + ' · ' + esc(p.stato) + ' · checklist ' + (p.completezza || 0) + '%</strong>' +
+      (!TENANT ? ' <button class="btn mini ghost" id="kyc-cedente" type="button">🏛 KYC cedente</button>' : '') +
+      '<div id="checklist-voci"></div>' +
+      '<div style="margin-top:8px"><button class="btn mini ghost" id="checklist-chiudi" type="button">Chiudi</button></div>';
+    wrap.insertBefore(item, wrap.firstChild);
+    item.querySelector('#checklist-chiudi').addEventListener('click', function () { item.remove(); });
+    var kycBtn = item.querySelector('#kyc-cedente');
+    if (kycBtn) kycBtn.addEventListener('click', function () { apriCedente(p.tenant); });
+    var vociWrap = item.querySelector('#checklist-voci');
+    (p.voci || []).forEach(function (voce) {
+      var riga = rigaVoce(voce, voce, !TENANT, p.tenant, function (azione, payload) {
+        salvaVocePratica(p, voce.codice, azione, payload);
+      });
+      vociWrap.appendChild(riga);
+    });
+  }
+  /* Scheda cedente (KYC): per l'operatore su qualunque cedente (?tenant=),
+   * per l'azienda la sua, in sola lettura. */
+  function apriCedente(tenant) {
+    var url = '/api/app/gestione/crediti-cedente' + (tenant ? '?tenant=' + encodeURIComponent(tenant) : '');
+    richiedi(url).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Scheda non disponibile');
+      apriChecklistCedente(tenant, data.scheda, !TENANT);
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  }
+  function apriChecklistCedente(tenant, scheda, azioniOn) {
+    var wrap = $('lista-crediti');
+    var vecchio = $('checklist-box');
+    if (vecchio) vecchio.remove();
+    var item = document.createElement('div');
+    item.className = 'modulo';
+    item.id = 'checklist-box';
+    item.innerHTML = '<strong>🏛 Scheda cedente (KYC)' + (tenant ? ' — ' + esc(tenant) : '') + '</strong>' +
+      '<span class="dettaglio"> · completezza ' + (scheda.completezza || 0) + '%' + (scheda.verificata ? ' · verificata ✅' : '') + '</span>' +
+      '<div id="checklist-voci"></div>' +
+      '<div style="margin-top:8px"><button class="btn mini ghost" id="checklist-chiudi" type="button">Chiudi</button></div>';
+    wrap.insertBefore(item, wrap.firstChild);
+    item.querySelector('#checklist-chiudi').addEventListener('click', function () { item.remove(); });
+    var vociWrap = item.querySelector('#checklist-voci');
+    (scheda.voci || []).forEach(function (voce) {
+      var riga = rigaVoce(voce, voce, azioniOn, tenant, function (azione, payload) {
+        salvaVoceCedente(tenant, voce.codice, azione, payload);
+      });
+      vociWrap.appendChild(riga);
+    });
+  }
+  function salvaVoceCedente(tenant, codice, azione, payload) {
+    var corpo = azione === 'voce' ? payload : (payload || {});
+    corpo.tenant = tenant;
+    richiedi('/api/app/gestione/crediti-cedente/' + encodeURIComponent(codice), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo)
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Azione non riuscita');
+      stato('✅ Scheda cedente aggiornata.');
+      if (!tenant) cedenteScheda = data.scheda;
+      renderCrediti();
+      apriCedente(tenant);
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  }
+  function salvaVocePratica(p, codice, azione, payload) {
+    var url = '/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/voci/' + encodeURIComponent(codice) + (azione === 'associa' ? '/associa' : azione === 'rimuovi' ? '/rimuovi' : '');
+    richiedi(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Azione non riuscita');
+      stato('✅ Voce aggiornata.');
+      if (data.pratica) {
+        creditiMiei = creditiMiei.map(function (x) { return x.id === data.pratica.id ? data.pratica : x; });
+        creditiRegistro = creditiRegistro.map(function (x) { return x.id === data.pratica.id ? data.pratica : x; });
+      }
+      renderCrediti();
+      apriPratica(data.pratica || p);
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  }
+  $('credito-toggle').addEventListener('click', function () {
+    var box = $('credito-nuovo');
+    box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+  });
+  $('credito-crea').addEventListener('click', function () {
+    var etichetta = $('credito-etichetta').value.trim();
+    if (!etichetta) { stato('❌ Dai un nome alla pratica (es. "Superbonus Rossi")', true); return; }
+    var cedenteSel = $('credito-cedente');
+    if (cedenteSel && !cedenteSel.value) { stato('❌ Scegli l\u2019azienda cedente', true); return; }
+    richiedi('/api/app/gestione/crediti', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant: cedenteSel ? cedenteSel.value : undefined,
+        tipologia: $('credito-tipologia').value,
+        etichetta: etichetta,
+        multiutenza: $('credito-multiutenza').checked
+      })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Pratica rifiutata');
+      $('credito-etichetta').value = '';
+      $('credito-nuovo').style.display = 'none';
+      stato('💰 Pratica aperta: l\u2019azienda carica i documenti nelle spedizioni, tu li colleghi alla checklist.');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  });
+  function impostaStatoPratica(p, stato) {
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stato: stato })
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Stato non riuscito');
+      stato('💰 Pratica aggiornata: ' + stato + '.');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
+  }
+  function eliminaPraticaCredito(p) {
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id), { method: 'DELETE' })
+      .then(function (res) { return leggiJson(res).then(function (data) {
+        if (!res.ok) throw new Error(data.error || 'Eliminazione non riuscita');
+        stato('🗑 Pratica eliminata.');
+        carica();
+      }); }).catch(function (err) {
+        if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+      });
+  }
+  function scaricaReport(id, codice) {
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(id) + '/report')
+      .then(function (res) {
+        if (!res.ok) throw new Error('Download non riuscito');
+        return res.blob();
+      }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'report-' + (codice || 'credito') + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }).catch(function (err) {
+        if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+      });
+  }
+  function generaReport(p) {
+    stato('⏳ Genero il report di due diligence…');
+    richiedi('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }).then(function (res) { return leggiJson(res).then(function (data) {
+      if (!res.ok) throw new Error(data.error || 'Report non riuscito');
+      stato('📄 Report generato' + (data.reportCid ? ' e certificato ' + data.reportCid : '') + '.');
+      carica();
+    }); }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + msgUmano(err.message), true);
+    });
   }
   function uploadModello(file) {
     if (!file) return;

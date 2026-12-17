@@ -4510,6 +4510,18 @@ function salvaSpedizioni() {
 }
 spedizioniStore.hydrate(persist.leggiJson('v6-sign-spedizioni.json') || []);
 
+/* V6crediti (add-on): pratiche di credito cedibile con checklist documentale
+ * certificata — le voci puntano ai file delle spedizioni certificate (stesso
+ * store, stesso tenant): data certa e verifica pubblica per ogni documento.
+ * La tipologia e' un template (app-crediti.js); la scheda cedente (KYC) e'
+ * condivisa tra le pratiche dell'azienda. */
+const crediti = require('./app-crediti.js');
+const creditiStore = crediti.createCreditiStore({ spedizioni: spedizioniStore });
+function salvaCrediti() {
+  persist.salvaJsonAtomico('v6-sign-crediti.json', creditiStore.serialize());
+}
+creditiStore.hydrate(persist.leggiJson('v6-sign-crediti.json') || {});
+
 /* Professionisti partner e richieste di revisione: persistenza durabile
  * (il registro dell'azienda non si svuota a ogni riavvio). */
 const professionistiStore = invite.createProfessionistiStore();
@@ -5211,6 +5223,180 @@ async function handleGestioneSpedizioneElimina(req, res, id) {
   salvaSpedizioni();
   audit.append(t.mail, 'spedizione-eliminata', { id });
   return sendJson(res, 200, { ok: true });
+}
+
+/* ---------- V6crediti: operativa di due diligence (add-on) ----------
+ * NON e' un self-service: le pratiche si aprono e si verificano dalla
+ * console dell'operatore V6 (che sceglie l'azienda cedente); le aziende
+ * vedono le LORO pratiche in sola lettura e caricano i documenti nelle
+ * spedizioni certificate (il dataroom sara' il punto di raccolta). La
+ * scheda cedente (KYC) si compila sul tenant del cedente. */
+async function handleGestioneCreditiLista(req, res) {
+  if (!accessOk(req, res)) return;
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const tutte = creditiStore.listaPratiche();
+  return sendJson(res, 200, {
+    ok: true,
+    addon: true,
+    tipologie: creditiStore.tipologie(),
+    miei: tutte.filter((p) => p.tenant === t.tenant),
+    registro: tutte
+  });
+}
+
+async function handleGestioneCreditiCrea(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Scegli l\u2019azienda cedente: la pratica vive sul suo tenant' });
+  const reg = saasRegistrazioni.get(tenant);
+  const esito = creditiStore.creaPratica(Object.assign({}, payload || {}, {
+    tenant,
+    azienda: (reg && reg.azienda) || (payload && payload.azienda) || tenant
+  }));
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-creato', { id: esito.pratica.id, codice: esito.pratica.codice, tipologia: esito.pratica.tipologia, tenant });
+  return sendJson(res, 200, { ok: true, pratica: esito.pratica });
+}
+
+async function handleGestioneCreditoDettaglio(req, res, id) {
+  if (!accessOk(req, res)) return;
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const operatore = !isTenant(req);
+  const vista = creditiStore.listaPratiche(operatore ? null : t.tenant).find((p) => p.id === id);
+  if (!vista) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  return sendJson(res, 200, { ok: true, pratica: vista });
+}
+
+async function handleGestioneCreditoAggiorna(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (payload && payload.stato !== undefined) {
+    const esitoStato = creditiStore.impostaStato(id, null, payload.stato);
+    if (!esitoStato.ok) return sendJson(res, 400, { ok: false, error: esitoStato.error });
+    salvaCrediti();
+    audit.append('operatore', 'credito-stato', { id, stato: payload.stato });
+    return sendJson(res, 200, { ok: true, pratica: esitoStato.pratica });
+  }
+  const esito = creditiStore.aggiornaPratica(id, null, payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  return sendJson(res, 200, { ok: true, pratica: esito.pratica });
+}
+
+async function handleGestioneCreditoVoce(req, res, id, codice, azione) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  let esito;
+  if (azione === 'associa') {
+    esito = creditiStore.associaFile(id, null, codice, { spedizioneId: payload && payload.spedizioneId, fileId: payload && payload.fileId });
+  } else if (azione === 'rimuovi') {
+    esito = creditiStore.rimuoviFile(id, null, codice, { spedizioneId: payload && payload.spedizioneId, fileId: payload && payload.fileId });
+  } else {
+    esito = creditiStore.impostaVoce(id, null, codice, { stato: payload && payload.stato, esito: payload && payload.esito, note: payload && payload.note });
+  }
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', azione === 'associa' ? 'credito-file-associato' : 'credito-voce', { id, codice });
+  return sendJson(res, 200, { ok: true, pratica: esito.pratica });
+}
+
+async function handleGestioneCreditoReport(req, res, id) {
+  if (!accessOk(req, res)) return;
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  if (req.method === 'POST') {
+    if (!soloOperatore(req, res)) return;
+    const recOp = creditiStore.mio(id, null);
+    if (!recOp) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+    const esito = await creditiStore.reportPdf(id, null);
+    if (!esito) return sendJson(res, 404, { ok: false, error: 'Report non disponibile' });
+    const lotto = await registraDepositoLotto({
+      tenant: recOp.tenant,
+      azienda: recOp.azienda,
+      nome: 'Report DD ' + recOp.codice,
+      dichiarati: 1,
+      note: 'Report di due diligence V6crediti della pratica ' + recOp.codice,
+      files: [{ nome: 'report-' + recOp.codice + '.pdf', bytes: esito.pdf }]
+    });
+    if (lotto.ok) {
+      creditiStore.registraReport(id, null, lotto.deposito.cid, esito.manifestHash);
+      salvaCrediti();
+      audit.append('operatore', 'credito-report-certificato', { id, codice: recOp.codice, cid: lotto.deposito.cid });
+      const pdf = await creditiStore.reportPdf(id, null);
+      return sendJson(res, 200, { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportCid: lotto.deposito.cid, reportPdf: pdf ? pdf.pdf.toString('base64') : null });
+    }
+    return sendJson(res, 200, { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: esito.pdf.toString('base64') });
+  }
+  const operatore = !isTenant(req);
+  const rec = creditiStore.mio(id, operatore ? null : t.tenant);
+  if (!rec) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  const pdf = await creditiStore.reportPdf(id, operatore ? null : t.tenant);
+  if (!pdf) return sendJson(res, 404, { ok: false, error: 'Report non disponibile' });
+  return sendPdf(res, pdf.pdf, 'report-' + rec.codice + '.pdf');
+}
+
+async function handleGestioneCreditoElimina(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const ok = creditiStore.eliminaPratica(id, null);
+  if (!ok) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  salvaCrediti();
+  audit.append('operatore', 'credito-eliminato', { id });
+  return sendJson(res, 200, { ok: true });
+}
+
+async function handleGestioneCedenteScheda(req, res) {
+  if (!accessOk(req, res)) return;
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  /* L'operatore puo' leggere la scheda di qualunque cedente (?tenant=...):
+   * serve per compilare il KYC dell'azienda mentre lavora alla pratica. */
+  const u = new URL(req.url, 'http://x');
+  const tenantRichiesto = String(u.searchParams.get('tenant') || '').trim();
+  const tenant = !isTenant(req) && tenantRichiesto ? tenantRichiesto : t.tenant;
+  const esito = creditiStore.schedaCedente(tenant);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  return sendJson(res, 200, { ok: true, scheda: esito.scheda });
+}
+
+async function handleGestioneCedenteVoce(req, res, codice) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Tenant del cedente mancante' });
+  const esito = creditiStore.voceCedente(tenant, codice, payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-cedente-voce', { codice, tenant });
+  return sendJson(res, 200, { ok: true, scheda: esito.scheda });
 }
 
 
@@ -7112,6 +7298,30 @@ const server = http.createServer((req, res) => {
   const spedNuovoFile = /^\/api\/app\/gestione\/spedizioni\/([a-f0-9]{6,40})\/files$/.exec(pathname);
   if (spedNuovoFile && req.method === 'POST') {
     return handleGestioneSpedizioneFile(req, res, spedNuovoFile[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti' && (req.method === 'GET' || req.method === 'POST')) {
+    return (req.method === 'GET' ? handleGestioneCreditiLista(req, res) : handleGestioneCreditiCrea(req, res)).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-cedente' && req.method === 'GET') {
+    return handleGestioneCedenteScheda(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credCedVoce = /^\/api\/app\/gestione\/crediti-cedente\/([a-z0-9-]{3,60})$/.exec(pathname);
+  if (credCedVoce && req.method === 'POST') {
+    return handleGestioneCedenteVoce(req, res, credCedVoce[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credReport = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/report$/.exec(pathname);
+  if (credReport && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneCreditoReport(req, res, credReport[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credVoce = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/voci\/([a-z0-9-]{3,60})(?:\/(associa|rimuovi))?$/.exec(pathname);
+  if (credVoce && req.method === 'POST') {
+    return handleGestioneCreditoVoce(req, res, credVoce[1], credVoce[2], credVoce[3] || 'voce').catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credSingola = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})$/.exec(pathname);
+  if (credSingola && (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE')) {
+    return (req.method === 'GET' ? handleGestioneCreditoDettaglio(req, res, credSingola[1])
+      : req.method === 'DELETE' ? handleGestioneCreditoElimina(req, res, credSingola[1])
+        : handleGestioneCreditoAggiorna(req, res, credSingola[1])).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/le-mie-api' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneLeMieApi(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
