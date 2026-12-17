@@ -580,7 +580,7 @@ async function aggiungiPaginaCertificatoLotto(opts) {
   colHead();
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
-    const righeNome = wrapTesto(String(f.nome || 'file'), (t) => tw(t, 7.4), colW[0] - 10);
+    const righeNome = wrapTesto(L.pulito(String(f.nome || 'file')), (t) => tw(t, 7.4), colW[0] - 10);
     const alto = Math.max(righeNome.length, 4) * 9.5 + 8;
     if (L.y < M + alto) { L.newPage(); colHead(); }
     L.y -= 2;

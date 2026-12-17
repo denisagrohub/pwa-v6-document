@@ -3364,6 +3364,30 @@ const certificatoAsync = (async () => {
   });
   ok(doc2.getPageCount() === 2 && /^V6S-/.test(esito2.cid), 'certificato finale: con revisione e timestamp TSA');
 
+  /* Nomi file con caratteri Unicode invisibili (es. U+200F trovato in un
+   * archivio reale di cedente): il certificato di lotto non deve crashare. */
+  const docLotto = await pdfLib.PDFDocument.create();
+  const esitoLotto = await certificato.aggiungiPaginaCertificatoLotto({
+    doc: docLotto,
+    pdfLib,
+    lotto: {
+      cid: 'V6L-TEST',
+      depositatoAt: '2026-12-17T12:00:00Z',
+      nome: 'Lotto con nome ostile',
+      azienda: 'Cedente Test Srl',
+      dichiarati: 2,
+      note: 'prova',
+      files: [
+        { nome: 'Denuncia Nuovo Lavoro Temp\u200F_BHR.doc', dimensione: 123, sha256: sha },
+        { nome: 'visura-\u4e2d\u6587-emoji\ud83d\udcc4.pdf', dimensione: 456, sha256: sha }
+      ]
+    }
+  });
+  ok(/^V6L-/.test(esitoLotto.cid), 'certificato lotto: numero nel formato V6L');
+  const bytesLotto = Buffer.from(await docLotto.save());
+  ok(bytesLotto.subarray(0, 5).toString() === '%PDF-',
+    'certificato lotto: nomi file con mark Unicode invisibile e glifi assenti non rompono il PDF');
+
   /* TSA qualificata: il flag (env V6_TSA_QUALIFICATA) arriva al certificato
    * che cambia pill e qualificazione; senza flag resta la dicitura cauta. */
   const tsaQ = require('../server/app-tsa.js');
