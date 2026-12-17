@@ -22,6 +22,22 @@ jobs:
         run: node tests/e2e.js
       - name: Test end-to-end firma da V6 Chat
         run: node tests/e2e-firma-chat.js
+      - name: Test end-to-end V6 Attend
+        run: node tests/e2e-attend.js
+      - name: Test end-to-end V6 Attend ingress
+        run: node tests/e2e-attend-ingress.js
+      - name: Test end-to-end V6 Attend SaaS
+        run: node tests/e2e-attend-saas.js
+      - name: Conformità Formanext (V6 Attend)
+        run: node tests/conformita-formanext-attend.js
+      - name: Scenari estremi (V6 Sign)
+        run: node tests/estremi.js
+      - name: Registro delle firme
+        run: node tests/registro-firme.js
+      - name: Scenario Umana Formanext
+        run: node tests/scenario-umana-formanext.js
+      - name: Attestati PDF (V6 Attend)
+        run: node tests/attestati-pdf.js
       - name: Lint server (V6 Sign e V6 Attend)
         run: npm run lint
         working-directory: server
