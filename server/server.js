@@ -5078,6 +5078,38 @@ function tenantSpedizioni(req) {
   return { tenant: reg ? reg.partnerId : 'email:' + mail, azienda: reg ? reg.azienda : 'V6 Impresa', mail };
 }
 
+/* Nome dell'azienda per un tenant: registro cedenti (aziende inserite a mano
+ * dall'operatore), poi registrazione SaaS, poi il tenant stesso. */
+function nomeAziendaTenant(tenant) {
+  const t = String(tenant || '');
+  const ced = creditiStore.nomeCedente(t);
+  if (ced && ced !== t) return ced;
+  const reg = saasRegistrazioni.list().find((r) => r.partnerId === t);
+  if (reg && reg.azienda) return reg.azienda;
+  return t;
+}
+
+/* L'operatore puo' lavorare "per conto di" un cedente (finche' non c'e' il
+ * dataroom carica lui la documentazione dell'azienda): per la creazione il
+ * tenant arriva nel payload, per i passi successivi si ricava dalla
+ * spedizione stessa. Un'azienda tenant vede invece solo le sue spedizioni. */
+function tenantSpedizionePer(req, id, payload) {
+  const t = tenantSpedizioni(req);
+  if (!t) return null;
+  if (isTenant(req)) return t;
+  const richiesto = String((payload && payload.tenant) || '').trim();
+  if (richiesto && richiesto !== t.tenant) {
+    return { tenant: richiesto, azienda: nomeAziendaTenant(richiesto), mail: t.mail };
+  }
+  if (id) {
+    const rec = spedizioniStore.lista().find((x) => x.id === String(id));
+    if (rec && rec.tenant !== t.tenant) {
+      return { tenant: rec.tenant, azienda: rec.azienda || nomeAziendaTenant(rec.tenant), mail: t.mail };
+    }
+  }
+  return t;
+}
+
 async function handleGestioneSpedizioniLista(req, res) {
   if (!accessOk(req, res)) return;
   const t = tenantSpedizioni(req);
@@ -5094,14 +5126,14 @@ async function handleGestioneSpedizioniLista(req, res) {
 
 async function handleGestioneSpedizioneCrea(req, res) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
-  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   let payload;
   try {
     payload = await readJsonBody(req);
   } catch (err) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
+  const t = tenantSpedizionePer(req, null, payload);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const esito = spedizioniStore.crea({
     tenant: t.tenant,
     azienda: t.azienda,
@@ -5118,7 +5150,7 @@ async function handleGestioneSpedizioneCrea(req, res) {
 
 async function handleGestioneSpedizioneFile(req, res, id) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   let payload;
   try {
@@ -5138,7 +5170,7 @@ async function handleGestioneSpedizioneFile(req, res, id) {
 
 async function handleGestioneSpedizioneChunk(req, res, id, fileId, seq) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   let buf;
   try {
@@ -5154,7 +5186,7 @@ async function handleGestioneSpedizioneChunk(req, res, id, fileId, seq) {
 
 async function handleGestioneSpedizioneChiudi(req, res, id) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const esito = await spedizioniStore.chiudi(id, t.tenant);
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
@@ -5167,7 +5199,7 @@ async function handleGestioneSpedizioneChiudi(req, res, id) {
 
 async function handleGestioneSpedizioneImporta(req, res, id) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   let payload;
   try {
@@ -5184,7 +5216,7 @@ async function handleGestioneSpedizioneImporta(req, res, id) {
 
 async function handleGestioneSpedizioneCertificato(req, res, id) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const rec = spedizioniStore.mio(id, t.tenant);
   if (!rec || rec.stato !== 'chiusa') return sendJson(res, 404, { ok: false, error: 'Spedizione non trovata o non ancora chiusa' });
@@ -5195,7 +5227,7 @@ async function handleGestioneSpedizioneCertificato(req, res, id) {
 
 async function handleGestioneSpedizioneFileDl(req, res, id, fileId) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const rec = spedizioniStore.mio(id, t.tenant);
   const f = rec && (rec.files || []).find((x) => x.id === fileId);
@@ -5216,7 +5248,7 @@ async function handleGestioneSpedizioneFileDl(req, res, id, fileId) {
 
 async function handleGestioneSpedizioneElimina(req, res, id) {
   if (!accessOk(req, res)) return;
-  const t = tenantSpedizioni(req);
+  const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const ok = spedizioniStore.elimina(id, t.tenant);
   if (!ok) return sendJson(res, 404, { ok: false, error: 'Spedizione non trovata' });
@@ -5256,10 +5288,9 @@ async function handleGestioneCreditiCrea(req, res) {
   }
   const tenant = String((payload && payload.tenant) || '').trim();
   if (!tenant) return sendJson(res, 400, { ok: false, error: 'Scegli l\u2019azienda cedente: la pratica vive sul suo tenant' });
-  const reg = saasRegistrazioni.get(tenant);
   const esito = creditiStore.creaPratica(Object.assign({}, payload || {}, {
     tenant,
-    azienda: (reg && reg.azienda) || (payload && payload.azienda) || tenant
+    azienda: nomeAziendaTenant(tenant) !== tenant ? nomeAziendaTenant(tenant) : ((payload && payload.azienda) || tenant)
   }));
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
   salvaCrediti();
@@ -5365,6 +5396,37 @@ async function handleGestioneCreditoElimina(req, res, id) {
   salvaCrediti();
   audit.append('operatore', 'credito-eliminato', { id });
   return sendJson(res, 200, { ok: true });
+}
+
+/* Registro dei cedenti: aziende inserite manualmente dall'operatore (finche'
+ * non c'e' il dataroom) + aziende registrate + quelle dedotte dalle pratiche.
+ * L'operatore crea a mano un'azienda con nome ed email: il tenant manuale e'
+ * 'email:<indirizzo>', cosi' quando l'azienda si iscrivera' con quella email
+ * i suoi dati si ricongiungono al profilo registrato. */
+async function handleGestioneCreditiCedenti(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (req.method === 'GET') {
+    const registrate = saasRegistrazioni.list().map((r) => ({ tenant: r.partnerId, azienda: r.azienda, email: r.email || null, manuale: false, registrata: true, createdAt: r.createdAt || 0 }));
+    const viste = new Map();
+    for (const r of registrate) viste.set(r.tenant, r);
+    for (const c of creditiStore.listaCedenti()) {
+      if (!viste.has(c.tenant)) viste.set(c.tenant, c);
+      else { const v = viste.get(c.tenant); if (c.manuale && !v.azienda) v.azienda = c.azienda; }
+    }
+    return sendJson(res, 200, { ok: true, cedenti: Array.from(viste.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = creditiStore.creaCedente(payload || {});
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'cedente-creato', { tenant: esito.cedente.tenant, azienda: esito.cedente.azienda });
+  return sendJson(res, 200, { ok: true, cedente: esito.cedente, creato: esito.creato });
 }
 
 async function handleGestioneCedenteScheda(req, res) {
@@ -6841,6 +6903,7 @@ function serveStatic(req, res) {
   if (urlPath === '/') urlPath = '/index.html';
   if (urlPath === '/myv6sign') urlPath = '/myv6sign.html';
   if (urlPath === '/dashboard') urlPath = '/dashboard.html';
+  if (urlPath === '/crediti') urlPath = '/crediti.html';
   if (urlPath === '/verifica' || urlPath.startsWith('/verifica/')) urlPath = '/verifica.html';
   const filePath = path.normalize(path.join(STATIC_DIR, urlPath));
   if (!filePath.startsWith(STATIC_DIR)) {
@@ -7301,6 +7364,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti' && (req.method === 'GET' || req.method === 'POST')) {
     return (req.method === 'GET' ? handleGestioneCreditiLista(req, res) : handleGestioneCreditiCrea(req, res)).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-cedenti' && (req.method === 'GET' || req.method === 'POST')) {
+    return handleGestioneCreditiCedenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-cedente' && req.method === 'GET') {
     return handleGestioneCedenteScheda(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

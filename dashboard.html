@@ -389,6 +389,13 @@
       </div>
       <div style="margin:8px 0"><button class="btn mini ghost" id="credito-toggle" type="button">💰 Nuova pratica credito</button></div>
       <div id="lista-crediti"></div>
+      <div class="modulo" id="crediti-console-box" style="border-style:dashed;display:none">
+        <div class="principale">
+          <strong>🏛 Console V6crediti</strong>
+          <span class="dettaglio">L'operativa di due diligence (cedenti, spedizioni per conto, pratiche, KYC e report) ora vive in una console dedicata con accesso separato, sempre con la tua identità V6 Sign.</span>
+        </div>
+        <div class="azioni"><a class="btn mini" href="/crediti">💰 Apri V6crediti</a></div>
+      </div>
     </section>
 
     <section class="sezione" id="sec-revisioni">
@@ -1968,13 +1975,25 @@
     var wrap = $('lista-crediti');
     var nota = $('nota-crediti');
     if (!wrap) return;
+    var consoleBox = $('crediti-console-box');
     var elenco = TENANT ? creditiMiei : creditiRegistro;
-    if (nota) nota.style.display = elenco.length ? 'none' : 'block';
+    if (nota) nota.style.display = (elenco.length && TENANT) ? 'none' : 'block';
     var toggle = $('credito-toggle'), box = $('credito-nuovo');
-    if (toggle) toggle.style.display = TENANT ? 'none' : '';
-    if (box && TENANT) box.style.display = 'none';
-    if (!TENANT) renderCedenteSelect();
-    if (TENANT) renderCedenteBox();
+    /* L'operativa di due diligence vive nella console dedicata /crediti:
+     * qui restano la vista azienda in sola lettura e il link alla console. */
+    if (!TENANT) {
+      if (toggle) toggle.style.display = 'none';
+      if (box) box.style.display = 'none';
+      if (consoleBox) consoleBox.style.display = 'flex';
+      var cedBox = $('box-cedente-crediti');
+      if (cedBox) cedBox.innerHTML = '';
+      wrap.innerHTML = '';
+      return;
+    }
+    if (consoleBox) consoleBox.style.display = 'none';
+    if (toggle) toggle.style.display = 'none';
+    if (box) box.style.display = 'none';
+    renderCedenteBox();
     var sel = $('credito-tipologia');
     if (sel && !sel.options.length) {
       creditiTipologie.forEach(function (t) {

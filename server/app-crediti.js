@@ -104,6 +104,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     : null;
   let pratiche = [];
   let schede = [];
+  let cedenti = [];
   let contatore = 0;
 
   function template(tipologia) {
@@ -361,6 +362,46 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return { ok: true, pratica: view(p) };
   }
 
+  /* ── Registro cedenti: aziende inserite manualmente dall'operatore
+   * (finche' non c'e' il dataroom) o ricavate dalle pratiche. Il tenant
+   * manuale e' 'email:<indirizzo>' cosi', quando l'azienda si iscrivera'
+   * con quella email, i dati si ricongiungono al profilo registrato. */
+  function creaCedente(dati) {
+    const nome = pulisci(dati && dati.nome, 120);
+    const mail = pulisci(dati && dati.email, 120).toLowerCase();
+    if (!nome) return { ok: false, error: 'Nome dell\u2019azienda mancante' };
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return { ok: false, error: 'Email dell\u2019azienda non valida (serve per il tenant e per le notifiche)' };
+    const tenant = 'email:' + mail;
+    const esistente = cedenti.find((c) => c.tenant === tenant);
+    if (esistente) {
+      if (esistente.azienda !== nome) { esistente.azienda = nome; }
+      return { ok: true, cedente: Object.assign({}, esistente), creato: false };
+    }
+    const rec = { tenant, azienda: nome, email: mail, createdAt: now() };
+    cedenti.push(rec);
+    scheda(tenant);
+    return { ok: true, cedente: Object.assign({}, rec), creato: true };
+  }
+
+  function listaCedenti() {
+    /* Registro manuale + quelli dedotti dalle pratiche esistenti. */
+    const viste = new Map();
+    for (const c of cedenti) viste.set(c.tenant, { tenant: c.tenant, azienda: c.azienda, email: c.email || null, manuale: true, createdAt: c.createdAt });
+    for (const p of pratiche) {
+      if (!viste.has(p.tenant)) viste.set(p.tenant, { tenant: p.tenant, azienda: p.azienda, email: p.tenant.startsWith('email:') ? p.tenant.slice(6) : null, manuale: false, createdAt: p.createdAt });
+    }
+    return Array.from(viste.values()).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  function cedenteDa(tenant) {
+    return listaCedenti().find((c) => c.tenant === tenant) || null;
+  }
+
+  function nomeCedente(tenant) {
+    const c = cedenteDa(tenant);
+    return c ? c.azienda : tenant;
+  }
+
   /* ── Scheda cedente (KYC, condivisa tra pratiche) ─────── */
 
   function scheda(tenant) {
@@ -544,24 +585,26 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   }
 
   function serialize() {
-    return { pratiche, schede, contatore };
+    return { pratiche, schede, cedenti, contatore };
   }
 
   function hydrate(dati) {
     if (!dati || typeof dati !== 'object') return;
     pratiche = Array.isArray(dati.pratiche) ? dati.pratiche : [];
     schede = Array.isArray(dati.schede) ? dati.schede : [];
+    cedenti = Array.isArray(dati.cedenti) ? dati.cedenti : [];
     contatore = Number(dati.contatore) || 0;
   }
 
   function stats() {
-    return { pratiche: pratiche.length, schede: schede.length, contatore };
+    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, contatore };
   }
 
   return {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
     schedaCedente, voceCedente,
+    creaCedente, listaCedenti, cedenteDa, nomeCedente,
     reportPdf, registraReport, eliminaPratica,
     serialize, hydrate, stats
   };
