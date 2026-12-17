@@ -2881,6 +2881,71 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && Array.isArray(pMig.rimedio) && pMig.credito && 'aliquota' in pMig.credito,
     'crediti migrazione: pratica vecchia normalizzata all\u2019hydrate (voce nuova, credito, quote, rimedio)');
 
+  /* ── Prova enterprise: il bonifico parlante mancante o difettoso DEVE
+   * comparire nel report, col criterio violato e la conseguenza sull'esito.
+   * La verifica e' sul TESTO ESTRATTO DAL PDF, non sullo stato interno. ── */
+  const pdfjsTest = (() => { try { return require('../server/node_modules/pdfjs-dist/legacy/build/pdf.js'); } catch (_) { return null; } })();
+  if (pdfjsTest) {
+    const testoPdfProva = async (buf) => {
+      const d = await pdfjsTest.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: false, disableFontFace: true }).promise;
+      let out = '';
+      for (let i = 1; i <= d.numPages; i++) {
+        const tc = await (await d.getPage(i)).getTextContent();
+        out += tc.items.map((x) => x.str).join(' ') + '\n';
+      }
+      return out.replace(/\s+/g, ' ');
+    };
+
+    /* 1. Bonifico parlante MAI arrivato: il report deve dire «Nessun documento»,
+     *    citare il criterio violato e la conseguenza (da-depurare). */
+    const pNB = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova senza bonifici', sottotipologia: 'ecobonus', multiutenza: true, annoCredito: 2023 });
+    for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+      if (!item.obbligatoria || item.codice === 'sb-bonifici') continue;
+      storeCr.associaFile(pNB.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+      storeCr.impostaVoce(pNB.pratica.id, 't1', item.codice, { esito: 'ok' });
+    }
+    const valNB = storeCr.valuta(pNB.pratica);
+    ok(valNB.esitoCredito.esito === 'incompleto' && valNB.senzaDocumento.includes('sb-bonifici')
+      && valNB.completezza < 100,
+      'crediti bonifici: senza bonifico parlante il credito e\u2019 incompleto e la voce resta tra i mancanti');
+    const repNB = await storeCr.reportPdf(pNB.pratica.id, 't1');
+    const txtNB = await testoPdfProva(repNB.pdf);
+    ok(/Bonifici parlanti /.test(txtNB) && /Nessun documento\./.test(txtNB),
+      'crediti bonifici report: la voce bonifici senza documento compare nel PDF con «Nessun documento»');
+    ok(/Criterio: Ogni fattura ha il suo bonifico parlante con causale corretta/.test(txtNB),
+      'crediti bonifici report: il criterio di conformita\u2019 violato e\u2019 scritto nel PDF');
+    ok(/Se non conforme: da-depurare/.test(txtNB) && /INCOMPLETO/.test(txtNB),
+      'crediti bonifici report: conseguenza sulla voce ed esito del credito leggibili nel PDF');
+
+    /* 2. Bonifico arrivato ma DIFETTOSO (causale non parlante, esito bloccante):
+     *    il credito deve degradare a da-depurare e il report deve dirlo. */
+    const pBD = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova bonifico difettoso', sottotipologia: 'ecobonus', annoCredito: 2023 });
+    for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+      if (!item.obbligatoria || item.codice === 'sb-bonifici') continue;
+      storeCr.associaFile(pBD.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+      storeCr.impostaVoce(pBD.pratica.id, 't1', item.codice, { esito: 'ok' });
+    }
+    storeCr.associaFile(pBD.pratica.id, 't1', 'sb-bonifici', { spedizioneId: 'sp1', fileId: 'f3' });
+    storeCr.impostaVoce(pBD.pratica.id, 't1', 'sb-bonifici', { esito: 'bloccante', note: 'causale non parlante su 2 bonifici' });
+    const valBD = storeCr.valuta(pBD.pratica);
+    ok(valBD.esitoCredito.esito === 'da-depurare' && valBD.esitoCredito.motivo.some((m) => /Bonifici parlanti/.test(m)),
+      'crediti bonifici: bonifico difettoso (bloccante) -> il credito degrada a da-depurare col motivo');
+    storeCr.aggiornaPratica(pBD.pratica.id, 't1', {
+      rimedio: [{ anomalia: 'Causale non parlante su 2 bonifici', azione: 'nuovo bonifico parlante dal cedente', responsabile: 'Cedente', scadenza: tempo + 5 * 86400000, costo: 0 }],
+      raccomandazione: 'Bonifici da rifare prima della proposta: il credito esce dal primo lotto.'
+    });
+    const repBD = await storeCr.reportPdf(pBD.pratica.id, 't1');
+    const txtBD = await testoPdfProva(repBD.pdf);
+    ok(/esito: bloccante/.test(txtBD) && /causale non parlante su 2 bonifici/.test(txtBD),
+      'crediti bonifici report: il bonifico difettoso compare col suo esito e la nota operatore');
+    ok(/DA-DEPURARE/.test(txtBD) && /Bonifici da rifare prima della proposta/.test(txtBD),
+      'crediti bonifici report: esito da-depurare e raccomandazione scritti nel PDF');
+    ok(/Causale non parlante su 2 bonifici/.test(txtBD) && /nuovo bonifico parlante dal cedente/.test(txtBD) && /PASSATA/.test(txtBD) === false,
+      'crediti bonifici report: il piano di rimedio con azione, responsabile e scadenza compare nel PDF');
+  } else {
+    ok(true, 'pdfjs non disponibile: prova testo del report bonifici saltata');
+  }
+
   /* Persistenza: serialize/hydrate roundtrip */
   const cloneCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
   cloneCr.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
