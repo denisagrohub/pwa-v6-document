@@ -62,7 +62,7 @@ function richiesta(method, percorso, corpo, chiave, raw, intestazioniExtra) {
         const buf = Buffer.concat(parti);
         const testo = buf.toString('utf8');
         let json = {};
-        try { json = JSON.parse(testo); } catch (_) {}
+        try { json = JSON.parse(testo); } catch (_) { /* risposta non JSON: resta {} */ }
         risolvi({ status: res.statusCode, json, testo, buf, tipo: res.headers['content-type'] || '' });
       });
     });
@@ -91,7 +91,7 @@ function firmaValida(segreto, voce) {
   return mac === m[2];
 }
 
-function attendiEvento(evento, quanti, tentativi) {
+function attendiEvento(evento, quanti, _tentativi) {
   return new Promise((risolvi) => {
     let n = 0;
     const tick = () => {
@@ -203,6 +203,6 @@ const CSV_PRESENZE = [
   process.exit(failures ? 1 : 0);
 })().catch((e) => {
   console.error('Conformita errore: ' + (e && e.stack || e));
-  try { figlio.kill(); } catch (_) {}
+  try { figlio.kill(); } catch (_) { /* gia' terminato */ }
   process.exit(1);
 });

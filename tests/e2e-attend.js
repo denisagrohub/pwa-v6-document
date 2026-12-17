@@ -177,7 +177,6 @@ function aspetta(cond, timeoutMs, passoMs) {
 (async () => {
   await new Promise((r) => hook.listen(HOOK_PORT, r));
   await new Promise((r) => srv.server.listen(PORT, r));
-  const B = 'http://127.0.0.1:' + PORT;
   const HOOK_URL = 'http://127.0.0.1:' + HOOK_PORT + '/hook';
 
   console.log('\n[1] health e autenticazione');
