@@ -4765,6 +4765,159 @@ async function handleSaasDepositoCertificato(req, res, id) {
   return sendPdf(res, pdf, 'certificato-' + rec.cid + '.pdf');
 }
 
+/* ---------- Spedizioni certificate via API (add-on) ----------
+ * Le stesse spedizioni della dashboard aziendale (stesso store, stessi
+ * limiti, stesso tenant = partnerId) aperte ai prodotti esterni con la
+ * chiave API SaaS: la pratica pesante (es. crediti Superbonus) viene
+ * caricata a chunk e certificata all'arrivo PRIMA dell'analisi. */
+function spedizioneWebhook(reg, rec) {
+  if (!reg || !reg.callbackUrl || !rec) return;
+  saasWebhookQueue.accoda({
+    url: reg.callbackUrl,
+    body: JSON.stringify({
+      event: 'spedizione.chiusa',
+      spedizione: {
+        id: rec.id,
+        cid: rec.cid,
+        nome: rec.nome,
+        fileCount: Array.isArray(rec.files) ? rec.files.length : 0,
+        manifestHash: rec.manifestHash,
+        chiusaAt: rec.chiusaAt,
+        tsa: rec.tsa ? { ok: rec.tsa.ok === true, at: rec.tsa.at || null, tsaUrl: rec.tsa.tsaUrl || null } : null
+      },
+      timestamp: new Date().toISOString()
+    }),
+    secret: reg.webhookSecret,
+    evento: 'spedizione.chiusa',
+    envelopeId: rec.id
+  });
+}
+
+async function handleSaasSpedizioniLista(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  return sendJson(res, 200, {
+    ok: true,
+    addon: true,
+    limiti: { fileMax: spedizioni.FILE_MAX, fileByteMax: spedizioni.FILE_BYTE_MAX, totByteMax: spedizioni.TOT_BYTE_MAX, chunk: spedizioni.CHUNK, importByteMax: spedizioni.IMPORT_BYTE_MAX },
+    spedizioni: spedizioniStore.lista(auth.partnerId)
+  });
+}
+
+async function handleSaasSpedizioneCrea(req, res) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = spedizioniStore.crea({
+    tenant: auth.partnerId,
+    azienda: auth.azienda || auth.partnerId,
+    nome: payload && payload.nome,
+    dichiarati: payload && payload.dichiarati,
+    note: payload && payload.note,
+    conservazione: !!(payload && payload.conservazione)
+  });
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaSpedizioni();
+  audit.append(auth.partnerId, 'spedizione-creata', { id: esito.spedizione.id, nome: esito.spedizione.nome, via: 'api' });
+  return sendJson(res, 200, { ok: true, spedizione: spedizioniStore.lista(auth.partnerId)[0] || null });
+}
+
+async function handleSaasSpedizioneDettaglio(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const vista = spedizioniStore.lista(auth.partnerId).find((s) => s.id === id);
+  if (!vista) return sendJson(res, 404, { ok: false, error: 'Spedizione non trovata' });
+  return sendJson(res, 200, { ok: true, spedizione: vista });
+}
+
+async function handleSaasSpedizioneFile(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const esito = spedizioniStore.registraFile(id, auth.partnerId, {
+    nome: payload && payload.nome,
+    dimensione: payload && payload.dimensione,
+    chunkTotal: payload && payload.chunkTotal
+  });
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaSpedizioni();
+  return sendJson(res, 200, { ok: true, file: { id: esito.file.id, nome: esito.file.nome, chunkTotal: esito.file.chunkTotal, chunkSize: esito.file.chunkSize } });
+}
+
+async function handleSaasSpedizioneChunk(req, res, id, fileId, seq) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  let buf;
+  try {
+    buf = await readBufferBody(req, spedizioni.CHUNK + 65536);
+  } catch (err) {
+    return sendJson(res, 413, { ok: false, error: err.message });
+  }
+  const esito = spedizioniStore.chunk(id, fileId, auth.partnerId, Number(seq), buf);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaSpedizioni();
+  return sendJson(res, 200, { ok: true, ricevuti: esito.ricevuti, chunkTotal: esito.chunkTotal });
+}
+
+async function handleSaasSpedizioneChiudi(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const esito = await spedizioniStore.chiudi(id, auth.partnerId);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  const tsa = await spedizioniStore.ancoraTsa(id, auth.partnerId);
+  salvaSpedizioni();
+  audit.append(auth.partnerId, 'spedizione-chiusa', { cid: esito.spedizione.cid, fileCount: esito.spedizione.files.length, manifestHash: esito.spedizione.manifestHash, via: 'api' });
+  const reg = saasRegistrazioni.get(auth.partnerId);
+  spedizioneWebhook(reg, esito.spedizione);
+  const pdf = await spedizioniStore.certificato(id, auth.partnerId);
+  return sendJson(res, 200, {
+    ok: true,
+    spedizione: spedizioniStore.lista(auth.partnerId).find((s) => s.id === id) || null,
+    tsa: tsa && tsa.tsa ? tsa.tsa : null,
+    certificato: pdf ? pdf.toString('base64') : null
+  });
+}
+
+async function handleSaasSpedizioneCertificato(req, res, id) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const rec = spedizioniStore.mio(id, auth.partnerId);
+  if (!rec || rec.stato !== 'chiusa') return sendJson(res, 404, { ok: false, error: 'Spedizione non trovata o non ancora chiusa' });
+  const pdf = await spedizioniStore.certificato(id, auth.partnerId);
+  if (!pdf) return sendJson(res, 404, { ok: false, error: 'Certificato non disponibile' });
+  return sendPdf(res, pdf, 'certificato-' + rec.cid + '.pdf');
+}
+
+async function handleSaasSpedizioneFileDl(req, res, id, fileId) {
+  const auth = saasAuthOk(req, res);
+  if (!auth) return;
+  const rec = spedizioniStore.mio(id, auth.partnerId);
+  const f = rec && (rec.files || []).find((x) => x.id === fileId);
+  if (!rec || !f || !f.sha256) return sendJson(res, 404, { ok: false, error: 'File non trovato' });
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Length': f.dimensione,
+    'Content-Disposition': 'attachment; filename="' + String(f.nome).replace(/[^ -~]/g, '_').replace(/"/g, '') + '"',
+    'Cache-Control': 'no-store'
+  });
+  const esito = await spedizioniStore.scaricaFile(id, fileId, auth.partnerId, (buf) => res.write(buf));
+  if (!esito.ok) {
+    try { res.end(); } catch (_) { /* ignora */ }
+    return;
+  }
+  res.end();
+}
+
 /* Verifica pubblica del certificato (il numero di certificato e' la
  * capability): per i depositi cerca nel registro depositi, per le firme nel
  * registro dei certificati rilasciati. Risponde senza segreti (niente token
@@ -7081,6 +7234,35 @@ const server = http.createServer((req, res) => {
   const saasDepCert = /^\/api\/saas\/v1\/depositi\/([a-f0-9]{6,40})\/certificato$/.exec(pathname);
   if (saasDepCert && req.method === 'GET') {
     return handleSaasDepositoCertificato(req, res, saasDepCert[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'GET' && pathname === '/api/saas/v1/spedizioni') {
+    return handleSaasSpedizioniLista(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (req.method === 'POST' && pathname === '/api/saas/v1/spedizioni') {
+    return handleSaasSpedizioneCrea(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasSped = /^\/api\/saas\/v1\/spedizioni\/([a-f0-9]{6,40})$/.exec(pathname);
+  if (saasSped && req.method === 'GET') {
+    return handleSaasSpedizioneDettaglio(req, res, saasSped[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasSpedFile = /^\/api\/saas\/v1\/spedizioni\/([a-f0-9]{6,40})\/files$/.exec(pathname);
+  if (saasSpedFile && req.method === 'POST') {
+    return handleSaasSpedizioneFile(req, res, saasSpedFile[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasSpedChunk = /^\/api\/saas\/v1\/spedizioni\/([a-f0-9]{6,40})\/files\/([a-f0-9]{6,40})\/(\d{1,5})$/.exec(pathname);
+  if (saasSpedChunk && req.method === 'POST') {
+    return handleSaasSpedizioneChunk(req, res, saasSpedChunk[1], saasSpedChunk[2], saasSpedChunk[3]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasSpedFdl = /^\/api\/saas\/v1\/spedizioni\/([a-f0-9]{6,40})\/files\/([a-f0-9]{6,40})$/.exec(pathname);
+  if (saasSpedFdl && req.method === 'GET') {
+    return handleSaasSpedizioneFileDl(req, res, saasSpedFdl[1], saasSpedFdl[2]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const saasSpedAzioni = /^\/api\/saas\/v1\/spedizioni\/([a-f0-9]{6,40})\/(chiudi|certificato)$/.exec(pathname);
+  if (saasSpedAzioni && req.method === 'POST') {
+    return handleSaasSpedizioneChiudi(req, res, saasSpedAzioni[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (saasSpedAzioni && req.method === 'GET') {
+    return handleSaasSpedizioneCertificato(req, res, saasSpedAzioni[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === 'POST' && pathname === '/api/app/gestione/revoca-sessioni') {
     return handleRevocaSessioni(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
