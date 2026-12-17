@@ -5608,6 +5608,37 @@ async function handleGestioneCedenteScheda(req, res) {
   return sendJson(res, 200, { ok: true, scheda: esito.scheda });
 }
 
+/* Conferma in batch delle proposte: tutte le voci con documento certificato
+ * e nessun esito passano a "ok" in un colpo solo (KYC del cedente o checklist
+ * di una pratica). */
+async function handleGestioneCedenteConferma(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Tenant del cedente mancante' });
+  const esito = creditiStore.confermaTuttoCedente(tenant);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-cedente-conferma', { tenant, confermate: esito.confermate });
+  return sendJson(res, 200, { ok: true, confermate: esito.confermate, scheda: esito.scheda });
+}
+
+async function handleGestionePraticaConferma(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const esito = creditiStore.confermaTuttoPratica(id, null);
+  if (!esito.ok) return sendJson(res, 404, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-pratica-conferma', { id, confermate: esito.confermate });
+  return sendJson(res, 200, { ok: true, confermate: esito.confermate, pratica: esito.pratica });
+}
+
 async function handleGestioneCedenteVoce(req, res, codice) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -7569,6 +7600,13 @@ const server = http.createServer((req, res) => {
   const credReport = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/report$/.exec(pathname);
   if (credReport && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneCreditoReport(req, res, credReport[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credConferma = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/conferma$/.exec(pathname);
+  if (credConferma && req.method === 'POST') {
+    return handleGestionePraticaConferma(req, res, credConferma[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-cedenti/conferma' && req.method === 'POST') {
+    return handleGestioneCedenteConferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credVoce = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/voci\/([a-z0-9-]{3,60})(?:\/(associa|rimuovi))?$/.exec(pathname);
   if (credVoce && req.method === 'POST') {
