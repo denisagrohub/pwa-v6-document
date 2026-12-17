@@ -3204,6 +3204,35 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
   ok(o3.ok === false && /Formato/.test(o3.error),
     'verifica doc: formato non supportato rifiutato senza chiamate di rete');
 
+  /* Proxy: la richiesta https parte dentro il tunnel CONNECT al proxy. */
+  let tunnel = null;
+  const httpFinto = { request: (opts) => {
+    tunnel = { host: opts.host, port: opts.port, path: opts.path, metodo: opts.method };
+    const conn = {
+      on: (ev, fn) => {
+        if (ev === 'connect') setImmediate(() => fn({ statusCode: 200 }, { on: () => null, destroy: () => null }));
+      },
+      end: () => null,
+      destroy: () => null
+    };
+    return conn;
+  } };
+  const httpsAttr = { request: (opts, cb) => {
+    attrRichiesta = opts;
+    return httpsFinto({ pages: [{ markdown: 'via proxy' }] }).request(opts, cb);
+  } };
+  let attrRichiesta = null;
+  const clientProxy = vd.creaClientOcr({ apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsAttr, httpMod: httpFinto, proxy: 'http://proxy-finta:3128' });
+  const o4 = await clientProxy.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(o4.ok === true && o4.testo === 'via proxy' && tunnel && tunnel.metodo === 'CONNECT'
+    && tunnel.host === 'proxy-finta' && tunnel.port === 3128 && tunnel.path === 'ocr.test:443'
+    && attrRichiesta.socket && attrRichiesta.hostname === 'ocr.test',
+    'verifica doc: con proxy la richiesta https viaggia nel tunnel CONNECT verso il proxy');
+  const clientNoProxy = vd.creaClientOcr({ apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'diretta' }] }), proxy: null });
+  const o5 = await clientNoProxy.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(o5.ok === true && o5.testo === 'diretta',
+    'verifica doc: proxy esplicitamente nullo -> richiesta diretta (comportamento test)');
+
   ok(vd.sceglieFonte('chiave-salvata', 'chiave-env', false).chiave === 'chiave-salvata'
     && vd.sceglieFonte('chiave-salvata', 'chiave-env', false).fonte === 'dashboard',
     'verifica doc: la chiave salvata dalle impostazioni precede quella d\u2019ambiente');
