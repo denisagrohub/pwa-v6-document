@@ -5289,6 +5289,22 @@ async function handleGestioneCreditiLista(req, res) {
  * restituita: lo stato dice solo se c'e' e da dove viene) e ha la precedenza
  * sulla variabile d'ambiente; con essa il contatore delle pagine processate,
  * base per le soglie di consumo del piano. */
+/* Vista portafoglio per cedente: crediti aggregati per esito (5 livelli)
+ * con importi nominale/cedibile e lotti pronti per la proposta
+ * all'acquirente. L'operatore puo' leggere il portafoglio di qualunque
+ * cedente (?tenant=...); l'azienda vede solo il suo. */
+async function handleGestioneCreditiPortafoglio(req, res) {
+  if (!accessOk(req, res)) return;
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const u = new URL(req.url, 'http://x');
+  const tenantRichiesto = String(u.searchParams.get('tenant') || '').trim();
+  const tenant = !isTenant(req) && tenantRichiesto ? tenantRichiesto : t.tenant;
+  const esito = creditiStore.portafoglio(tenant);
+  if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  return sendJson(res, 200, esito);
+}
+
 async function handleGestioneCreditiImpostazioni(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -5377,6 +5393,14 @@ async function handleGestioneCreditoAggiorna(req, res, id) {
   }
   const esito = creditiStore.aggiornaPratica(id, null, payload || {});
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+  if (payload && payload.esitoOverride !== undefined) {
+    audit.append('operatore', 'credito-esito-override', {
+      id,
+      esito: esito.pratica.esitoCredito.esito,
+      derivato: esito.pratica.esitoCredito.derivato,
+      motivo: esito.pratica.motivoOverride || null
+    });
+  }
   salvaCrediti();
   return sendJson(res, 200, { ok: true, pratica: esito.pratica });
 }
@@ -7596,6 +7620,9 @@ const server = http.createServer((req, res) => {
   const credCedVoce = /^\/api\/app\/gestione\/crediti-cedente\/([a-z0-9-]{3,60})$/.exec(pathname);
   if (credCedVoce && req.method === 'POST') {
     return handleGestioneCedenteVoce(req, res, credCedVoce[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-portafoglio' && req.method === 'GET') {
+    return handleGestioneCreditiPortafoglio(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credReport = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/report$/.exec(pathname);
   if (credReport && (req.method === 'GET' || req.method === 'POST')) {
