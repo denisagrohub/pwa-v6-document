@@ -178,12 +178,18 @@ function creaClientOcr(opzioni) {
       };
       if (!proxy) return esegui(null);
       const httpMod = (opzioni && opzioni.httpMod) || require('http');
+      /* Credenziali del proxy (user:pass nell'URL): il tunnel CONNECT le
+       * esige nell'intestazione Proxy-Authorization, altrimenti 403. */
+      const intestazioni = { Host: url.hostname + ':' + (url.port || 443) };
+      if (proxy.username) {
+        intestazioni['Proxy-Authorization'] = 'Basic ' + Buffer.from(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)).toString('base64');
+      }
       const conn = httpMod.request({
         host: proxy.hostname,
         port: Number(proxy.port) || 80,
         method: 'CONNECT',
         path: url.hostname + ':' + (url.port || 443),
-        headers: { Host: url.hostname + ':' + (url.port || 443) },
+        headers: intestazioni,
         timeout: 30000
       });
       conn.on('connect', (res, sock) => {

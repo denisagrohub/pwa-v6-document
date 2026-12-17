@@ -3233,6 +3233,18 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
   ok(o5.ok === true && o5.testo === 'diretta',
     'verifica doc: proxy esplicitamente nullo -> richiesta diretta (comportamento test)');
 
+  /* Proxy con credenziali nell'URL: il CONNECT porta Proxy-Authorization. */
+  let tunnelAuth = null;
+  const httpFintoAuth = { request: (opts) => {
+    tunnelAuth = opts;
+    return { on: (ev, fn) => { if (ev === 'connect') setImmediate(() => fn({ statusCode: 200 }, { on: () => null, destroy: () => null })); }, end: () => null, destroy: () => null };
+  } };
+  const clientAuth = vd.creaClientOcr({ apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'con auth' }] }), httpMod: httpFintoAuth, proxy: 'http://utente:segreto%40x@proxy-auth:3128' });
+  const o6 = await clientAuth.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(o6.ok === true && tunnelAuth && tunnelAuth.method === 'CONNECT'
+    && tunnelAuth.headers && tunnelAuth.headers['Proxy-Authorization'] === 'Basic ' + Buffer.from('utente:segreto@x').toString('base64'),
+    'verifica doc: proxy con user:password -> CONNECT con Proxy-Authorization (password url-encoded decodificata)');
+
   ok(vd.sceglieFonte('chiave-salvata', 'chiave-env', false).chiave === 'chiave-salvata'
     && vd.sceglieFonte('chiave-salvata', 'chiave-env', false).fonte === 'dashboard',
     'verifica doc: la chiave salvata dalle impostazioni precede quella d\u2019ambiente');
