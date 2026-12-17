@@ -3,7 +3,7 @@
 import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
 import { contabMonthLabel, contabSettings, contabSuggestCategory, movAdd, movAll, renderMovements } from './contab.js';
-import { hideLoader, loadPdfLib, loadScript, sha256Hex, showLoader, state, status } from './core.js';
+import { $, hideLoader, loadPdfLib, loadScript, sha256Hex, showLoader, state, status } from './core.js';
 
 /* ---------- import XML/CSV, ZIP commercialista, relazione spese, scadenze, consulente fiscale ---------- */
 
@@ -127,12 +127,12 @@ function parseBankCsv(text) {
   }
   const splitLine = (l) => l.split(delim).map((c) => c.trim().replace(/^"|"$/g, ''));
   const rows = lines.map(splitLine);
-  const dateRe = /^\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}$|^\d{4}-\d{2}-\d{2}$/;
+  const dateRe = /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$|^\d{4}-\d{2}-\d{2}$/;
   const numRe = /^-?\s*(?:\u20ac|eur)?\s*[\d.,]+\s*(?:\u20ac)?$/i;
   const toIso = (s) => {
     let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (m) return s;
-    m = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
+    m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
     if (m) {
       const y = m[3].length === 2 ? '20' + m[3] : m[3];
       return y + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');

@@ -4,16 +4,16 @@ import { renderArchive } from './compilatore.js';
 import { renderContab } from './contab.js';
 import { renderMagazzino } from './magazzino.js';
 import { renderGestione } from './gestione.js';
-import { PROFILE_KEYS, apiBase, applyLogo, extractQuestions, saveSettings, show, state, status } from './core.js';
+import { $, PROFILE_KEYS, apiBase, applyLogo, extractQuestions, saveSettings, show, state, status } from './core.js';
 import { prefillAnalisi, renderProfile } from './profile.js';
 import { dbAll, dbDelete, dbPut } from './db.js';
 
 /* ---------- servizi ---------- */
 
 const PLANES = [
-  { key: 'gestione', title: '\U0001F3E2 Gestione azienda', grid: 'services-grid-gestione' },
-  { key: 'studio', title: '\U0001F9ED Studio & consulenza', grid: 'services-grid-studio' },
-  { key: 'util', title: '\U0001F527 Strumenti', grid: 'services-grid-util' }
+  { key: 'gestione', title: '\u{1F3E2} Gestione azienda', grid: 'services-grid-gestione' },
+  { key: 'studio', title: '\u{1F9ED} Studio & consulenza', grid: 'services-grid-studio' },
+  { key: 'util', title: '\u{1F527} Strumenti', grid: 'services-grid-util' }
 ];
 
 const SERVICES = [

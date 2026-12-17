@@ -47,6 +47,49 @@ export default [
     }
   },
   {
-    ignores: ['**/node_modules/**', 'server/assets/**']
+    files: ['js/**/*.js'],
+    languageOptions: {
+      sourceType: 'module',
+      globals: {
+        document: 'readonly',
+        window: 'readonly',
+        localStorage: 'readonly',
+        sessionStorage: 'readonly',
+        navigator: 'readonly',
+        location: 'readonly',
+        history: 'readonly',
+        alert: 'readonly',
+        confirm: 'readonly',
+        open: 'readonly',
+        getComputedStyle: 'readonly',
+        indexedDB: 'readonly',
+        crypto: 'readonly',
+        performance: 'readonly',
+        Blob: 'readonly',
+        File: 'readonly',
+        Image: 'readonly',
+        atob: 'readonly',
+        btoa: 'readonly',
+        DOMParser: 'readonly',
+        requestAnimationFrame: 'readonly',
+        createImageBitmap: 'readonly',
+        SignaturePad: 'readonly'
+      }
+    }
+  },
+  {
+    files: ['sw.js'],
+    languageOptions: {
+      globals: {
+        self: 'readonly',
+        caches: 'readonly',
+        clients: 'readonly',
+        skipWaiting: 'readonly',
+        location: 'readonly'
+      }
+    }
+  },
+  {
+    ignores: ['**/node_modules/**', 'server/assets/**', 'qrcode-generator.js']
   }
 ];

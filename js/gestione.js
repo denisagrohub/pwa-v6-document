@@ -766,4 +766,4 @@ async function viewFinale(doc, name) {
   }
 }
 
-export { cambioPiano, deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, revisionaModello, setGestTab, uploadModello, viewFinale, viewModello };
+export { cambioPiano, deleteModello, loginGestione, logoutGestione, refreshGestione, renderGestione, revocaPartner, revisionaModello, salvaProfessionista, setGestTab, uploadModello, viewFinale, viewModello };

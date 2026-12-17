@@ -109,7 +109,7 @@ function status(el, text, kind) {
 
 function prettify(name) {
   return String(name)
-    .replace(/[_.\-]+/g, ' ')
+    .replace(/[_.-]+/g, ' ')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/\s+/g, ' ')
     .trim()
@@ -182,7 +182,7 @@ function pdfTextValue(value) {
 }
 
 function prettySignLabel(name) {
-  const raw = String(name || 'Firma').replace(/[_\-\.]+/g, ' ').trim();
+  const raw = String(name || 'Firma').replace(/[_.-]+/g, ' ').trim();
   const spaced = raw.replace(/([a-zà-ù])([A-Z])/g, '$1 $2');
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }

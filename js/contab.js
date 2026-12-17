@@ -4,7 +4,7 @@ import { sanitizePdfText, wrapPdfText } from './analisi.js';
 import { bpNum, fmtEur, fmtNum } from './bp.js';
 import { renderArchive } from './compilatore.js';
 import { contabFiscalClass, renderContabEvents, renderContabFiscal } from './contab-extra.js';
-import { TESSERACT_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
+import { $, TESSERACT_URL, apiBase, bytesToB64, hideLoader, loadPdfLib, loadScript, otsStamp, sendOnce, setLoaderText, sha256Hex, showLoader, state, status, wakeServer } from './core.js';
 import { MOVEMENTS, archiveAdd, archivePut, openDb } from './db.js';
 import { profileGet } from './profile.js';
 
@@ -122,7 +122,7 @@ function parseReceipt(text) {
     if (amts.length) amount = Math.max(...amts);
   }
   let date = null;
-  const md = t.match(/(\d{2})[\/.\-](\d{2})[\/.\-](\d{2,4})/);
+  const md = t.match(/(\d{2})[/.-](\d{2})[/.-](\d{2,4})/);
   if (md) {
     const y = md[3].length === 2 ? '20' + md[3] : md[3];
     const dstr = y + '-' + md[2].padStart(2, '0') + '-' + md[1].padStart(2, '0');
@@ -573,7 +573,6 @@ async function generateContabReport() {
   const doc = await lib.PDFDocument.create();
   const font = await doc.embedFont(lib.StandardFonts.Helvetica);
   const bold = await doc.embedFont(lib.StandardFonts.HelveticaBold);
-  const indigo = lib.rgb(0.263, 0.22, 0.792);
   const indigoDark = lib.rgb(0.192, 0.18, 0.506);
   const gold = lib.rgb(0.831, 0.686, 0.216);
   const dark = lib.rgb(0.12, 0.12, 0.2);
@@ -593,7 +592,7 @@ async function generateContabReport() {
   y = H - 170;
   const v = contabVerdict(res, b);
   need(40);
-  line(v.label.replace(/[\u2705\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/g, '').trim(), M, y, 15, bold, v.label.indexOf('\ud83d\udd34') === 0 ? lib.rgb(0.75, 0.15, 0.15) : v.label.indexOf('\ud83d\udfe1') === 0 ? lib.rgb(0.6, 0.47, 0.09) : indigoDark);
+  line(v.label.replace(/[\u2705\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/gu, '').trim(), M, y, 15, bold, v.label.indexOf('\ud83d\udd34') === 0 ? lib.rgb(0.75, 0.15, 0.15) : v.label.indexOf('\ud83d\udfe1') === 0 ? lib.rgb(0.6, 0.47, 0.09) : indigoDark);
   y -= 16;
   for (const ln of wrapPdfText(sanitizePdfText(v.text), font, 9, W - M * 2)) { line(ln, M, y, 9, font, grey); y -= 12; }
   y -= 8;
@@ -660,7 +659,7 @@ async function generateContabReport() {
   line('Consigli del piano', M, y, 13, bold, indigoDark);
   y -= 18;
   for (const a of contabAdvice(b, res)) {
-    for (const ln of wrapPdfText(sanitizePdfText(a.replace(/[\u2705\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/g, '').trim()), font, 9, W - M * 2 - 10)) {
+    for (const ln of wrapPdfText(sanitizePdfText(a.replace(/[\u2705\ud83d\udfe1\ud83d\udfe2\ud83d\udd34]/gu, '').trim()), font, 9, W - M * 2 - 10)) {
       need(16);
       line('\u2022 ' + ln, M + 4, y, 9, font, dark);
       y -= 12;

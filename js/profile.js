@@ -1,7 +1,7 @@
 /* PWA V6 — Profilo Azienda: anagrafica unica (Data Core) e clienti/fornitori.
    Fonte unica di verità per i dati aziendali; in Fase 3 sarà sincronizzato con Odoo (res.company / res.partner). */
 
-import { coGet, coPut, partAdd, partAll, partDelete, partPut } from './db.js';
+import { coGet, coPut, partAdd, partAll, partDelete } from './db.js';
 import { $, state, status } from './core.js';
 
 const COMPANY_KEY = 'main';

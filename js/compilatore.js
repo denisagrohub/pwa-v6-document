@@ -1,6 +1,6 @@
 /* PWA V6 — PDF Compilatore: domande, firma, invio email, archivio */
 
-import { apiBase, bytesToB64, extractQuestions, extractSignatureTargets, hideLoader, loadSignaturePad, otsStamp, prettySignLabel, saveSettings, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, wakeServer } from './core.js';
+import { $, apiBase, bytesToB64, extractQuestions, extractSignatureTargets, hideLoader, loadSignaturePad, otsStamp, prettySignLabel, saveSettings, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, wakeServer } from './core.js';
 import { archiveAdd, archiveAll, archiveDelete, archivePut, dbAll, dbPut } from './db.js';
 
 /* ---------- archivio compilati ---------- */

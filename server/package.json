@@ -6,7 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "lint": "eslint server.js server-attend.js app-*.js ../tests/*.js"
+    "lint": "eslint server.js server-attend.js app-*.js ../js/*.js ../sw.js ../tests/*.js"
   },
   "engines": {
     "node": ">=18"

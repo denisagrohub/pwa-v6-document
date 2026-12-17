@@ -1,7 +1,7 @@
 /* PWA V6 — Analisi Aziendale (Matrice di Kairos) */
 
 import { renderArchive, stripAccents } from './compilatore.js';
-import { apiBase, bytesToB64, hideLoader, loadPdfLib, otsStamp, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, wakeServer } from './core.js';
+import { $, apiBase, bytesToB64, hideLoader, loadPdfLib, otsStamp, sendOnce, setLoaderText, sha256Hex, show, showLoader, state, status, wakeServer } from './core.js';
 import { archiveAdd, archivePut } from './db.js';
 
 /* ---------- analisi aziendale (Matrice di Kairos) ---------- */
@@ -196,6 +196,7 @@ function sanitizePdfText(text) {
     .replace(/\u2026/g, '...')
     .replace(/\u2192/g, '->')
     .replace(/\u00a0/g, ' ');
+  /* eslint-disable-next-line no-control-regex -- tab e newline sono ammessi volutamente */
   return stripAccents(t).replace(/[^\u0009\u000a\u0020-\u007e\u00a1-\u00ff\u20ac\u20a1\u20a2\u20a3\u20a4\u20a6\u20a7\u20a8\u20a9\u20aa\u20ab\u20ac]/g, '');
 }
 
@@ -226,7 +227,6 @@ async function generateAnalisiReport() {
   const indigo = lib.rgb(0.263, 0.22, 0.792);
   const indigoDark = lib.rgb(0.192, 0.18, 0.506);
   const gold = lib.rgb(0.831, 0.686, 0.216);
-  const tint = (r, g, b) => lib.rgb(0.88 + (r - 0.88) * 0.2, 0.88 + (g - 0.88) * 0.2, 0.88 + (b - 0.88) * 0.2);
 
   let page = doc.addPage([W, H]);
   let y = H;
