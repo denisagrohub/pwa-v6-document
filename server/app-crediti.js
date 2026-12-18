@@ -81,6 +81,7 @@ const PATTERN_FILE = [
   { parole: ['delibera', 'delibere'], voci: ['sb-delibera'], kyc: [] },
   { parole: ['millesimali'], voci: ['sb-millesimali'], kyc: [] },
   { parole: ['riparto'], voci: ['sb-piano-riparto'], kyc: [] },
+  { parole: ['computo', 'computi metrici', 'estimativo'], voci: ['sb-computo-metrico'], kyc: [] },
   { parole: ['sal', 'stato avanzamento'], voci: ['sb-sal'], kyc: [] },
   { parole: ['opzione'], voci: ['sb-opzione-ae'], kyc: [] },
   { parole: ['cessione'], voci: ['sb-contratto-cessione'], kyc: [] },
@@ -98,7 +99,7 @@ const PATTERN_FILE = [
   { parole: ['superbonus comunicazione', 'ricevuta di invio', 'ricevuta di accoglimento', 'ricevuta accoglimento'], voci: ['sb-opzione-ae'], kyc: [] },
   { parole: ['antiriciclaggio'], voci: ['sb-antiriciclaggio'], kyc: [] },
   { parole: ['liquidazione', 'protocollo', 'provvedimento'], voci: ['sb-evidenza-credito', 'sb-titolo-titolarita'], kyc: [] },
-  { parole: ['cassetto fiscale', 'cassetto'], voci: [], kyc: ['kyc-cassetto-fiscale'] },
+  { parole: ['cassetto fiscale', 'cassetto'], voci: ['sb-cassetto-fiscale'], kyc: ['kyc-cassetto-fiscale'] },
   { parole: ['dipendenti', 'organico'], voci: [], kyc: ['kyc-dipendenti'] },
   { parole: ['polizze', 'polizza'], voci: [], kyc: ['kyc-polizze-as'] },
   { parole: ['fideiussione'], voci: ['sb-fideiussione'], kyc: [] },
@@ -149,10 +150,17 @@ function analizzaNome(nome) {
     /* Stessa tipologia in versione ante e post (visura, APE): il nome del
      * file decide quale delle due voci viene proposta per prima. */
     let voci = pat.voci;
+    /* Guardia ante/post: un file che dichiara «ante» (o «pre») nel nome non
+     * puo' coprire la voce «post»: «APE ANTE.pdf.p7m» e' l'ante firmata, non
+     * la post. Il filtro resta solo se lascia almeno una voce. */
+    const postSolo = / post /.test(' ' + n + ' ');
+    const anteSolo = / (pre|ante) /.test(' ' + n + ' ');
+    if (postSolo && pat.voci.some((c) => c.endsWith('-post'))) voci = pat.voci.filter((c) => c.endsWith('-post'));
+    else if (anteSolo && pat.voci.some((c) => !c.endsWith('-post'))) voci = pat.voci.filter((c) => !c.endsWith('-post'));
     if (/( post | postimpegno )/.test(' ' + n + ' ')) {
-      voci = pat.voci.slice().sort((a, b) => (b.endsWith('-post') ? 1 : 0) - (a.endsWith('-post') ? 1 : 0));
+      voci = voci.slice().sort((a, b) => (b.endsWith('-post') ? 1 : 0) - (a.endsWith('-post') ? 1 : 0));
     } else if (/( pre | ante )/.test(' ' + n + ' ')) {
-      voci = pat.voci.slice().sort((a, b) => (a.endsWith('-post') ? 1 : 0) - (b.endsWith('-post') ? 1 : 0));
+      voci = voci.slice().sort((a, b) => (a.endsWith('-post') ? 1 : 0) - (b.endsWith('-post') ? 1 : 0));
     }
     return voci === pat.voci ? pat : Object.assign({}, pat, { voci });
   }
@@ -174,6 +182,30 @@ function nomeSenzaFirma(nome) {
 const CHIUSO_RE = /\.(zip|rar|7z|tgz|gz|p7m|p7m\.pdf)$/i;
 function fileAperto(nome) {
   return !CHIUSO_RE.test(String(nome || ''));
+}
+
+/* Stato della VOCE a sei livelli (specifica report v4): Verificato (esito ok
+ * confermato da un operatore), Arrivato (file presente, esito da confermare),
+ * Parziale (il file copre solo una parte della voce: es. il computo del solo
+ * SAL 3), Difettoso (esito bloccante o da approfondire), Mancante (nessun
+ * documento), Facoltativa (facoltativa non ricevuta). «Valido» per la
+ * presenza: almeno un file APERTO (un .zip/.rar/.p7m da solo non certifica). */
+const PARZIALE_RE = /\b(sal ?[0-9]|parziale|parte ?[0-9]|parz)\b/;
+const DOCUMENTI_SEMPLICI = new Set(['sb-cassetto-fiscale', 'sb-identita-parti', 'sb-visura-pre', 'sb-visura-post', 'sb-ape-ante', 'sb-ape-post', 'iva-visura-catastale', 'i5-visura-camerala']);
+/* Voci dove un file che cita «SAL n» o «parte n» copre solo una parte del
+ * documento dovuto (il computo del solo SAL 3 non e' il computo estimativo). */
+const VOCI_PARZIALI = new Set(['sb-computo-metrico', 'sb-contratti', 'sb-fatture', 'sb-visto-conformita', 'sb-as-tecnica', 'sb-as-fiscale', 'sb-relazione-tecnica']);
+function statoVoceDi(item, v) {
+  const files = (v && v.files) || [];
+  if (!files.length) return { stato: item.obbligatoria ? 'mancante' : 'facoltativa', valido: false, parziale: false };
+  const aperti = files.filter((f) => f.entry || fileAperto(f.nome));
+  const parziale = VOCI_PARZIALI.has(item.codice) && files.some((f) => PARZIALE_RE.test(normaNome(f.nome)));
+  const verificato = v.stato === 'certificata' && v.esito === 'ok' && !v.esitoAuto;
+  const stato = (v.esito === 'bloccante' || v.esito === 'da-approfondire') ? 'difettoso'
+    : verificato ? 'verificato'
+    : parziale ? 'parziale'
+    : 'arrivato';
+  return { stato, valido: aperti.length > 0, parziale: parziale && !verificato };
 }
 
 /* Lettore ZIP minimo (solo librerie Node: zlib per deflate, nessuna
@@ -297,6 +329,7 @@ const TEMPLATES = {
       { codice: 'sb-antiriciclaggio', titolo: 'Documentazione antiriciclaggio (verifica clientela, titolarita\u2019 effettiva, tracciabilita\u2019 pagamenti)', sezione: 'Controlli e tracciabilita\u2019', obbligatoria: true, critica: true },
       { codice: 'sb-sal', titolo: 'SAL (stati avanzamento lavori) con fatture e bonifici collegati', sezione: 'Controlli e tracciabilita\u2019', obbligatoria: false, multipla: true },
       { codice: 'sb-opzione-ae', titolo: 'Comunicazione opzione all\u2019Agenzia delle Entrate (cessione o sconto)', sezione: 'Controlli e tracciabilita\u2019', obbligatoria: true, critica: true },
+      { codice: 'sb-cassetto-fiscale', titolo: 'Estratto del cassetto fiscale del cedente (crediti per anno e stati)', sezione: 'Controlli e tracciabilita\u2019', obbligatoria: true, critica: true },
       { codice: 'sb-contratto-cessione', titolo: 'Contratto di cessione del credito (se presente)', sezione: 'Controlli e tracciabilita\u2019', obbligatoria: false },
       { codice: 'sb-visura-pre', titolo: 'Visura catastale pre-intervento (titolarita\u2019)', sezione: 'Titolarita\u2019 ed evidenza del credito', obbligatoria: true, critica: true },
       { codice: 'sb-visura-post', titolo: 'Visura catastale post-intervento (aggiornamento/voltura)', sezione: 'Titolarita\u2019 ed evidenza del credito', obbligatoria: true, critica: true },
@@ -314,6 +347,7 @@ const TEMPLATES = {
      * (incompleto: documento da recuperare). */
     matrice: {
       'sb-opzione-ae': { famiglia: 'A', criterio: 'Presente con ricevuta e protocollo leggibile; importo e SAL uguali al cassetto', difetto: 'incompleto' },
+      'sb-cassetto-fiscale': { famiglia: 'A', criterio: 'Crediti visibili nel cassetto, non sospesi ne\u2019 bloccati, non gia\u2019 ceduti ne\u2019 utilizzati, importi uguali alle quote dichiarate', difetto: 'da-depurare' },
       'sb-evidenza-credito': { famiglia: 'A', criterio: 'Protocollo/liquidazione AE riconosciuta; credito non ceduto ne\u2019 gia\u2019 utilizzato', difetto: 'da-depurare' },
       'sb-visto-conformita': { famiglia: 'B', criterio: 'Firmato da professionista abilitato, data coerente con la comunicazione di opzione', difetto: 'da-rigenerare' },
       'sb-as-tecnica': { famiglia: 'B', criterio: 'Asseverazione tecnica e ricevuta ENEA trasmesse, requisiti tecnici coerenti con i lavori', difetto: 'da-rigenerare' },
@@ -544,10 +578,10 @@ const MERCATI_DEFAULT = [
 ];
 const ESITO_CREDITO_LABEL = {
   completo: 'Completo: tutte le voci conformi, cedibile subito al prezzo pieno',
-  incompleto: 'Incompleto: un documento esiste ma non e\\u2019 arrivato, o manca un elemento formale recuperabile: cedibile dopo il recupero',
-  'da-rigenerare': 'Da rigenerare: un documento e\\u2019 difettoso, incoerente o scaduto e si puo\\u2019 rifare o integrare',
-  'da-depurare': 'Da depurare: il difetto non si sana subito con le carte, il credito va escluso dal lotto finche\\u2019 non si sana',
-  'non-depurabile': 'Non depurabile: difetto insanabile (gia\\u2019 ceduto, catena interrotta, sequestro): da valutare a parte come NPL'
+  incompleto: 'Incompleto: un documento esiste ma non e\u2019 arrivato, o manca un elemento formale recuperabile: cedibile dopo il recupero',
+  'da-rigenerare': 'Da rigenerare: un documento e\u2019 difettoso, incoerente o scaduto e si puo\u2019 rifare o integrare',
+  'da-depurare': 'Da depurare: il difetto non si sana subito con le carte, il credito va escluso dal lotto finche\u2019 non si sana',
+  'non-depurabile': 'Non depurabile: difetto insanabile (gia\u2019 ceduto, catena interrotta, sequestro): da valutare a parte come NPL'
 };
 /* Stato del credito nel cassetto fiscale (per quota annuale). */
 const STATI_CASSETTO = ['', 'attivo', 'sospeso', 'bloccato', 'ceduto', 'utilizzato'];
@@ -555,11 +589,11 @@ const STATI_CASSETTO = ['', 'attivo', 'sospeso', 'bloccato', 'ceduto', 'utilizza
  * intera, il credito non passa la due diligence dell'acquirente. */
 const FAMIGLIE_DOC = {
   A: 'Opzione e cassetto fiscale',
-  B: 'Visto di conformita\\u2019 e asseverazioni',
+  B: 'Visto di conformita\u2019 e asseverazioni',
   C: 'Titolo abilitativo e riparto',
   D: 'Spese e pagamenti',
   E: 'Immobile e beneficiario',
-  F: 'Soggetto cedente e titolarita\\u2019'
+  F: 'Soggetto cedente e titolarita\u2019'
 };
 /* Stesse misure di pagina del certificato (certificato-pagina.js): il report
  * usa la STESSA grafica, quindi stessi margini. */
@@ -577,7 +611,7 @@ function pulisci(t, max) {
   return String(t === undefined || t === null ? '' : t).trim().slice(0, max || 200);
 }
 
-function createCreditiStore({ clock, spedizioni } = {}) {
+function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
   const now = typeof clock === 'function' ? clock : Date.now;
   const trovaFile = typeof spedizioni === 'object' && spedizioni
     ? (spedizioneId, fileId, tenant) => {
@@ -988,13 +1022,17 @@ function createCreditiStore({ clock, spedizioni } = {}) {
    *   ceduto/utilizzato -> non-depurabile;
    * - rimedio con scadenza passata -> degrada a da-depurare.
    * L'override dell'operatore prevale sempre ed e' riportato come tale. */
-  function esitoDiCredito(p) {
+  function esitoDiCredito(p, stati) {
     const t = template(p.tipologia);
     const motivo = [];
+    /* Motivi di PROCESSO (esito non ancora dato, verifica da completare):
+     * fatti di flusso, non difetti documentali. Nel report vanno in una riga
+     * a parte, non mescolati alle motivazioni documentali. */
+    const motivoProcesso = [];
     let esito = 'completo';
-    const bump = (e, why) => {
+    const bump = (e, why, processo) => {
       if (GRAVITA_CREDITO[e] > GRAVITA_CREDITO[esito]) esito = e;
-      if (why) motivo.push(why);
+      if (why) (processo ? motivoProcesso : motivo).push(why);
     };
     const titoloDi = (codice) => {
       const it = t.checklist.find((c) => c.codice === codice);
@@ -1005,7 +1043,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       const v = p.voci.find((x) => x.codice === item.codice);
       if (v && v.esito === 'ok') continue;
       const mat = matriceDi(t, item.codice);
-      if (!v || !v.esito) bump('incompleto', titoloDi(item.codice) + ': esito non ancora dato dall\u2019operatore');
+      if (!v || !v.esito) bump('incompleto', titoloDi(item.codice) + ': esito non ancora dato dall\u2019operatore', true);
       else if (v.esito === 'da-approfondire') bump(GRAVITA_CREDITO[mat.difetto] > GRAVITA_CREDITO['incompleto'] ? mat.difetto : 'da-rigenerare', titoloDi(item.codice) + ': da approfondire');
       else if (v.esito === 'bloccante') bump(mat.difetto, titoloDi(item.codice) + ': bloccante');
     }
@@ -1050,8 +1088,15 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         motivo.push('Rimedio «' + (r.anomalia || 'anomalia') + '»: scadenza del recupero passata, il credito degrada a da-depurare');
       }
     }
+    /* Regola P1.4: con zero voci confermate dall'operatore il credito non
+     * puo' uscire «completo» (cedibile): scende a incompleto con motivo di
+     * processo esplicito, la raccomandazione diventa «verifica da completare». */
+    if (esito === 'completo' && stati && stati.verificato === 0) {
+      esito = 'incompleto';
+      motivoProcesso.push('nessuna voce confermata da un operatore: verifica da completare');
+    }
     const override = ESITI_CREDITO.includes(p.esitoOverride) ? p.esitoOverride : null;
-    return { esito: override || esito, derivato: esito, override: override, motivo };
+    return { esito: override || esito, derivato: esito, override: override, motivo, motivoProcesso };
   }
 
   /* Importi del credito: dalle quote annuali (l'unita' vendibile) quando ci
@@ -1088,7 +1133,113 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const completezza = attive.length ? Math.round(((attive.length - mancanti.length) / attive.length) * 100) : 100;
     const conArrivo = attive.filter((i) => conDocumento(i.codice)).length;
     const copertura = attive.length ? Math.round((conArrivo / attive.length) * 100) : 100;
-    return { completezza, copertura, mancanti, senzaDocumento, inAttesa, bloccanti, pronta: mancanti.length === 0, esitoCredito: esitoDiCredito(p), importi: importiCredito(p) };
+
+    /* ── Lettura v4: sei stati, due indicatori, copertura dichiarata ── */
+    const titoloDi = (codice) => {
+      const it = t.checklist.find((c) => c.codice === codice);
+      return it ? it.titolo : codice;
+    };
+    const righe = t.checklist.map((item) => {
+      const v = p.voci.find((x) => x.codice === item.codice);
+      return { item, v: v || { codice: item.codice, stato: 'mancante', esito: '', files: [] }, sv: statoVoceDi(item, v) };
+    });
+    /* Un file, una voce (spec v4): lo stesso documento (spedizione+file+entry)
+     * copre la prima voce della checklist che lo porta; le altre restano ma
+     * la loro copertura NON conta (ASID su evidenza credito + titolo cedente).
+     * Gemello ante/post: un file «ANTE» su una voce «-post» non copre. */
+    const perFile = new Map();
+    for (const { item, v } of righe) {
+      for (const f of v.files || []) {
+        const chiave = [f.spedizioneId, f.fileId, f.entry || ''].join('|');
+        if (!perFile.has(chiave)) perFile.set(chiave, []);
+        perFile.get(chiave).push(item.codice);
+      }
+    }
+    const ordineVoce = new Map(t.checklist.map((c, i) => [c.codice, i]));
+    const chiaveFile = (f) => [f.spedizioneId, f.fileId, f.entry || ''].join('|');
+    const coperturaVoce = new Map();
+    for (const { item, v } of righe) {
+      const files = v.files || [];
+      let nota = null;
+      let autonoma = false;
+      const noteCondiviso = [];
+      const ordine = ordineVoce.get(item.codice);
+      for (const f of files) {
+        const gruppo = perFile.get(chiaveFile(f)) || [];
+        const primo = gruppo.slice().sort((a, b) => ordineVoce.get(a) - ordineVoce.get(b))[0];
+        if (primo === item.codice) { autonoma = true; continue; }
+        if (ordineVoce.get(primo) < ordine) noteCondiviso.push('stesso documento gia\u2019 usato per ' + titoloDi(primo));
+      }
+      /* La voce e' coperta se almeno un suo file e' una copertura autonoma:
+       * i file condivisi con un'altra voce non bastano da soli. */
+      if (!autonoma && noteCondiviso.length) nota = noteCondiviso[0] + ': non e\u2019 una copertura autonoma';
+      if (!nota) {
+        const gemelloPost = files.find((f) => item.codice.endsWith('-post') && /\b(ante|pre)\b/.test(normaNome(nomeSenzaFirma(f.nome))));
+        if (gemelloPost) nota = 'il file ricevuto e\u2019 la versione ante firmata, non la post';
+      }
+      coperturaVoce.set(item.codice, { valida: !nota, nota });
+    }
+    const conteggi = { verificato: 0, arrivato: 0, parziale: 0, difettoso: 0, mancante: 0 };
+    let conFileValido = 0;
+    for (const { item, sv } of righe.filter((r) => attive.some((a) => a.codice === r.item.codice))) {
+      conteggi[sv.stato === 'facoltativa' ? 'mancante' : sv.stato]++;
+      if (sv.valido && coperturaVoce.get(item.codice).valida) conFileValido++;
+    }
+    const presenza = attive.length ? Math.round((conFileValido / attive.length) * 100) : 100;
+    const presenzaDettaglio = { con: conFileValido, su: attive.length };
+    const verificata = attive.length ? Math.round((conteggi.verificato / attive.length) * 100) : 100;
+    const imp = importiCredito(p);
+    const bloccantiPresentazione = attive
+      .filter((i) => i.critica && (['mancante', 'difettoso', 'parziale'].includes((righe.find((r) => r.item.codice === i.codice) || {}).sv ? righe.find((r) => r.item.codice === i.codice).sv.stato : 'mancante') || !coperturaVoce.get(i.codice).valida))
+      .map((i) => titoloDi(i.codice));
+    const presentabile = (imp.nominale > 0 && imp.cedibile > 0 && bloccantiPresentazione.length === 0);
+    /* Piano di rimedio proposto: una riga per voce Mancante, Parziale o
+     * Difettosa, con azione, responsabile e scadenza preimpostati (5 giorni
+     * lavorativi, 2 per i documenti semplici). L'operatore conferma. */
+    const scadenzaLav = (giorni) => {
+      const d = new Date(now());
+      let aggiunti = 0;
+      while (aggiunti < giorni) {
+        d.setUTCDate(d.getUTCDate() + 1);
+        const g = d.getUTCDay();
+        if (g !== 0 && g !== 6) aggiunti++;
+      }
+      return d.toISOString().slice(0, 10);
+    };
+    const AZIONE_PER_STATO = {
+      mancante: (i) => 'richiedere al cedente: ' + titoloDi(i.codice),
+      parziale: () => 'richiedere il documento completo (copre solo una parte)',
+      difettoso: () => 'rigenerare o integrare il documento difettoso'
+    };
+    const rimedioProposto = [];
+    for (const { item, sv } of righe) {
+      if (!attive.some((a) => a.codice === item.codice)) continue;
+      if (!AZIONE_PER_STATO[sv.stato]) continue;
+      if (!coperturaVoce.get(item.codice).valida) continue;
+      rimedioProposto.push({
+        codice: item.codice,
+        anomalia: titoloDi(item.codice) + ' (' + sv.stato + ')',
+        azione: AZIONE_PER_STATO[sv.stato](item),
+        responsabile: 'cedente',
+        scadenza: scadenzaLav(DOCUMENTI_SEMPLICI.has(item.codice) ? 2 : 5),
+        auto: true
+      });
+    }
+    for (const codice of attive.filter((i) => !coperturaVoce.get(i.codice).valida).map((i) => i.codice)) {
+      rimedioProposto.push({
+        codice: codice,
+        anomalia: titoloDi(codice) + ' (copertura non valida)',
+        azione: 'dichiarare la condivisione del documento o associare un documento autonomo',
+        responsabile: 'operatore',
+        scadenza: scadenzaLav(2),
+        auto: true
+      });
+    }
+    return {
+      completezza, copertura, mancanti, senzaDocumento, inAttesa, bloccanti,
+      pronta: mancanti.length === 0, esitoCredito: esitoDiCredito(p, { verificato: conteggi.verificato }), importi: imp,
+      righe, conteggi, coperturaVoce, presenza, presenzaDettaglio, verificata, bloccantiPresentazione, presentabile, rimedioProposto
+    };
   }
 
   function impostaStato(id, tenant, stato) {
@@ -1519,95 +1670,257 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     };
   }
 
-  function rigaVoceReport(item, p) {
+  function rigaVoceReport(item, p, val) {
     const STATO_LABEL = {
-      certificata: 'certificata (esito: ok)',
-      caricata: 'documento arrivato, esito da confermare',
-      mancante: 'nessun documento',
-      'da-richiedere': 'da richiedere al cedente'
+      verificato: 'verificato: esito confermato dall\u2019operatore',
+      arrivato: 'arrivato, esito da confermare',
+      parziale: 'arrivato parziale: copre solo una parte della voce',
+      difettoso: 'difettoso',
+      mancante: 'mancante: nessun documento',
+      facoltativa: 'facoltativa, non ricevuta'
     };
     const v = p.voci.find((x) => x.codice === item.codice);
     const files = ((v && v.files) || []).map((f) => f.nome + ' (SHA-256 ' + String(f.sha256).slice(0, 16) + '\u2026' + (f.cid ? ', cert. ' + f.cid : '') + ')').join('; ');
-    /* Esito compilato dalla macchina e non ancora riconfermato: nel report
-     * si legge subito che la firma umana non e' ancora passata di li'. */
-    const auto = !!(v && v.esitoAuto);
-    const stato = v && v.stato === 'certificata' && auto
-      ? 'certificata automaticamente, in attesa di riconferma'
-      : (STATO_LABEL[v ? v.stato : 'mancante'] || ('stato: ' + (v ? v.stato : 'mancante')));
+    const sv = statoVoceDi(item, v);
+    const cop = val && val.coperturaVoce ? (val.coperturaVoce.get(item.codice) || { valida: true, nota: null }) : { valida: true, nota: null };
+    let stato = STATO_LABEL[sv.stato] || sv.stato;
+    if (sv.stato === 'difettoso' && v && v.esito) stato = 'difettoso (esito: ' + v.esito + ')';
+    const note = [v && v.note, cop.nota].filter(Boolean).join('\u2014') || '';
     return {
       item,
       v: v || { stato: 'mancante', esito: '', files: [] },
       stato,
       files,
       esito: v && v.esito ? v.esito : '',
-      esitoAuto: auto,
-      note: v && v.note ? v.note : ''
+      esitoAuto: !!(v && v.esitoAuto),
+      note,
+      statoVoce: sv.stato,
+      coperturaValida: cop.valida
     };
   }
 
-  /* ── Allegato A3: tabella documenti a colpo d'occhio ──
-   * Una pagina A3 orizzontale, una riga per voce della checklist, con lo
-   * sfondo colorato IN TRASPARENZA: verde = conforme, ambra = documento
-   * arrivato ma esito da confermare, arancio = difettoso (da rigenerare
-   * o approfondire), rosso = mancante obbligatoria, grigio = facoltativa
-   * senza documento. Il colore si vede prima di leggere: il rosso salta
-   * all'occhio e dice dove la due diligence sanguina. */
-  function paginaA3Documenti(L, t, p, val) {
-    const AL = 1190.55, AH = 841.89, MX = 40;
+  /* ── Allegato A3 v4: una pagina, cinque indicatori, il quadro a colpo
+   * d'occhio ──
+   * In testa cinque schede: esito, presenza % (con «x su n»), verificato %,
+   * importo cedibile, semaforo «presentabile all'acquirente». Sotto, due
+   * colonne: a sinistra la matrice di controllo per famiglie A-F (Voce,
+   * Stato, File ricevuto/nota, Azione); a destra i bloccanti, le anomalie
+   * incrociate e il piano di rimedio. Le facoltative non ricevute stanno in
+   * una nota sola. Struttura e colori seguono la proposta A3 v4 (blu =
+   * arrivato, verde = verificato, ambra = parziale, rosso = mancante). */
+  function paginaA3Documenti(L, t, p, val, anomalie, fonte) {
+    const AL = 1190.55, AH = 841.89, MX = 26;
+    const C = {
+      navy: L.rgb(0.086, 0.149, 0.247), ink: L.rgb(0.122, 0.161, 0.2),
+      grey: L.rgb(0.42, 0.467, 0.522), line: L.rgb(0.835, 0.855, 0.882),
+      bg: L.rgb(0.957, 0.965, 0.976), fam: L.rgb(0.91, 0.925, 0.949),
+      red: L.rgb(0.776, 0.184, 0.184), amb: L.rgb(0.851, 0.541, 0.043),
+      blu: L.rgb(0.184, 0.427, 0.71), grn: L.rgb(0.18, 0.545, 0.341),
+      org: L.rgb(0.878, 0.4, 0.102), mut: L.rgb(0.596, 0.635, 0.682),
+      white: L.rgb(1, 1, 1), sub: L.rgb(0.788, 0.827, 0.89), sub2: L.rgb(0.624, 0.69, 0.788)
+    };
     const page = L.doc.addPage([AL, AH]);
-    const COL = {
-      ok: { color: L.rgb(0.13, 0.55, 0.30), op: 0.20, label: 'OK', azione: 'cedibile' },
-      auto: { color: L.rgb(0.13, 0.55, 0.30), op: 0.10, label: 'AUTO', azione: 'riconferma o correggi' },
-      conferma: { color: L.rgb(0.95, 0.72, 0.15), op: 0.24, label: 'DA CONFERMARE', azione: 'conferma l\u2019esito' },
-      difetto: { color: L.rgb(0.90, 0.45, 0.10), op: 0.26, label: 'DIFETTOSO', azione: 'rigenera o approfondisci' },
-      manca: { color: L.rgb(0.80, 0.15, 0.15), op: 0.20, label: 'MANCA', azione: 'recupera dal cedente' },
-      facoltativa: { color: L.rgb(0.45, 0.45, 0.45), op: 0.12, label: 'facoltativa', azione: '-' }
+    const P = L.pulito;
+    const tw = (s, sz) => L.tw(s, sz);
+    const wr = (s, sz, w) => L.wrapTesto(P(String(s)), (t2) => tw(t2, sz), w);
+    const txt = (x, y, s, o) => {
+      o = o || {};
+      const opts = { x, y, size: o.size || 8, color: o.color || C.ink };
+      if (o.bold) opts.font = L.bold;
+      page.drawText(P(String(s)), opts);
     };
-    const colVoce = (item, v) => {
-      if (v.esito === 'bloccante') return COL.difetto;
-      if (v.esito === 'da-approfondire') return COL.difetto;
-      if (v.esito === 'ok' && v.stato === 'certificata') return v.esitoAuto ? COL.auto : COL.ok;
-      if ((v.files || []).length) return COL.conferma;
-      if (item.obbligatoria) return COL.manca;
-      return COL.facoltativa;
+    const centrato = (x, y, s, o) => {
+      o = o || {};
+      const w = tw(P(String(s)), o.size || 6.6);
+      const opts = { x: x - w / 2, y, size: o.size || 6.6, color: o.color || C.white };
+      if (o.bold) opts.font = L.bold;
+      page.drawText(P(String(s)), opts);
     };
-    page.drawRectangle({ x: 0, y: 0, width: AL, height: AH, color: L.rgb(1, 1, 1) });
-    page.drawText(L.pulito('ALLEGATO \u2014 TABELLA DOCUMENTI (A3)'), { x: MX, y: AH - 46, size: 14, font: L.bold, color: L.NAVY });
-    page.drawText(L.pulito(p.codice + ' \u2014 ' + p.etichetta + ' \u2014 ' + p.azienda + ' \u2014 esito del credito: ' + (val.esitoCredito.esito || 'incompleto').toUpperCase() + ' \u2014 completezza ' + val.completezza + '%'), { x: MX, y: AH - 62, size: 9, color: L.MUTED });
-    let lx = MX;
-    for (const k of ['ok', 'auto', 'conferma', 'difetto', 'manca', 'facoltativa']) {
-      const c = COL[k];
-      page.drawRectangle({ x: lx, y: AH - 82, width: 12, height: 12, color: c.color, opacity: c.op, borderWidth: 0.5, borderColor: L.LINE });
-      page.drawText(c.label, { x: lx + 16, y: AH - 81, size: 7.5, color: L.INK });
-      lx += 16 + L.tw(c.label, 7.5) + 22;
+    const pill = (x, y, label, color) => {
+      page.drawRectangle({ x, y, width: 64, height: 11, color, borderWidth: 0.4, borderColor: C.line });
+      centrato(x + 32, y + 3, label, { bold: true, size: 6.4 });
+    };
+
+    /* ── Intestazione ── */
+    page.drawRectangle({ x: 0, y: AH - 70, width: AL, height: 70, color: C.navy });
+    txt(MX, AH - 30, 'Report di due diligence \u00b7 ' + t.nome + ' \u00b7 Allegato A3 \u2014 Tabella documenti', { bold: true, size: 19, color: C.white });
+    txt(MX, AH - 50, p.codice + ' \u00b7 ' + (p.etichetta || '') + ' \u00b7 Cedente ' + p.azienda + ' \u00b7 emesso il ' + (fonte && fonte.issued ? fonte.issued : ''), { size: 9.5, color: C.sub });
+
+    /* ── Cinque indicatori ── */
+    const ky = AH - 70 - 20 - 62;
+    const kw = (AL - 2 * MX - 4 * 10) / 5;
+    const ec = val.esitoCredito;
+    const imp = val.importi;
+    const fmtEuro = (n) => (n || 0).toLocaleString('it-IT') + ' \u20ac';
+    const attiveRighe = val.righe.filter((r) => r.item.obbligatoria && voceAttiva(r.item, p));
+    const su = attiveRighe.length;
+    const nDaLavorare = val.conteggi.mancante + val.conteggi.parziale + val.conteggi.difettoso;
+    const esitoColore = ec.esito === 'completo' ? C.grn : (ec.esito === 'da-depurare' || ec.esito === 'non-depurabile') ? C.red : C.amb;
+    const blocco = val.bloccantiPresentazione;
+    const kpis = [
+      { a: 'ESITO', b: (ec.esito || 'incompleto').toUpperCase(), d: val.presentabile ? 'pronto per la proposta' : ('Bloccato: ' + nDaLavorare + ' voci mancanti, parziali o da integrare'), col: esitoColore },
+      { a: 'PRESENZA', b: val.presenza + '%', d: val.presenzaDettaglio.con + ' di ' + su + ' voci obbligatorie con file valido', col: val.presenza >= 100 ? C.grn : C.amb },
+      { a: 'VERIFICATO', b: val.verificata + '%', d: val.conteggi.verificato + ' di ' + su + ' confermate dall\u2019operatore', col: val.conteggi.verificato > 0 ? C.grn : C.red },
+      { a: 'IMPORTO CEDIBILE', b: imp.cedibile > 0 ? fmtEuro(imp.cedibile) : 'n.d.', d: imp.cedibile > 0 ? 'importo cedibile dichiarato' : '0 \u20ac nel registro: da valorizzare', col: imp.cedibile > 0 ? C.grn : C.red },
+      { a: 'PRESENTABILE ALL\u2019ACQUIRENTE', b: val.presentabile ? 'SI\u2019' : 'NO', d: val.presentabile ? 'nessun bloccante aperto' : (blocco.length + ' bloccanti aperti in famiglie A\u2013F'), col: val.presentabile ? C.grn : C.red }
+    ];
+    kpis.forEach((k, i) => {
+      const x = MX + i * (kw + 10);
+      page.drawRectangle({ x, y: ky, width: kw, height: 62, color: C.bg });
+      page.drawRectangle({ x, y: ky, width: 5, height: 62, color: k.col });
+      txt(x + 14, ky + 48, k.a, { bold: true, size: 7.5, color: C.grey });
+      txt(x + 14, ky + 24, k.b, { bold: true, size: 22, color: k.col });
+      const dd = wr(k.d, 6.6, kw - 22).slice(0, 2);
+      dd.forEach((ln, j2) => txt(x + 14, ky + 12 - j2 * 8, ln, { size: 6.6, color: C.grey }));
+    });
+
+    /* ── Due colonne ── */
+    const top = ky - 16;
+    const LX = MX, LW = 690, RX = MX + LW + 16, RW = AL - MX - RX;
+    txt(LX, top, 'MATRICE DI CONTROLLO PER FAMIGLIA DOCUMENTALE (A\u2013F)', { bold: true, size: 9.5, color: C.navy });
+    const STATI = {
+      verificato: ['VERIFICATO', C.grn], arrivato: ['ARRIVATO', C.blu],
+      parziale: ['PARZIALE', C.org], difettoso: ['DIFETTOSO', C.org],
+      mancante: ['MANCANTE', C.red], facoltativa: ['FACOLTATIVA', C.mut]
+    };
+    let lx = LX + 330;
+    for (const k of ['arrivato', 'parziale', 'mancante', 'verificato']) {
+      const [nome, col] = STATI[k];
+      page.drawRectangle({ x: lx, y: top - 2, width: 8, height: 8, color: col });
+      txt(lx + 11, top, nome.charAt(0) + nome.slice(1).toLowerCase(), { size: 7, color: C.grey });
+      lx += 66 + tw(nome, 7) - 40;
     }
-    const righe = t.checklist.filter((i) => voceAttiva(i, p)).map((item) => ({ item, r: rigaVoceReport(item, p), mat: matriceDi(t, item.codice) }));
-    let y = AH - 108;
-    let famCorrente = null;
-    for (const { item, r, mat } of righe) {
-      if (mat.famiglia !== famCorrente) {
-        famCorrente = mat.famiglia;
-        page.drawText(L.pulito('FAMIGLIA ' + famCorrente + ' \u2014 ' + (FAMIGLIE_DOC[famCorrente] || '')), { x: MX, y: y - 9, size: 8.5, font: L.bold, color: L.NAVY });
-        y -= 16;
+    const cols = [['Voce', 178], ['Stato', 74], ['File ricevuto / nota', 248], ['Azione', 190]];
+    let y = top - 8;
+    page.drawRectangle({ x: LX, y: y - 14, width: LW, height: 14, color: C.navy });
+    let cx = LX;
+    for (const [nome, wd] of cols) { txt(cx + 5, y - 10, nome, { bold: true, size: 7.5, color: C.white }); cx += wd; }
+    y -= 14;
+
+    const rowInclusa = (r) => voceAttiva(r.item, p) || (r.v.files || []).length > 0
+      || ['sb-delibera', 'sb-millesimali', 'sb-cassetto-fiscale'].includes(r.item.codice);
+    const nuovaVoce = (r) => !voceAttiva(r.item, p) && ['sb-delibera', 'sb-millesimali'].includes(r.item.codice)
+      || r.item.codice === 'sb-cassetto-fiscale';
+    const notaDi = (r) => {
+      const note = [];
+      const cop = val.coperturaVoce.get(r.item.codice);
+      if (cop && cop.nota) note.push(cop.nota);
+      for (const f of r.v.files || []) if (!f.entry && !fileAperto(f.nome)) { note.push('archivio non aperto'); break; }
+      if (r.sv.parziale) note.push('copre solo una parte della voce');
+      return note;
+    };
+    const azioneDi = (r) => {
+      const prop = (val.rimedioProposto || []).find((x) => x.codice === r.item.codice);
+      if (prop) return prop.azione;
+      if (r.sv.stato === 'verificato') return 'confermato dall\u2019operatore';
+      if (r.sv.stato === 'arrivato') return 'conferma l\u2019esito';
+      return '-';
+    };
+    const FS = 8.2, LD = 10.2;
+    for (const fam of Object.keys(FAMIGLIE_DOC)) {
+      const righeFam = val.righe.filter((r) => matriceDi(t, r.item.codice).famiglia === fam && rowInclusa(r));
+      if (!righeFam.length) continue;
+      const famBloccata = righeFam.some((r) => r.item.critica && (r.sv.stato === 'mancante' || r.sv.stato === 'difettoso' || r.sv.stato === 'parziale' || !(val.coperturaVoce.get(r.item.codice) || {}).valida));
+      page.drawRectangle({ x: LX, y: y - 14, width: LW, height: 14, color: C.fam });
+      page.drawCircle({ x: LX + 9, y: y - 7, size: 4, color: famBloccata ? C.red : C.grn });
+      txt(LX + 19, y - 10, 'Famiglia ' + fam + ' \u2014 ' + FAMIGLIE_DOC[fam], { bold: true, size: 8.3, color: C.navy });
+      y -= 14;
+      for (const r of righeFam) {
+        const [nomeStato, colStato] = STATI[r.sv.stato] || STATI.arrivato;
+        const voce = r.item.titolo + (nuovaVoce(r) ? '  [nuova]' : '');
+        const l1 = wr(voce, FS, cols[0][1] - 10).slice(0, 3);
+        const nota = notaDi(r);
+        const fileTxt = (r.v.files || []).map((f) => String(f.nome).split('/').pop() + (f.entry ? ' [' + f.entry + ']' : '')).join(' + ') || 'Nessun documento';
+        const l2 = wr(fileTxt + (nota.length ? ' (' + nota.join('; ') + ')' : ''), FS, cols[2][1] - 10).slice(0, 3);
+        const l3 = wr(azioneDi(r), FS, cols[3][1] - 10).slice(0, 3);
+        const n = Math.max(l1.length, l2.length, l3.length, 1);
+        const h = n * LD + 9;
+        if (y - h < 120) break;
+        /* Sfondo in trasparenza col colore di stato: a colpo d'occhio
+         * verde = verificato, blu = arrivato, ambra = da lavorare, rosso = manca. */
+        const wash = { verificato: [C.grn, 0.1], arrivato: [C.blu, 0.08], parziale: [C.amb, 0.14], difettoso: [C.org, 0.14], mancante: [C.red, 0.13] }[r.sv.stato];
+        if (wash) page.drawRectangle({ x: LX, y: y - h, width: LW, height: h, color: wash[0], opacity: wash[1] });
+        let x2 = LX;
+        l1.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { bold: true, size: FS }));
+        x2 += cols[0][1];
+        pill(x2 + 3, y - h / 2 - 5, nomeStato, colStato);
+        x2 += cols[1][1];
+        l2.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { size: FS, color: r.sv.stato === 'mancante' ? C.red : C.ink }));
+        x2 += cols[2][1];
+        l3.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { size: FS }));
+        y -= h;
+        page.drawLine({ start: { x: LX, y }, end: { x: LX + LW, y }, thickness: 0.5, color: C.line });
       }
-      const c = colVoce(item, r.v);
-      const titolo = L.wrapTesto(L.pulito(item.titolo), (t2) => L.tw(t2, 7.4), 385).slice(0, 2);
-      const alt = Math.max(15, titolo.length * 10 + 5);
-      page.drawRectangle({ x: MX - 4, y: y - alt + 3, width: AL - MX * 2 + 8, height: alt, color: c.color, opacity: c.op, borderWidth: 0.3, borderColor: L.LINE });
-      titolo.forEach((ln, i2) => page.drawText(ln, { x: MX + 2, y: y - 8 - i2 * 10, size: 7.4, color: L.INK }));
-      page.drawText(c.label, { x: 445, y: y - 8, size: 7.4, font: L.bold, color: L.INK });
-      page.drawText(L.pulito(c.azione), { x: 545, y: y - 8, size: 7.4, color: L.MUTED });
-      const doc = (r.v.files || []).map((f) => f.nome + (f.cid ? ' (' + f.cid + ')' : '')).join(' + ') || 'Nessun documento';
-      const docRighe = L.wrapTesto(L.pulito(doc), (t2) => L.tw(t2, 7.2), 300).slice(0, 2);
-      docRighe.forEach((ln, i2) => page.drawText(ln, { x: 690, y: y - 8 - i2 * 9.5, size: 7.2, color: (r.v.files || []).length ? L.INK : L.MUTED }));
-      page.drawText(L.pulito((r.v.files || []).length ? 'SHA ' + String(r.v.files[0].sha256).slice(0, 12) + '\u2026' : ''), { x: 1040, y: y - 8, size: 7, color: L.MUTED });
-      if (r.esito && r.esito !== 'ok') page.drawText(L.pulito('esito: ' + r.esito + (r.note ? ' \u2014 ' + r.note : '')), { x: 545, y: y - 8 - (titolo.length > 1 ? 10 : 0), size: 7.2, color: L.MUTED });
-      y -= alt + 2;
-      if (y < 40) break;
     }
-    const conta = { ok: 0, auto: 0, conferma: 0, difetto: 0, manca: 0, facoltativa: 0 };
-    for (const { item, r } of righe) conta[colVoce(item, r.v) === COL.ok ? 'ok' : colVoce(item, r.v) === COL.auto ? 'auto' : colVoce(item, r.v) === COL.conferma ? 'conferma' : colVoce(item, r.v) === COL.difetto ? 'difetto' : colVoce(item, r.v) === COL.manca ? 'manca' : 'facoltativa']++;
-    page.drawText(L.pulito('Riepilogo: ' + COL.ok.label + ' ' + conta.ok + ' \u2022 ' + COL.auto.label + ' ' + conta.auto + ' \u2022 ' + COL.conferma.label + ' ' + conta.conferma + ' \u2022 ' + COL.difetto.label + ' ' + conta.difetto + ' \u2022 ' + COL.manca.label + ' ' + conta.manca + ' \u2022 ' + COL.facoltativa.label + ' ' + conta.facoltativa + '   \u2014   le famiglie A\u2013F senza righe verdi non passano la due diligence'), { x: MX, y: 12, size: 8, color: L.INK });
+    /* Facoltative non ricevute: una nota sola. */
+    y -= 6;
+    const facoltative = val.righe.filter((r) => !r.item.obbligatoria && !(r.v.files || []).length && voceAttiva(r.item, p)).map((r) => r.item.titolo);
+    if (facoltative.length) {
+      for (const ln of wr('Facoltative non ricevute (' + facoltative.length + ' voci): ' + facoltative.join('; ') + '. Voci [nuova]: integrazioni della check list v4 (cassetto fiscale del cedente; delibera e millesimali mostrate sempre in famiglia C).', 7.2, LW)) {
+        if (y < 60) break;
+        txt(LX, y, ln, { size: 7.2, color: C.grey });
+        y -= 8.8;
+      }
+    }
+
+    /* ── Colonna destra: bloccanti, anomalie, rimedio ── */
+    let ry = top;
+    const boxTitolo = (titolo, col) => {
+      page.drawRectangle({ x: RX, y: ry - 15, width: RW, height: 15, color: col });
+      txt(RX + 7, ry - 11, titolo, { bold: true, size: 8.3, color: C.white });
+      ry -= 15;
+    };
+    const numList = (items, col) => {
+      items.forEach((b, i) => {
+        const ls = wr((i + 1) + '. ' + b, 8, RW - 20);
+        ls.forEach((ln, j2) => {
+          if (ry < 120) return;
+          txt(RX + 7, ry - 8 - j2 * 10, ln, { size: 8, color: j2 === 0 ? col : C.ink });
+        });
+        ry -= ls.length * 10 + 4;
+      });
+    };
+    boxTitolo('BLOCCANTI: DA RISOLVERE PRIMA DI PRESENTARE IL CREDITO', C.red);
+    ry -= 4;
+    const bloccantiA3 = val.righe.filter((r) => r.item.critica && voceAttiva(r.item, p)
+      && (['mancante', 'difettoso', 'parziale'].includes(r.sv.stato) || !(val.coperturaVoce.get(r.item.codice) || {}).valida))
+      .map((r) => r.item.titolo + (nuovaVoce(r) ? ' [nuova]' : '') + ': ' + (notaDi(r).join('; ') || r.sv.stato));
+    if (bloccantiA3.length) numList(bloccantiA3, C.red);
+    else { txt(RX + 7, ry - 8, 'Nessun bloccante aperto', { size: 8, color: C.grn }); ry -= 14; }
+    ry -= 6;
+    boxTitolo('ANOMALIE INCROCIATE (DA VERIFICARE DALL\u2019OPERATORE)', C.amb);
+    ry -= 4;
+    if (anomalie && anomalie.length) numList(anomalie, C.amb);
+    else { txt(RX + 7, ry - 8, 'Nessuna anomalia rilevata dai controlli automatici', { size: 8, color: C.grey }); ry -= 14; }
+    ry -= 6;
+    boxTitolo('PIANO DI RIMEDIO (scadenze da confermare)', C.navy);
+    ry -= 2;
+    const pc = [['Voce', 112], ['Azione', 176], ['Resp.', 72], ['Scad.', RW - 112 - 176 - 72]];
+    page.drawRectangle({ x: RX, y: ry - 13, width: RW, height: 13, color: C.fam });
+    let px = RX;
+    for (const [nome, wd] of pc) { txt(px + 5, ry - 9.5, nome, { bold: true, size: 7.3, color: C.navy }); px += wd; }
+    ry -= 13;
+    const rimedioA3 = ((p.rimedio || []).length ? p.rimedio : val.rimedioProposto).slice(0, 40);
+    for (const r of rimedioA3) {
+      const dataBreve = (ts) => (ts ? new Date(ts).toISOString().slice(0, 10) : '-');
+      const celle = [r.anomalia || '-', r.azione || '-', r.responsabile || '-', dataBreve(r.scadenza)];
+      const lsC = celle.map((c2, i) => wr(c2, 7.6, pc[i][1] - 8).slice(0, 2));
+      const n = Math.max(...lsC.map((x) => x.length), 1);
+      const h = n * 9.4 + 6;
+      if (ry - h < 120) { txt(RX + 7, ry - 8, '... piano completo nel corpo del report', { size: 7, color: C.grey }); break; }
+      let x3 = RX;
+      lsC.forEach((ls, i) => ls.forEach((ln, j2) => txt(x3 + 5, ry - 9 - j2 * 9.4, ln, { bold: i === 0, size: 7.6 })), x3);
+      for (const [, wd] of pc) x3 += wd;
+      ry -= h;
+      page.drawLine({ start: { x: RX, y: ry }, end: { x: RX + RW, y: ry }, thickness: 0.5, color: C.line });
+    }
+
+    /* ── Footer: metodo e fonte ── */
+    page.drawLine({ start: { x: MX, y: 46 }, end: { x: AL - MX, y: 46 }, thickness: 0.5, color: C.line });
+    const metodo = 'Metodo: \u00abVerificato\u00bb significa confermato da un operatore. \u00abPresenza\u00bb conta le voci obbligatorie con almeno un file valido (gli archivi chiusi non contano finche\u2019 non sono aperti). Il report accerta presenza, coerenza e tracciabilita\u2019 dei documenti, non la loro validita\u2019 fiscale: la verifica spetta ai professionisti abilitati. I documenti del cedente sono riservati e si consegnano solo ai soggetti previsti dal contratto.';
+    let fy = 36;
+    for (const ln of wr(metodo, 7, AL - 2 * MX)) { txt(MX, fy, ln, { size: 7, color: C.grey }); fy -= 8.6; }
+    txt(MX, 13, 'Fonte dati: pratica ' + p.codice + (p.reportCid ? ', report certificato ' + p.reportCid : '') + (fonte && fonte.manifesto ? ', impronta ' + String(fonte.manifesto).slice(0, 16) + '\u2026' : '') + (fonte && fonte.tsaUrl ? ', marca temporale RFC 3161' : ''), { size: 7, color: C.grey });
     return page;
   }
 
@@ -1632,6 +1945,71 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     return avvisi;
   }
 
+  /* Marca temporale RFC 3161 del report (spec v4 P1.2): senza TSA il
+   * report NON esce. tsaFn e' iniettabile per i test; in produzione
+   * usa la TSA di V6 Sign (V6_TSA_URL). */
+  async function marcaTemporaleReport(bytes) {
+    if (typeof tsaFn === 'function') {
+      try { const r = await tsaFn(bytes); if (r && r.ok) return r; } catch (_) { /* TSA non disponibile */ }
+      return null;
+    }
+    const t = require('./app-tsa.js');
+    if (!t.urlTsa()) return null;
+    try { const r = await t.richiediTimestamp(bytes); return r && r.ok ? r : null; } catch (_) { return null; }
+  }
+
+  /* Controlli incrociati automatici (spec v4): multiutenza contro i
+   * documenti condominiali, sottotipologia contro il tipo di bonus nei
+   * file, aliquota contro le date delle spese, fatture contro bonifici,
+   * archivi non aperti, coperture condivise. SEGNALANO, non decidono: la
+   * sezione esiste anche quando e' vuota. */
+  function anomalieIncrociate(t, p, val) {
+    const anomalie = [];
+    const fileDi = (codice) => {
+      const r = val.righe.find((x) => x.item.codice === codice);
+      return r ? (r.v.files || []) : [];
+    };
+    const testoDi = (codici) => codici.flatMap((c) => fileDi(c).map((f) => normaNome(nomeSenzaFirma(f.nome)))).join(' ');
+    const imp = val.importi;
+    if (!(imp.nominale > 0) || !(imp.cedibile > 0)) anomalie.push('Importi: nominale e/o cedibile a 0 euro o vuoti: il report non e\u2019 valutabile.');
+    if (!p.multiutenza) {
+      const condominiali = [];
+      for (const cod of ['sb-delibera', 'sb-millesimali', 'sb-piano-riparto']) for (const f of fileDi(cod)) condominiali.push(f.nome);
+      const nelNome = ['sb-fatture', 'sb-bonifici', 'sb-sal', 'sb-opzione-ae', 'sb-evidenza-credito']
+        .flatMap((c) => fileDi(c).map((f) => f.nome))
+        .filter((n) => /millesim|condomin|parti comuni|riparto/i.test(normaNome(nomeSenzaFirma(n))));
+      if (condominiali.length || nelNome.length) {
+        anomalie.push('Multiutenza dichiarata \u00abno\u00bb, ma sono arrivati documenti condominiali (' + condominiali.concat(nelNome).slice(0, 4).join('; ') + '): correggi l\u2019anagrafica della pratica o sposta i documenti sulla pratica giusta.');
+      }
+    }
+    if (p.sottotipologia === 'ecobonus' && new RegExp('\\bsismabonus\\b').test(testoDi(t.checklist.map((i) => i.codice)))) {
+      anomalie.push('Sottotipologia ecobonus, ma nei file compare \u00absismabonus\u00bb: verifica il tipo di intervento e l\u2019asseverazione.');
+    }
+    const anni = (testoDi(['sb-titolo-edilizio', 'sb-fatture']).match(/\b20[0-9]{2}\b/g) || []).map(Number);
+    if (p.credito && p.credito.aliquota === 110 && anni.length && Math.max(...anni) > 2024) {
+      anomalie.push('Titolo al 110%, ma tra titolo abilitativo e fatture compaiono anni fino al ' + Math.max(...anni) + ': verificare l\u2019aliquota alla data della spesa.');
+    }
+    const tokenDi = (n) => new Set((normaNome(nomeSenzaFirma(n)).match(/[0-9]{3,}/g) || []));
+    const fatture = fileDi('sb-fatture'), bonifici = fileDi('sb-bonifici');
+    if (fatture.length && bonifici.length) {
+      const tokenBon = bonifici.map((f) => tokenDi(f.nome));
+      const tokenFat = fatture.map((f) => tokenDi(f.nome));
+      const abbinato = (tk, tokenLista) => (!tk.size ? true : tokenLista.some((tb) => [...tk].some((x) => tb.has(x))));
+      const fatSenza = fatture.filter((f) => !abbinato(tokenDi(f.nome), tokenBon));
+      const bonSenza = bonifici.filter((f) => !abbinato(tokenDi(f.nome), tokenFat));
+      if (fatSenza.length) anomalie.push('Fatture senza bonifico abbinabile: ' + fatSenza.map((f) => f.nome).slice(0, 5).join('; ') + '.');
+      if (bonSenza.length) anomalie.push('Bonifici senza fattura abbinabile: ' + bonSenza.map((f) => f.nome).slice(0, 5).join('; ') + '.');
+    }
+    const chiusi = [];
+    for (const { item, v } of val.righe) for (const f of v.files || []) if (!f.entry && !fileAperto(f.nome)) chiusi.push(item.titolo + ': ' + f.nome);
+    if (chiusi.length) anomalie.push('Archivi non ancora aperti (contenuto e date non verificati): ' + chiusi.slice(0, 4).join('; ') + '.');
+    for (const { item } of val.righe) {
+      const cop = val.coperturaVoce.get(item.codice);
+      if (cop && !cop.valida && cop.nota) anomalie.push(item.titolo + ': ' + cop.nota + '.');
+    }
+    return anomalie;
+  }
+
   async function reportPdf(id, tenant) {
     const p = mio(id, tenant);
     if (!p) return null;
@@ -1643,15 +2021,46 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     const val = valuta(p);
     const ec = val.esitoCredito;
     const imp = val.importi;
+    /* Spec v4 P1.1: importi obbligatori. Senza nominale e cedibile il
+     * report NON e' valutabile e NON esce: bozza non valutabile. */
+    if (!(imp.nominale > 0) || !(imp.cedibile > 0)) {
+      return { errore: 'Report non emesso (bozza non valutabile): importo nominale e/o cedibile a zero o vuoti. Compila gli importi della pratica o le quote annuali e riprova.' };
+    }
+    /* Spec v4 P1.2: nessun report senza marca temporale RFC 3161. */
+    const marca = await marcaTemporaleReport(Buffer.from(dati.manifestHash, 'utf8'));
+    if (!marca) {
+      return { errore: 'Report non emesso: marca temporale non disponibile (TSA non configurata o non raggiungibile). Configura V6_TSA_URL e riprova.' };
+    }
     const fmtEuro = (n) => (n || 0).toLocaleString('it-IT') + ' \u20ac';
     const dataBreve = (ts) => (ts ? new Date(ts).toISOString().slice(0, 10) : '');
+    const issuedIso = new Date(marca.at || now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+    const tsaPagina = require('./app-tsa.js');
     const L = await pagina.creaLayoutCertificato(await pdfLib.PDFDocument.create(), pdfLib, {
       intestazione: 'REPORT DI DUE DILIGENCE N. ' + p.codice,
       titolo: 'Report di due diligence \u2014 ' + t.nome,
       sottotitolo: 'Esito del credito, matrice di controllo per famiglie documentali, piano di rimedio e tracciabilita\u2019: che cosa regge davanti a un acquirente',
-      issued: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z',
-      tsaOk: false
+      issued: issuedIso,
+      tsaOk: true,
+      qualificata: tsaPagina.qualificata()
     });
+
+    /* Raccomandazione P1.3/P1.4: prima i bloccanti, poi la verifica da
+     * completare, solo dopo le raccomandazioni per esito. */
+    const blocco = val.bloccantiPresentazione;
+    let raccomandazione;
+    if (!val.presentabile) {
+      raccomandazione = 'NON PRESENTABILE all\u2019acquirente: voci critiche aperte (' + blocco.slice(0, 5).join('; ') + (blocco.length > 5 ? '; \u2026' : '') + '). Recupera o rigenera i documenti prima di proporre il lotto.';
+    } else if (val.conteggi.verificato === 0) {
+      raccomandazione = 'Verifica da completare: nessuna voce confermata da un operatore. Completa la riconferma degli esiti prima di proporre il credito.';
+    } else {
+      raccomandazione = p.raccomandazione || ({
+        completo: 'Credito pronto per il lotto vendibile: proponibile all\u2019acquirente al prezzo pieno.',
+        incompleto: 'Credito in rimedio: recupera i documenti mancanti e riproponilo nel prossimo lotto.',
+        'da-rigenerare': 'Credito in rimedio: fai rigenerare o integrare i documenti difettosi prima della proposta.',
+        'da-depurare': 'Credito da escludere dal lotto proposto: tiene il difetto aperto finche\u2019 non si sana.',
+        'non-depurabile': 'Credito fuori dal lotto: da valutare a parte come NPL, con informativa piena all\u2019acquirente.'
+      }[ec.esito] || '');
+    }
 
     /* ── 1. Copertina e sintesi ─────────────────────────── */
     L.section('1. SINTESI E RACCOMANDAZIONE');
@@ -1685,15 +2094,18 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     if (fis.fonte) L.kv('Fonte del profilo fiscale', fis.fonte);
     L.kv('ESITO DEL CREDITO', (ec.esito || 'incompleto').toUpperCase() + (ec.override ? ' (override dell\u2019operatore: derivato era ' + ec.derivato + ')' : ''));
     L.kv('Significato', ESITO_CREDITO_LABEL[ec.esito] || ESITO_CREDITO_LABEL.incompleto, true);
-    L.kv('Raccomandazione', p.raccomandazione || ({
-      completo: 'Credito pronto per il lotto vendibile: proponibile all\u2019acquirente al prezzo pieno.',
-      incompleto: 'Credito in rimedio: recupera i documenti mancanti e riproponilo nel prossimo lotto.',
-      'da-rigenerare': 'Credito in rimedio: fai rigenerare o integrare i documenti difettosi prima della proposta.',
-      'da-depurare': 'Credito da escludere dal lotto proposto: tiene il difetto aperto finche\u2019 non si sana.',
-      'non-depurabile': 'Credito fuori dal lotto: da valutare a parte come NPL, con informativa piena all\u2019acquirente.'
-    }[ec.esito] || ''));
-    if (ec.motivo.length) L.kv('Motivazioni', ec.motivo.slice(0, 8).join(' \u2022 '), true);
-    L.kv('Completezza checklist', val.completezza + '% (copertura documentale ' + val.copertura + '%)');
+    L.kv('Presentabile all\u2019acquirente', val.presentabile ? 'SI\u2019' : 'NO: voci critiche aperte (' + blocco.slice(0, 5).join('; ') + (blocco.length > 5 ? '; \u2026' : '') + ')', true);
+    L.kv('Raccomandazione', raccomandazione, true);
+    /* La raccomandazione dell'operatore resta sempre leggibile: la sistema
+     * affianca alla propria, non la sostituisce. */
+    if (p.raccomandazione && p.raccomandazione !== raccomandazione) {
+      L.kv('Raccomandazione operatore', p.raccomandazione, true);
+    }
+    if (ec.motivo.length) L.kv('Motivazioni documentali', ec.motivo.slice(0, 8).join(' \u2022 '), true);
+    if (ec.motivoProcesso.length) L.kv('Motivi di processo (non documentali)', ec.motivoProcesso.slice(0, 6).join(' \u2022 '));
+    /* I due indicatori con il CALCOLO esposto (spec v4 P2.2). */
+    L.kv('Presenza documentale', val.presenza + '% (' + val.presenzaDettaglio.con + ' di ' + val.presenzaDettaglio.su + ' voci obbligatorie con almeno un file valido; calcolo: file validi / voci obbligatorie attive)', true);
+    L.kv('Verificato', val.verificata + '% (' + val.conteggi.verificato + ' di ' + val.presenzaDettaglio.su + ' voci confermate dall\u2019operatore)', true);
     /* Il cassetto in prima pagina: senza l'estratto la contabilita' del
      * credito (quante quote, quali anni, sospesi/ceduti) non e' verificata
      * e il lotto non parte. Bloccante esplicito, non una nota a fondo pagina. */
@@ -1748,7 +2160,11 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       L.kv('Fonte del piano', piano.fonte || 'tabella delle norme');
     }
 
-    L.section((piano.applicabile ? '4. MATRICE DI CONTROLLO (FAMIGLIE DOCUMENTALI A\u2013F)' : '3. MATRICE DI CONTROLLO (FAMIGLIE DOCUMENTALI A\u2013F)'));
+    const nMatrice = piano.applicabile ? 4 : 3;
+    const nAnomalie = nMatrice + 1;
+    const nRimedio = nMatrice + 2;
+    const nAllegati = nMatrice + 3;
+    L.section(nMatrice + '. MATRICE DI CONTROLLO (FAMIGLIE DOCUMENTALI A\u2013F)');
     for (const fam of Object.keys(FAMIGLIE_DOC)) {
       const items = t.checklist.filter((i) => voceAttiva(i, p) && matriceDi(t, i.codice).famiglia === fam);
       if (!items.length) continue;
@@ -1757,7 +2173,7 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       L.page.drawText(L.pulito('Famiglia ' + fam + ' \u2014 ' + FAMIGLIE_DOC[fam]), { x: M, y: L.y, size: 8.2, font: L.bold, color: L.NAVY });
       L.y -= 12;
       for (const item of items) {
-        const r = rigaVoceReport(item, p);
+        const r = rigaVoceReport(item, p, val);
         const mat = matriceDi(t, item.codice);
         const riga = item.titolo + ' \u2014 ' + r.stato
           + (item.obbligatoria ? ', obbligatoria' : ', facoltativa')
@@ -1771,20 +2187,34 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
         const righe = L.wrapTesto(L.pulito(riga), (t2) => L.tw(t2, 7.8), W - M * 2 - 14);
         for (const ln of righe) {
-          L.page.drawText(ln, { x: M + 14, y: L.y, size: 7.8, color: r.v.stato === 'certificata' ? L.INK : L.MUTED });
+          L.page.drawText(ln, { x: M + 14, y: L.y, size: 7.8, color: r.statoVoce === 'verificato' ? L.INK : L.MUTED });
           L.y -= 10.5;
         }
         L.y -= 2;
       }
     }
 
-    /* ── 3. Piano di rimedio ────────────────────────────── */
-    L.section((piano.applicabile ? '5. PIANO DI RIMEDIO' : '4. PIANO DI RIMEDIO'));
+    /* Sezione ANOMALIE INCROCIATE: sempre presente, anche vuota. */
+    const anomalie = anomalieIncrociate(t, p, val);
+    L.section(nAnomalie + '. ANOMALIE INCROCIATE (DA VERIFICARE DALL\u2019OPERATORE)');
+    if (anomalie.length) {
+      for (const a of anomalie) L.kv('Anomalia', a);
+    } else {
+      L.kv('Anomalie', 'nessuna anomalia rilevata dai controlli automatici');
+    }
+
+    /* Piano di rimedio: registrato dall'operatore, altrimenti proposto
+     * dal sistema con azione, responsabile e scadenza preimpostati. */
+    const rimedioUsato = (p.rimedio || []).length ? p.rimedio : val.rimedioProposto;
+    L.section(nRimedio + '. PIANO DI RIMEDIO');
     L.kv('Regola', 'prima si recupera il documento, poi si rigenera, poi si depura il credito dal lotto', true);
-    if ((p.rimedio || []).length) {
+    L.kv('Origine del piano', (p.rimedio || []).length
+      ? 'registrato dall\u2019operatore'
+      : 'proposto dal sistema (scadenze: 5 giorni lavorativi, 2 per i documenti semplici); azione, responsabile e scadenza da confermare dalla console', true);
+    if (rimedioUsato.length) {
       const ora = now();
-      for (const r of p.rimedio) {
-        const riga = (r.anomalia || 'anomalia') + ' \u2192 azione: ' + (r.azione || 'da definire')
+      for (const r of rimedioUsato) {
+        const riga = (r.anomalia || 'anomalia') + ': azione: ' + (r.azione || 'da definire')
           + (r.responsabile ? ', responsabile: ' + r.responsabile : '')
           + (r.scadenza ? ', scadenza: ' + dataBreve(r.scadenza) + (r.scadenza < ora ? ' (PASSATA: il credito degrada a da-depurare)' : '') : '')
           + (r.costo != null ? ', costo stimato: ' + fmtEuro(r.costo) : '');
@@ -1798,12 +2228,12 @@ function createCreditiStore({ clock, spedizioni } = {}) {
         L.y -= 2;
       }
     } else {
-      L.kv('Rimedio in corso', ec.esito === 'completo' ? 'nessuno: il credito e\u2019 completo' : 'nessuno registrato: definisci azione, responsabile e scadenza per ogni anomalia');
+      L.kv('Rimedio', ec.esito === 'completo' ? 'nessuno: il credito e\u2019 completo' : 'nessuna azione da compiere');
     }
-    L.kv('Lotti pronti', 'completo \u2192 lotto vendibile; incompleto/da-rigenerare \u2192 rimedio; da-depurare \u2192 escluso dal lotto; non-depurabile \u2192 NPL a parte', true);
+    L.kv('Lotti pronti', 'completo: lotto vendibile; incompleto/da-rigenerare: rimedio; da-depurare: escluso dal lotto; non-depurabile: NPL a parte', true);
 
-    /* ── 4. Allegati e tracciabilita' ───────────────────── */
-    L.section((piano.applicabile ? '6. ALLEGATI E TRACCIABILITA\u2019' : '5. ALLEGATI E TRACCIABILITA\u2019'));
+    /* ── Allegati: appendice compatta, nome breve + SHA troncato. ── */
+    L.section(nAllegati + '. ALLEGATI E TRACCIABILITA\u2019');
     L.kv('Scheda cedente (KYC)', (kyc.verificata ? 'verificata' : 'non verificata') + ', completezza ' + kyc.completezza + '%');
     for (const avv of avvisiPolizza(kyc.voci)) L.kv('Polizza asseveratore', avv, true);
     const kycVoci = kyc.voci || [];
@@ -1818,18 +2248,21 @@ function createCreditiStore({ clock, spedizioni } = {}) {
     };
     L.kv('KYC in attesa di conferma', kycInAttesa.length ? kycInAttesa.map((v) => v.titolo || titoloKyc(v.codice)).join(' \u2022 ') : 'nessuna', true);
     L.kv('KYC senza documento', kycSenzaDoc.length ? kycSenzaDoc.map(titoloKyc).join(' \u2022 ') : 'nessuna', true);
-    const indice = [];
-    for (const item of t.checklist) {
-      const r = rigaVoceReport(item, p);
-      for (const f of r.v.files || []) indice.push(item.titolo + ': ' + f.nome + ' \u2014 SHA-256 ' + f.sha256 + (f.cid ? ' \u2014 cert. ' + f.cid : ''));
+    const allegati = [];
+    for (const { v } of val.righe) {
+      for (const f of v.files || []) {
+        const nomeBreve = String(f.nome).split('/').pop();
+        allegati.push(nomeBreve + ' \u2014 SHA ' + String(f.sha256).slice(0, 16) + '\u2026' + (f.cid ? ' \u2014 cert. ' + f.cid : ''));
+      }
     }
-    L.kv('Documenti ricevuti', indice.length ? indice.length + ' documenti certificati' : 'nessuno', true);
-    for (const ln of L.wrapTesto(L.pulito(indice.join(' | ')), (t2) => L.tw(t2, 6.8), W - M * 2 - 110)) {
-      if (L.y < M + 40) L.newPage();
-      L.page.drawText(ln, { x: M + 110, y: L.y, size: 6.8, color: L.MUTED });
+    L.kv('Appendice dei documenti ricevuti', allegati.length ? allegati.length + ' file' : 'nessuno', true);
+    for (const al of allegati) {
+      if (L.y < M + 30) L.newPage();
+      L.page.drawText(L.pulito(al), { x: M + 110, y: L.y, size: 6.8, color: L.MUTED });
       L.y -= 8.5;
     }
     L.kv('Impronta del manifesto', dati.manifestHash);
+    L.kv('Marca temporale', 'RFC 3161 da ' + (marca.tsaUrl || 'TSA') + ' al ' + issuedIso + (tsaPagina.qualificata() ? ' (prestatore qualificato)' : ''), true);
     if (p.reportCid) L.kv('Report certificato precedente', p.reportCid + ' del ' + dataBreve(p.reportAt));
     L.y -= 6;
     const nota = [
@@ -1847,8 +2280,8 @@ function createCreditiStore({ clock, spedizioni } = {}) {
       L.page.drawText(ln, { x: M, y: L.y, size: 7.4, color: L.MUTED });
       L.y -= 10;
     }
-    paginaA3Documenti(L, t, p, val);
-    return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash };
+    paginaA3Documenti(L, t, p, val, anomalie, { issued: issuedIso, tsaUrl: marca.tsaUrl || null, manifesto: dati.manifestHash });
+    return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash, marca: { at: issuedIso, tsaUrl: marca.tsaUrl || null } };
   }
 
   function registraReport(id, tenant, cid, hash) {
@@ -2644,4 +3077,4 @@ function createCreditiStore({ clock, spedizioni } = {}) {
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, statoVoceDi };
