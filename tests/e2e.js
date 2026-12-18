@@ -1042,8 +1042,24 @@ function assert(cond, msg) {
   assert(kycVisOcr.files[0].verifica && kycVisOcr.files[0].verifica.esito === 'ok' && kycVisOcr.scadeIl && !kycVisOcr.scaduta,
     'crediti OCR: l\u2019allegato KYC porta la verifica e la scadenza reale dal documento (12/03/2099 + 90 giorni)');
 
+  /* Analisi incrementale: la seconda passata senza documenti nuovi non
+   * ritutta il corpus e non produce associazioni; quella completa e'
+   * esplicita (tutto: true) e non duplica nulla. */
+  const analisiIncr = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);
+  assert(analisiIncr.status === 200 && analisiIncr.json().analisi.modalita === 'incrementale'
+    && analisiIncr.json().analisi.associazioni.length === 0
+    && analisiIncr.json().analisi.filesConsiderati < analisiIncr.json().analisi.filesTotali,
+    'crediti incrementale: la seconda passata senza integrazioni non ritutta il corpus e non sposta associazioni');
+  const analisiCompleta = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it', tutto: true }, tok);
+  const analisiCompleta2 = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it', tutto: true }, tok);
+  assert(analisiCompleta.status === 200 && analisiCompleta.json().analisi.modalita === 'completa'
+    && analisiCompleta.json().analisi.filesConsiderati === analisiCompleta.json().analisi.filesTotali
+    && analisiCompleta2.status === 200 && analisiCompleta2.json().analisi.associazioni.length === 0,
+    'crediti rianalisi completa: esplicita, riprocessa tutto il corpus e al giro dopo non aggiunge piu’ nulla');
+
   const praticaDopoAnalisi = (await req('GET', '/api/app/gestione/crediti', null, tok)).json().registro.find((p) => p.id === pratCed.json().pratica.id);
-  assert(praticaDopoAnalisi && praticaDopoAnalisi.reportCid && praticaDopoAnalisi.reportCid === analisiOp.json().analisi.report[0].reportCid,
+  const reportUltimo = analisiCompleta2.json().analisi.report.find((r) => r.id === pratCed.json().pratica.id);
+  assert(praticaDopoAnalisi && praticaDopoAnalisi.reportCid && reportUltimo && praticaDopoAnalisi.reportCid === reportUltimo.reportCid,
     'crediti console: la bozza di report e\u2019 registrata sulla pratica');
   /* Auto-conferma: il sistema compila gli esiti riconosciuti e li marca
    * come automatici; l'operatore riconferma in un colpo solo. */
@@ -1141,10 +1157,13 @@ function assert(cond, msg) {
   const pratRar = await req('POST', '/api/app/gestione/crediti',
     { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi RAR', multiutenza: false, annoCredito: 2023, importi: { snRiconosciuto: 60000, prezzoRichiesto: 48000 } }, tok);
   assert(pratRar.status === 200 && pratRar.json().ok, 'crediti archivi: pratica per la prova del RAR');
-  const analisiRar = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);
+  /* La chiusura ha gia' estratto il RAR (passata incrementale all'arrivo);
+   * la pratica nasce dopo: serve la rianalisi completa esplicita per
+   * collegare gli archivi gia' estratti alle voci della pratica nuova. */
+  const analisiRar = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it', tutto: true }, tok);
   const statRar = analisiRar.json().analisi ? analisiRar.json().analisi.zip : null;
   assert(analisiRar.status === 200 && statRar && statRar.archivi >= 1 && statRar.annidati >= 1,
-    'crediti archivi: l\u2019analisi apre il .rar e scende nello .zip annidato (archivi e annidati contati)');
+    'crediti archivi: la rianalisi completa apre il .rar e scende nello .zip annidato (archivi e annidati contati)');
   const entryRar = 'interno.zip/Visura pre intervento.pdf';
   assert((analisiRar.json().analisi.associazioni || []).some((a) => a.voce === 'sb-visura-pre' && a.entry === entryRar && a.pratica === pratRar.json().pratica.codice),
     'crediti archivi: il documento dentro rar>zip e\u2019 proposto sulla voce giusta con la entry composta');
