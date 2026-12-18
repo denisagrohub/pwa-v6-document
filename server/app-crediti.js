@@ -2014,6 +2014,69 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     return anomalie;
   }
 
+  /* \u2500\u2500 Coerenza temporale dei documenti della stessa attivita' \u2500\u2500\u2500\u2500
+   * Le date estratte dall'OCR (o presenti nel nome del file) vengono
+   * messe in sequenza: se due documenti della stessa pratica raccontano
+   * la stessa attivita' in un ordine impossibile (visura post prima
+   * della pre, APE post prima dell'ante, fine lavori prima del titolo
+   * abilitativo, visto di conformita' dopo la comunicazione di opzione,
+   * bonifico prima della fattura, documento datato nel futuro), la due
+   * diligence lo segnala. Le voci KYC con validita' (DURC, visure,
+   * cassetto) scadute alla data del report entrano nella stessa lista.
+   * SEGNALE, non verdetto: senza date estratte il controllo tace. */
+  function anomalieTemporali(t, p, val, kyc) {
+    const anomalie = [];
+    const GIORNO = 86400000;
+    const dataNome = (nome) => {
+      const n = nomeSenzaFirma(String(nome || ''));
+      const out = [];
+      for (const m of n.matchAll(/\b(\d{2})[/.-](\d{2})[/.-](\d{4})\b/g)) out.push(m[3] + '-' + m[2] + '-' + m[1]);
+      for (const m of n.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) out.push(m[1] + '-' + m[2] + '-' + m[3]);
+      return out;
+    };
+    const dateDi = (files) => (files || [])
+      .flatMap((f) => ((f.verifica && Array.isArray(f.verifica.date)) ? f.verifica.date : []).concat(dataNome(f.nome)))
+      .sort();
+    const fileDi = (codice) => {
+      const r = val.righe.find((x) => x.item.codice === codice);
+      return r ? (r.v.files || []) : [];
+    };
+    const dataMassima = (files) => {
+      const d = dateDi(files);
+      return d.length ? d[d.length - 1] : null;
+    };
+    const confronta = (sotto, filesPrima, filesDopo, messaggio) => {
+      const d1 = dataMassima(filesPrima), d0 = dataMassima(filesDopo);
+      if (d1 && d0 && d1 > d0) anomalie.push(sotto + ': ' + messaggio(d1, d0) + '.');
+    };
+    /* Coppie con un ordine obbligatorio: se la data massima del documento
+     * che deve venire PRIMA risulta successiva a quella del documento che
+     * deve venire DOPO, le date della stessa attivita' discordano. */
+    confronta('Visura catastale', fileDi('sb-visura-pre'), fileDi('sb-visura-post'),
+      (d1, d0) => 'la pre-intervento e\u2019 datata ' + d1 + ' ma la post-intervento risulta ' + d0 + ': date discordanti per lo stesso immobile');
+    confronta('APE', fileDi('sb-ape-ante'), fileDi('sb-ape-post'),
+      (d1, d0) => 'la APE ante e\u2019 datata ' + d1 + ' ma la APE post risulta ' + d0 + ': date discordanti per lo stesso immobile');
+    confronta('Titolo abilitativo', fileDi('sb-titolo-edilizio'), fileDi('sb-fine-lavori'),
+      (d1, d0) => 'il titolo abilitativo e\u2019 datato ' + d1 + ' ma il fine lavori risulta ' + d0 + ': il titolo deve precedere i lavori');
+    confronta('Visto di conformita\u2019', fileDi('sb-visto-conformita'), fileDi('sb-opzione-ae'),
+      (d1, d0) => 'il visto di conformita\u2019 e\u2019 datato ' + d1 + ' ma la comunicazione di opzione risulta ' + d0 + ': il visto deve precedere la comunicazione');
+    confronta('Pagamenti', fileDi('sb-fatture'), fileDi('sb-bonifici'),
+      (d1, d0) => 'la fattura piu\u2019 recente e\u2019 datata ' + d1 + ' ma il bonifico piu\u2019 recente risulta ' + d0 + ': bonifico precedente alla fattura, da verificare');
+    /* Nessuna data nel futuro: un documento dell'attivita' datato oltre
+     * oggi e' una data sbagliata, non un'attivita' non ancora nata. */
+    const domani = new Date(now() + GIORNO).toISOString().slice(0, 10);
+    for (const { item, v } of val.righe) {
+      const fuori = dateDi(v.files).filter((d) => d > domani);
+      if (fuori.length) anomalie.push(item.titolo + ': data nel futuro (' + fuori[0] + '): correggere la data del documento.');
+    }
+    /* Voci KYC con validita' (DURC 60 giorni, visura camerale 90,
+     * cassetto 90): scadute alla data del report tornano da richiedere. */
+    for (const v of (kyc && kyc.voci) || []) {
+      if (v.scaduta && (v.files || []).length) anomalie.push((v.titolo || v.codice) + ': documento scaduto (validita\u2019 ' + v.validitaGiorni + ' giorni dalla data documento): richiederne uno aggiornato.');
+    }
+    return anomalie;
+  }
+
   async function reportPdf(id, tenant) {
     const p = mio(id, tenant);
     if (!p) return null;
@@ -2238,7 +2301,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     }
 
     /* Sezione ANOMALIE INCROCIATE: sempre presente, anche vuota. */
-    const anomalie = anomalieIncrociate(t, p, val);
+    const anomalie = anomalieIncrociate(t, p, val).concat(anomalieTemporali(t, p, val, kyc));
     L.section(nAnomalie + '. ANOMALIE INCROCIATE (DA VERIFICARE DALL\u2019OPERATORE)');
     if (anomalie.length) {
       for (const a of anomalie) L.kv('Anomalia', a);
