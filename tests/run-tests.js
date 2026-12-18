@@ -2672,7 +2672,19 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const tsaFintaCrediti = () => ({ ok: true, tsr: Buffer.from('tsr-prova'), tsaUrl: 'http://127.0.0.1:1/tsa' });
   let tempo = 1750000000000;
   const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
-    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }, { id: 'f10', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f11', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f12', nome: 'asseverazione-ziprosi.zip', sha256: 'd'.repeat(64), dimensione: 120 }]
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }, { id: 'f10', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f11', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f12', nome: 'asseverazione-ziprosi.zip', sha256: 'd'.repeat(64), dimensione: 120 },
+  { id: 'd-vis-pre', nome: 'VISURA PRE 15-06-2023.pdf', sha256: '1'.repeat(64), dimensione: 30 },
+  { id: 'd-vis-post', nome: 'VISURA POST 10-03-2022.pdf', sha256: '2'.repeat(64), dimensione: 30 },
+  { id: 'd-ape-ante', nome: 'APE ANTE 01-02-2023.pdf', sha256: '3'.repeat(64), dimensione: 30 },
+  { id: 'd-ape-post', nome: 'APE POST 01-06-2023.pdf', sha256: '4'.repeat(64), dimensione: 30 },
+  { id: 'd-titolo', nome: 'CILA SUPERBONUS 05-01-2023.pdf', sha256: '5'.repeat(64), dimensione: 30 },
+  { id: 'd-finelavori', nome: 'FINE LAVORI 20-12-2022.pdf', sha256: '6'.repeat(64), dimensione: 30 },
+  { id: 'd-visto', nome: 'VISTO CONFORMITA 15-11-2022.pdf', sha256: '7'.repeat(64), dimensione: 30 },
+  { id: 'd-opzione', nome: 'OPZIONE CESSIONE 10-10-2022.pdf', sha256: '8'.repeat(64), dimensione: 30 },
+  { id: 'd-fattura', nome: 'FATTURA 01-05-2022.pdf', sha256: '9'.repeat(64), dimensione: 30 },
+  { id: 'd-bonifico', nome: 'BONIFICO 20-04-2022.pdf', sha256: 'a'.repeat(64), dimensione: 30 },
+  { id: 'd-futuro', nome: 'FATTURA 01-01-2030.pdf', sha256: 'b'.repeat(64), dimensione: 30 },
+  { id: 'd-durc', nome: 'DURC 15-01-2020.pdf', sha256: 'c'.repeat(64), dimensione: 30 }]
       .concat(creditiMod.TEMPLATES.superbonus110.checklist.map((c, i) => ({ id: 'v-' + c.codice, nome: c.codice + '.pdf', sha256: String(i % 10).repeat(64), dimensione: 10 + i }))) }
     : null };
   const storeCr = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
@@ -3128,6 +3140,41 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(/Multiutenza dichiarata/.test(txtMul) && /documenti condominiali/.test(txtMul),
     'crediti v4: multiutenza no con tabelle millesimali arrivate -> anomalia incrociata nel PDF');
 
+  /* Coerenza temporale: date discordanti di una stessa attivita' -> anomalie */
+  const pDisc = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova date discordanti', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  for (const [voce, fid] of [['sb-visura-pre', 'd-vis-pre'], ['sb-visura-post', 'd-vis-post'], ['sb-titolo-edilizio', 'd-titolo'], ['sb-fine-lavori', 'd-finelavori'], ['sb-visto-conformita', 'd-visto'], ['sb-opzione-ae', 'd-opzione'], ['sb-fatture', 'd-fattura'], ['sb-bonifici', 'd-bonifico']]) {
+    storeCr.associaFile(pDisc.pratica.id, 't1', voce, { spedizioneId: 'sp1', fileId: fid });
+  }
+  const repDisc = await storeCr.reportPdf(pDisc.pratica.id, 't1');
+  const txtDisc = await testoPdfProva(repDisc.pdf);
+  ok(/pre-intervento e.{1,2} datata 2023-06-15 ma la post-intervento risulta 2022-03-10/.test(txtDisc),
+    'crediti date: visura pre datata dopo la post -> anomalia di coerenza temporale');
+  ok(/il titolo abilitativo e.{1,2} datato 2023-01-05 ma il fine lavori risulta 2022-12-20/.test(txtDisc),
+    'crediti date: fine lavori prima del titolo abilitativo -> anomalia');
+  ok(/il visto di conformit.{1,3} e.{1,2} datato 2022-11-15 ma la comunicazione di opzione risulta 2022-10-10/.test(txtDisc),
+    'crediti date: visto di conformita dopo la comunicazione di opzione -> anomalia');
+  ok(/bonifico precedente alla fattura/.test(txtDisc),
+    'crediti date: bonifico datato prima della fattura -> anomalia da verificare');
+  ok(!/APE ante e.{1,2} datata/.test(txtDisc), 'crediti date: senza APE arrivate nessuna anomalia APE');
+
+  /* Ordine corretto -> nessuna anomalia di coerenza */
+  const pOrd = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova date ordinate', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  storeCr.associaFile(pOrd.pratica.id, 't1', 'sb-ape-ante', { spedizioneId: 'sp1', fileId: 'd-ape-ante' });
+  storeCr.associaFile(pOrd.pratica.id, 't1', 'sb-ape-post', { spedizioneId: 'sp1', fileId: 'd-ape-post' });
+  const repOrd = await storeCr.reportPdf(pOrd.pratica.id, 't1');
+  const txtOrd = await testoPdfProva(repOrd.pdf);
+  ok(!/date discordanti/.test(txtOrd) && !/deve precedere/.test(txtOrd) && !/bonifico precedente/.test(txtOrd)
+    && !/data nel futuro/.test(txtOrd),
+    'crediti date: documento in ordine corretto (ante poi post) -> nessuna anomalia di coerenza');
+
+  /* Data nel futuro di un documento della stessa attivita' -> anomalia */
+  const pFut = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova data futura', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  storeCr.associaFile(pFut.pratica.id, 't1', 'sb-fatture', { spedizioneId: 'sp1', fileId: 'd-futuro' });
+  const repFut = await storeCr.reportPdf(pFut.pratica.id, 't1');
+  const txtFut = await testoPdfProva(repFut.pdf);
+  ok(/data nel futuro \(2030-01-01\)/.test(txtFut),
+    'crediti date: documento datato nel futuro -> anomalia da correggere');
+
   /* Persistenza: serialize/hydrate roundtrip */
   const cloneCr = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   cloneCr.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
@@ -3153,6 +3200,17 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   cloneCed.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
   ok(cloneCed.listaCedenti().length === storeCr.listaCedenti().length && cloneCed.nomeCedente('email:rossi@example.it') === 'Rossi Building Srl',
     'crediti: il registro cedenti sopravvive al roundtrip serialize/hydrate');
+
+  /* Coerenza temporale: DURC (validita' 60 giorni) scaduto alla data del report */
+  const kvDurc = storeCr.voceCedente('t1', 'kyc-durc', { file: { spedizioneId: 'sp1', fileId: 'd-durc' } });
+  ok(kvDurc.ok, 'crediti date: DURC associato alla voce KYC');
+  storeCr.registraVerifica('t1', 'sp1', 'd-durc', { esito: 'ok', aziendaTrovata: true, controlli: [], date: ['2020-01-15'], verificatoAt: '2026-01-01T00:00:00Z' });
+  const scDurc = storeCr.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-durc');
+  ok(scDurc.scaduta === true, 'crediti date: DURC con data documento oltre i 60 giorni risulta scaduto nel KYC');
+  const repDurc = await storeCr.reportPdf(pDisc.pratica.id, 't1');
+  const txtDurc = await testoPdfProva(repDurc.pdf);
+  ok(/documento scaduto \(validit.{1,3} 60 giorni dalla data documento\)/.test(txtDurc) && /DURC/.test(txtDurc),
+    'crediti date: il DURC scaduto entra nelle anomalie del report');
 
   /* Analisi automatica: riconoscimento dal nome file e proposta di associazione */
   ok(creditiMod.analizzaNome('Visura post intervento.pdf').voci[0] === 'sb-visura-post'
