@@ -32,6 +32,19 @@ function logoV6Sign() {
   return logoCache;
 }
 
+/* Il prodotto affianca il metodo: V6crediti accanto a V6 Sign in ogni
+ * intestazione dei report di due diligence. */
+let logoCreditiCache;
+function logoV6crediti() {
+  if (logoCreditiCache !== undefined) return logoCreditiCache;
+  try {
+    logoCreditiCache = fs.readFileSync(path.join(__dirname, 'assets', 'logo_v6crediti.png'));
+  } catch (_) {
+    logoCreditiCache = false;
+  }
+  return logoCreditiCache;
+}
+
 /* QR Code Generator (la stessa libreria che il firmatario carica dal client,
  * gia' nel repository): best-effort, senza il QR restano le istruzioni testuali. */
 function qrcodeLib() {
@@ -148,6 +161,11 @@ async function creaLayoutCertificato(doc, pdfLib, o) {
     try {
       const img = await doc.embedPng(logo);
       L.page.drawImage(img, { x: M, y: L.y - 34, width: 34, height: 34 });
+      const logoC = logoV6crediti();
+      if (logoC) {
+        const imgC = await doc.embedPng(logoC);
+        L.page.drawImage(imgC, { x: M + 40, y: L.y - 34, width: imgC.width / imgC.height * 34, height: 34 });
+      }
     } catch (_) { /* senza logo l'intestazione resta pulita */ }
   }
   L.page.drawText(o.intestazione, { x: W - M - tw(o.intestazione, 8, bold), y: L.y - 14, size: 8, font: bold, color: NAVY });

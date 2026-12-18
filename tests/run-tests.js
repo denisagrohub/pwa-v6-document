@@ -2837,6 +2837,23 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     'crediti quote: cassetto sospeso -> esito da-depurare');
   storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'attivo' }] });
 
+  /* Quanto cassetto e' ANCORA CEDIBILE al momento del report, anno per
+   * anno: solo le quote attive contano, cedute/sospese/bloccate no. */
+  storeCr.aggiornaPratica(p1.pratica.id, 't1', {
+    quote: [
+      { anno: 2023, importoNominale: 70000, importoCedibile: 55000, statoCassetto: 'attivo' },
+      { anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'sospeso' },
+      { anno: 2025, importoNominale: 20000, importoCedibile: 20000, statoCassetto: 'ceduto' }
+    ]
+  });
+  const cpa = storeCr.credibilePerAnnoDi(storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id));
+  const cpa24 = cpa.righe.find((r) => r.anno === 2024);
+  ok(cpa.righe.length === 3 && cpa.totale === 55000
+    && cpa24 && cpa24.cedibile === 0 && cpa24.stato === 'sospeso' && cpa24.cassetto === 50000
+    && cpa.daCassetto === false,
+    'crediti report: il cedibile per anno dal cassetto conta solo le quote attive (55.000 \u20ac su 140.000)');
+  storeCr.aggiornaPratica(p1.pratica.id, 't1', { quote: [{ anno: 2024, importoNominale: 50000, importoCedibile: 40000, statoCassetto: 'attivo' }] });
+
   /* Pratica di rimedio: completa, con rimedio aperto -> poi la scadenza degrada */
   const pR = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'In rimedio', sottotipologia: 'ecobonus', annoCredito: 2023 });
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
