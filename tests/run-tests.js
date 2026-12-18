@@ -3763,6 +3763,42 @@ console.log('\n[39e2] V6crediti: cassetto azienda (CSV AE) e riconciliazione quo
   ok(cassettoCsvMod.parsaListaMovimentiCsv(Buffer.from('file a caso')).ok === false,
     'cassetto azienda CSV: file non-Lista Movimenti rifiutato');
 
+  /* Disponibile alla vendita: il totale del cassetto non e\u2019 vendibile,
+   * lo e\u2019 solo cio\u00e8 che non e\u2019 stato consumato (cession in uscita
+   * verso terzi, utilizzo in compensazione) o bloccato (sospeso,
+   * rifiutato). Il cedente azienda si deduce dal CSV. */
+  const csvDisp = [
+    '"Lista Movimenti, filtri indicati:  "',
+    '" Stato : tutti; "',
+    'ID registrazione;Cedente;Cessionario;Tipo agevolazione;Codice Tributo;Anno riferimento;Importo;Data cessione;Ora cessione;Data accettazione/rifiuto;Ora accettazione/rifiuto;Prima cessione;Stato;Cedibilita\';Codice identificativo univoco',
+    '1;"RSSMRA80A01H501K";"09941860968";"SCONTO SUPERBONUS 110";7719;2024;1.000,00;10/05/2023;"";10/05/2023;14:00:00;SI;ACCETTATO;cedibile;A-1',
+    '2;"RSSMRA80A01H501K";"09941860968";"SCONTO SUPERBONUS 110";7719;2025;500,00;10/05/2023;"";10/05/2023;14:00:00;SI;ACCETTATO;cedibile;A-2',
+    '3;"09941860968";"ACMESPA42X99Z123W";"SCONTO SUPERBONUS 110";7719;2024;300,00;11/05/2023;"";11/05/2023;09:00:00;NO;ACCETTATO;cedibile;A-3',
+    '4;"09941860968";"AGENZIAENTRATE";"UTILIZZO IN COMPENSAZIONE";7719;2025;100,00;12/05/2023;"";12/05/2023;09:00:00;NO;ACCETTATO;non cedibile;A-4',
+    '5;"VEROCR68T58H501X";"09941860968";"SCONTO SUPERBONUS 110";7719;2024;200,00;13/05/2023;"";13/05/2023;09:00:00;SI;SOSPESO;cedibile;A-5',
+    '6;"GLICHR75B04H501Z";"09941860968";"SCONTO SUPERBONUS 110";7719;2024;50,00;14/05/2023;"";14/05/2023;09:00:00;SI;RIFIUTATO;cedibile;A-6'
+  ].join('\r\n');
+  const parDisp = cassettoCsvMod.parsaListaMovimentiCsv(Buffer.from(csvDisp, 'utf8'));
+  ok(parDisp.ok && parDisp.aggregato.aziendaCf === '09941860968',
+    'cassetto azienda CSV: cedente azienda dedotto dal cessionario delle prime cessioni');
+  ok(parDisp.aggregato.totale === 2150 && parDisp.aggregato.disponibile === 1100,
+    'cassetto azienda CSV: totale 2.150 e disponibile 1.100 (entrate meno ceduto e utilizzato)');
+  const cons = parDisp.aggregato.consumato;
+  ok(cons.ceduto === 300 && cons.utilizzato === 100 && cons.sospeso === 200 && cons.rifiutato === 50,
+    'cassetto azienda CSV: consumi classificati (ceduto 300, utilizzato 100, sospeso 200, rifiutato 50)');
+  const rMand = parDisp.aggregato.perCedenteAnno.find((r) => r.cedente === 'RSSMRA80A01H501K' && r.anno === 2024);
+  const rMand25 = parDisp.aggregato.perCedenteAnno.find((r) => r.cedente === 'RSSMRA80A01H501K' && r.anno === 2025);
+  ok(rMand && rMand.importo === 1000 && rMand.disponibile === 700
+    && rMand25 && rMand25.importo === 500 && rMand25.disponibile === 400,
+    'cassetto azienda CSV: per cedente e anno il disponibile sottrae cessioni in uscita e utilizzi (pro-rata)');
+  const rVero = parDisp.aggregato.perCedenteAnno.find((r) => r.cedente === 'VEROCR68T58H501X');
+  ok(rVero && rVero.importo === 200 && rVero.disponibile === 0 && rVero.sospeso === 200,
+    'cassetto azienda CSV: il credito sospeso e\u2019 nel totale ma non nel disponibile');
+  ok(cassettoCsvMod.classificaMovimento({ stato: 'ACCETTATO', cedente: '09941860968' }, '09941860968') === 'cessione-uscita'
+    && cassettoCsvMod.classificaMovimento({ stato: 'ACCETTATO', tipoAgevolazione: 'UTILIZZO F24' }, 'X') === 'utilizzo'
+    && cassettoCsvMod.classificaMovimento({ stato: 'IN ATTESA' }, 'X') === 'in-attesa',
+    'cassetto azienda CSV: classificazione dei movimenti per direzione e blocco');
+
   /* Riconciliazione CSV contro PDF del cassetto: scostamenti spiegati. */
   const sezioniFinte = [{ codiceTributo: '7719', descrizione: 'SCONTO SUPERBONUS 110', righe: [
     { anno: 2024, creditiRicevuti: { accettati: 2500 }, residuo: 0 },
