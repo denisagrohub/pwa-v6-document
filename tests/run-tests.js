@@ -3217,7 +3217,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && creditiMod.analizzaNome('APE-ante-intervento.pdf').voci[0] === 'sb-ape-ante'
     && creditiMod.analizzaNome('foto-cantiere.jpg') === null,
     'crediti analisi: il nome file distingue ante/post e i file non riconoscibili restano null');
-  ok(creditiMod.analizzaNome('a) MANDUCA-SALAMONE - Documenti comuni - Catasto - DOC.pdf') === null
+  ok(creditiMod.analizzaNome('a) MANDUCA-SALAMONE - Documenti comuni - DOC.pdf') === null
     && creditiMod.analizzaNome('SAL fine lavori.pdf').voci.includes('sb-sal')
     && creditiMod.analizzaNome('Enea sal 2.pdf') !== null,
     'crediti analisi: confine di parola ("sal" non matcha dentro "SALAMONE", matcha come parola intera)');
@@ -3268,6 +3268,38 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const asFb = anFb.analisi.associazioni[0];
   ok(anFb.analisi.associazioni.length === 1 && asFb && asFb.pratica === p1.pratica.codice,
     'crediti instradamento: file senza nome di cantiere -> comportamento precedente (prima pratica con la voce)');
+
+  /* Il nome del documento decide prima delle cartelle: «Asseverazioni
+   * precedenti/Modello comunicazione opzione...» e' un'opzione (la cartella
+   * dice dove sta, non cosa e'), e la radice della dataroom («Cessione
+   * Deste Denis») non trasforma ogni documento in un contratto di cessione. */
+  const pManduca = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Cantiere Manduca-Salamone', sottotipologia: 'ecobonus', annoCredito: 2024 });
+  ok(pManduca.ok, 'crediti matching: pratica Manduca-Salamone creata');
+  const anCartella = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'dataroom.rar', fileId: 'd-futuro', nome: 'Cessione Deste Denis/a) MANDUCA-SALAMONE/Ecobonus/Asseverazioni precedenti/497858_Modello_Comunicazione_opzione_sconto_in_fattura-cessione_credito_firmato.pdf', sha256: '1'.repeat(64) },
+    { spedizioneId: 'sp1', spedizioneNome: 'dataroom.rar', fileId: 'd-durc', nome: 'Cessione Deste Denis/a) MANDUCA-SALAMONE/Documenti comuni/Catasto/Ante/DOC_2065111757.pdf', sha256: '2'.repeat(64) }
+  ]);
+  const asCartella = anCartella.analisi.associazioni;
+  ok(asCartella.some((a) => a.voce === 'sb-opzione-ae' && a.pratica === pManduca.pratica.codice)
+    && !asCartella.some((a) => a.voce === 'sb-as-tecnica' && /Modello_Comunicazione/.test(a.file)),
+    'crediti matching: la cartella «Asseverazioni precedenti» non trasforma una comunicazione di opzione in asseverazione');
+  ok(asCartella.some((a) => a.voce === 'sb-visura-pre' && a.pratica === pManduca.pratica.codice)
+    && !asCartella.some((a) => a.voce === 'sb-contratto-cessione' && /DOC_2065111757/.test(a.file)),
+    'crediti matching: «catasto» riconosce la visura catastale e la radice «Cessione» non crea un contratto di cessione');
+
+  /* «condominio» non e' un token di cantiere: il file che cita «CONDOMINIO
+   * MARSILIO» finisce sulla pratica Marsilio anche quando una pratica del
+   * tenant si chiama «Condominio Montegrappa» (fuga tra cantieri del test
+   * reale Deste: ricevuta ADE di Marsilio sulla pratica Manduca). */
+  const pMars = storeCr.creaPratica({ tenant: 't1', tipologia: 'superbonus110', etichetta: 'Cantiere Marsilio', sottotipologia: 'ecobonus', annoCredito: 2024 });
+  ok(pMars.ok, 'crediti instradamento: pratica Marsilio creata');
+  const anMars = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'dataroom.rar', fileId: 'd-bonifico', nome: 'Cessione Deste Denis/d) MARSILIO/Sismabonus/SAL FINE LAVORI/ADE CIR 2500005 COMUNICAZIONE OPZIONE CONDOMINIO MARSILIO SUPERSISMABONUS SAL FINALE con ricevuta.pdf', sha256: '3'.repeat(64) }
+  ]);
+  const asMars = anMars.analisi.associazioni[0];
+  if (!asMars || asMars.pratica !== pMars.pratica.codice) console.log('DBG-MARS:', JSON.stringify(anMars.analisi.associazioni), pMars.pratica.codice);
+  ok(asMars && asMars.pratica === pMars.pratica.codice,
+    'crediti instradamento: «condominio» generico non pareggia col cantiere Montegrappa, il file di Marsilio resta a Marsilio');
 
   /* Dedup SHA-256: la stessa fattura arrivata in due cartelle duplicate non
    * entra due volte nella stessa voce (anche con fileId diversi); una
@@ -3444,9 +3476,9 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && creditiMod.analizzaTesto('pagina vuota senza termini utili') === null,
     'crediti testo: DOCFA riconosciuto dal contenuto, testo senza termini resta null');
   const anOcr = storeCr.proponiAnalisi('t1', [
-    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f5', nome: 'Cessione cedente/Rossi/NCV131.PDF', sha256: 'f'.repeat(64), testo: 'NOTIFICA PRELIMINARE per aggiornamento cantiere D.Lgs 81/2008 data della comunicazione e inizio lavori' }
+    { spedizioneId: 'sp1', spedizioneNome: 'Cessione cedente.rar', fileId: 'f5', nome: 'Cessione cedente/Rossi/NCV131.PDF', sha256: 'f'.repeat(64), testo: 'RELAZIONE TECNICA redatta dal professionista abilitato sugli interventi agevolati' }
   ]);
-  ok(anOcr.analisi.associazioni.some((a) => a.voce === 'sb-dich-notoria' && a.pratica === p1.pratica.codice),
+  ok(anOcr.analisi.associazioni.some((a) => a.voce === 'sb-relazione-tecnica' && a.pratica === p1.pratica.codice),
     'crediti testo: il file dal nome opaco viene associato grazie al testo OCR');
 
   /* Conferma in batch: le voci con documento e nessun esito passano a ok */

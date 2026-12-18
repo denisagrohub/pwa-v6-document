@@ -61,7 +61,7 @@ const PATTERN_FILE = [
   { parole: ['collaudo', 'marcatura ce', 'cespiti'], voci: ['i5-dotazione-beni'], kyc: [] },
   { parole: ['integrita aziendale', 'integrita'], voci: ['i5-integrita-aziendale'], kyc: [] },
   { parole: ['camerala'], voci: ['i5-visura-camerala'], kyc: [] },
-  { parole: ['visura'], voci: ['sb-visura-pre', 'sb-visura-post'], kyc: ['kyc-visura'] },
+  { parole: ['visura', 'catasto'], voci: ['sb-visura-pre', 'sb-visura-post'], kyc: ['kyc-visura'] },
   { parole: ['statuto', 'atto costitutivo', 'costitutivo'], voci: [], kyc: ['kyc-statuto'] },
   { parole: ['identita', 'tessera', 'carta d identita'], voci: ['sb-identita-parti'], kyc: ['kyc-identita'] },
   { parole: ['bilancio'], voci: [], kyc: ['kyc-bilanci'] },
@@ -73,6 +73,7 @@ const PATTERN_FILE = [
   { parole: ['asseverazione fiscale', 'asseveraz fiscale'], voci: ['sb-as-fiscale'], kyc: ['kyc-asseverazione-fiscale'] },
   { parole: ['asseverazione', 'asseverazioni', 'asseveraz'], voci: ['sb-as-tecnica'], kyc: ['kyc-enea'] },
   { parole: ['ape'], voci: ['sb-ape-ante', 'sb-ape-post'], kyc: [] },
+  { parole: ['comunicazione opzione', 'opzione sconto'], voci: ['sb-opzione-ae'], kyc: [] },
   { parole: ['bonifici', 'bonifico', 'bonifico istantaneo'], voci: ['sb-bonifici'], kyc: [] },
   { parole: ['bon'], voci: ['sb-bonifici'], kyc: [] },
   { parole: ['fatture', 'fattura'], voci: ['sb-fatture'], kyc: [] },
@@ -122,7 +123,7 @@ function normaNome(s) {
  * non deve rubare i file bonifico alle pratiche vere, e il nome del cedente
  * (comune a tutte le pratiche) non instrada nulla. */
 const PAROLE_DOCUMENTO = new Set(PATTERN_FILE.flatMap((p) => p.parole));
-const PAROLE_GENERICHE = new Set(['superbonus', 'ecobonus', 'sismabonus', 'barriere', 'fotovoltaico', 'industria', 'bonus', 'credito', 'crediti', 'pratica', 'pratiche', 'cantiere', 'cantieri', 'edilizia', 'impresa', 'azienda', 'cedente', 'documento', 'documenti', 'prova']);
+const PAROLE_GENERICHE = new Set(['superbonus', 'ecobonus', 'sismabonus', 'supersismabonus', 'barriere', 'fotovoltaico', 'industria', 'bonus', 'credito', 'crediti', 'pratica', 'pratiche', 'cantiere', 'cantieri', 'edilizia', 'impresa', 'azienda', 'cedente', 'documento', 'documenti', 'condominio', 'prova']);
 
 function tokensCantiere(pratica) {
   const out = new Set();
@@ -2554,7 +2555,18 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
        * dell'archivio («Cessione cedente/...») possono far matchare parole
        * che non c'entrano col documento. */
       const nomeBase = nomeSenzaFirma(f.nome);
-      const pat = (f.testo ? analizzaTesto(f.testo) : null) || analizzaNome(nomeBase) || analizzaNome(f.nome);
+      /* Il nome del DOCUMENTO decide prima delle cartelle: «Asseverazioni
+       * precedenti/Modello comunicazione opzione.pdf» e' un'opzione, non
+       * un'asseverazione, perche' la cartella descrive dove sta, non cosa e'.
+       * Se il nome non basta si scende alle cartelle, saltando la radice
+       * della dataroom («Cessione Deste Denis») che e' il nome della
+       * condivisione, non del documento. */
+      const segmenti = nomeBase.split('/');
+      const senzaRadice = segmenti.slice(1).join('/');
+      const pat = (f.testo ? analizzaTesto(f.testo) : null)
+        || analizzaNome(segmenti[segmenti.length - 1])
+        || analizzaNome(senzaRadice)
+        || analizzaNome(f.nome);
       if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId }); continue; }
       const gemelloDi = nomeBase !== f.nome ? nomeBase : null;
       if (gemelloDi && baseGiaUsato.has(normaNome(gemelloDi))) continue;
