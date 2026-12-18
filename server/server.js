@@ -13,6 +13,7 @@ const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
 const controlliPdf = require('./app-dati-pdf.js');
 const cassettoPdf = require('./app-cassetto-pdf.js');
+const cassettoCsvMod = require('./app-cassetto-csv.js');
 const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
 const sendMod = require('./app-send.js');
@@ -5893,6 +5894,134 @@ async function handleGestioneCassetto(req, res, id) {
   });
 }
 
+/* Cassetto fiscale a livello AZIENDA (cedente): si carica una volta e
+ * vale per tutte le pratiche-cantiere del cedente. Fonti accettate: il
+ * CSV «Lista Movimenti» della Piattaforma AE (storia delle cessioni) e il
+ * PDF «Monitoraggio crediti tracciabili» (stato per codice tributo e
+ * anno). Azioni: 'proponi' legge il file e propone, 'conferma' applica
+ * (la conferma resta all'operatore), 'riconcilia' confronta quote delle
+ * pratiche e cassetto. */
+async function handleGestioneCassettoAzienda(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Tenant del cedente mancante' });
+  const azione = String((payload && payload.azione) || 'proponi');
+  if (azione === 'riconcilia') {
+    const ric = creditiStore.riconciliaAzienda(tenant);
+    if (!ric.ok) return sendJson(res, 400, { ok: false, error: ric.error });
+    audit.append('operatore', 'crediti-cassetto-azienda-riconcilia', { tenant, anomalie: ric.anomalie.length });
+    return sendJson(res, 200, ric);
+  }
+  if (azione === 'ripartizione') {
+    const prop = creditiStore.proponiRipartizione(tenant);
+    if (!prop.ok) return sendJson(res, 400, { ok: false, error: prop.error });
+    audit.append('operatore', 'crediti-ripartizione-proposta', {
+      tenant, proposti: prop.ripartizione.filter((a) => a.stato === 'proposto').length,
+      confermati: prop.ripartizione.filter((a) => a.stato === 'confermato').length,
+      ambigui: prop.ambigui.length, nonTrovati: prop.nonTrovati.length
+    });
+    return sendJson(res, 200, prop);
+  }
+  if (azione === 'conferma-ripartizione') {
+    const esito = creditiStore.confermaRipartizione(tenant, payload.assegnazioni);
+    if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+    salvaCrediti();
+    audit.append('operatore', 'crediti-ripartizione-confermata', { tenant, assegnati: esito.assegnati });
+    return sendJson(res, 200, esito);
+  }
+  if (azione === 'conferma') {
+    const esito = creditiStore.caricaCassettoAzienda(tenant, {
+      tipo: payload.tipo,
+      parse: payload.parse,
+      fonte: payload.fonte
+    });
+    if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+    salvaCrediti();
+    audit.append('operatore', 'crediti-cassetto-azienda-confermato', {
+      tenant, tipo: payload.tipo,
+      movimenti: payload.tipo === 'csv' && payload.parse && Array.isArray(payload.parse.movimenti) ? payload.parse.movimenti.length : 0
+    });
+    return sendJson(res, 200, esito);
+  }
+  const spedizioneId = String((payload && payload.spedizioneId) || '').trim();
+  const fileId = String((payload && payload.fileId) || '').trim();
+  if (!spedizioneId || !fileId) return sendJson(res, 400, { ok: false, error: 'Scegli il file della Lista Movimenti (CSV) o del Monitoraggio crediti (PDF)' });
+  const rec = spedizioniStore.lista().find((x) => x.id === spedizioneId);
+  const f = rec && (rec.files || []).find((x) => x.id === fileId);
+  if (!f) return sendJson(res, 404, { ok: false, error: 'File non trovato nella spedizione' });
+  const buffer = await leggiFileDecifrato(spedizioneId, fileId, tenant);
+  if (!buffer) return sendJson(res, 400, { ok: false, error: 'File non leggibile (serve la modalita\u2019 conservazione)' });
+  const fonte = { spedizioneId, fileId, nome: f.nome, sha256: f.sha256 || null, cid: rec.cid || null };
+  const isPdf = buffer.subarray(0, 5).toString('latin1') === '%PDF-' || /\.pdf$/i.test(f.nome || '');
+  if (isPdf) {
+    let piattaforma;
+    try {
+      const posizioni = await cassettoPdf.estraiPosizioniPdf(buffer, { pagine: 20 });
+      piattaforma = cassettoPdf.parsaCassettoPiattaforma(posizioni);
+    } catch (_) { piattaforma = null; }
+    if (!piattaforma || !piattaforma.ok || !piattaforma.righe.length) {
+      return sendJson(res, 400, { ok: false, error: 'PDF non riconosciuto come Monitoraggio crediti tracciabili della Piattaforma AE' });
+    }
+    const sezioni = piattaforma.sezioni.map((s) => ({ codiceTributo: s.codiceTributo, descrizione: s.descrizione, righe: s.righe, totale: s.totale }));
+    audit.append('operatore', 'crediti-cassetto-azienda-proposta', { tenant, tipo: 'pdf', codici: sezioni.map((s) => s.codiceTributo) });
+    return sendJson(res, 200, {
+      ok: true, tipo: 'pdf', fonte,
+      parse: { ok: true, sezioni, controlli: piattaforma.controlli, intestazione: piattaforma.intestazione, totali: piattaforma.totali }
+    });
+  }
+  const parse = cassettoCsvMod.parsaListaMovimentiCsv(buffer);
+  if (!parse.ok) return sendJson(res, 400, { ok: false, error: parse.error || 'CSV non riconosciuto come Lista Movimenti della Piattaforma AE' });
+  audit.append('operatore', 'crediti-cassetto-azienda-proposta', {
+    tenant, tipo: 'csv', movimenti: parse.movimenti.length, totale: parse.aggregato.totale, controlli: parse.controlli.length
+  });
+  return sendJson(res, 200, {
+    ok: true, tipo: 'csv', fonte,
+    parse: { ok: true, filtri: parse.filtri, movimenti: parse.movimenti, controlli: parse.controlli, aggregato: parse.aggregato, righeScartate: parse.righeScartate }
+  });
+}
+
+/* Report del portafoglio azienda: cassetto per codice tributo e anno,
+ * riconciliazione con gli scostamenti, quote non assegnate e lotti
+ * pronti. Certificato nel deposito come i report di pratica e di lotto. */
+async function handleGestioneReportAzienda(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const tenant = String((payload && payload.tenant) || '').trim();
+  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Tenant del cedente mancante' });
+  const cassetto = creditiStore.cassettoAziendaDi(tenant);
+  if (!cassetto) return sendJson(res, 400, { ok: false, error: 'Cassetto azienda non caricato: prima carica il CSV della Lista Movimenti' });
+  const esito = await creditiStore.reportAziendaPdf(tenant);
+  if (!esito || !esito.pdf) return sendJson(res, 500, { ok: false, error: 'Report non disponibile' });
+  const deposito = await registraDepositoLotto({
+    tenant,
+    azienda: creditiStore.nomeCedente(tenant),
+    nome: 'Report portafoglio azienda',
+    dichiarati: (payload && payload.dichiarati) || null,
+    note: 'Report portafoglio azienda: cassetto fiscale, riconciliazione quote-cantieri e lotti pronti',
+    files: [{ nome: 'report-azienda-portafoglio.pdf', bytes: esito.pdf }]
+  });
+  let cid = null;
+  if (deposito.ok) cid = deposito.deposito.cid;
+  audit.append('operatore', 'crediti-report-azienda', { tenant, cid, anomalie: esito.riconciliazione ? esito.riconciliazione.anomalie.length : null });
+  return sendJson(res, 200, {
+    ok: true, cid, reportPdf: esito.pdf.toString('base64'),
+    riconciliazione: esito.riconciliazione
+  });
+}
+
 /* Lotti di crediti: selezioni di quote pronte per la proposta all'acquirente. */
 async function handleGestioneCreditiLotti(req, res) {
   if (!accessOk(req, res)) return;
@@ -8129,6 +8258,12 @@ const server = http.createServer((req, res) => {
   const credCassetto = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/cassetto$/.exec(pathname);
   if (credCassetto && req.method === 'POST') {
     return handleGestioneCassetto(req, res, credCassetto[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-cassetto-azienda' && req.method === 'POST') {
+    return handleGestioneCassettoAzienda(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-report-azienda' && req.method === 'POST') {
+    return handleGestioneReportAzienda(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-lotti' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneCreditiLotti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
