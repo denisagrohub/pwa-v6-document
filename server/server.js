@@ -5253,18 +5253,17 @@ async function handleGestioneSpedizioneFileDl(req, res, id, fileId) {
    * il nome interno individua il file dentro l'archivio del padre. */
   const entry = new URL(req.url, 'http://x').searchParams.get('entry');
   if (entry) {
-    const buf = await leggiFileDecifrato(id, fileId, t.tenant);
-    const z = buf ? creditiStore.leggiZip(buf) : null;
-    const e = z && z.ok ? z.entries.find((x) => x.nome === entry) : null;
-    if (!e) return sendJson(res, 404, { ok: false, error: 'File interno all\u2019archivio non trovato' });
+    const buf = await leggiFileDecifrato(id, fileId, t.tenant, ARCHIVIO_FILE_MAX_BYTE);
+    const dati = buf ? await datiEntryInArchivio(buf, f.nome.split('/')[0], entry) : null;
+    if (!dati) return sendJson(res, 404, { ok: false, error: 'File interno all\u2019archivio non trovato' });
     const nomeInterno = entry.split('/').pop() || 'documento';
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
-      'Content-Length': e.dati.length,
+      'Content-Length': dati.length,
       'Content-Disposition': 'attachment; filename="' + String(nomeInterno).replace(/[^ -~]/g, '_').replace(/"/g, '') + '"',
       'Cache-Control': 'no-store'
     });
-    res.end(e.dati);
+    res.end(dati);
     return;
   }
   res.writeHead(200, {
@@ -5485,8 +5484,10 @@ async function generaReportCredito(id) {
   return { ok: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: esito.pdf.toString('base64') };
 }
 
-/* Legge in chiaro un file conservato (per l'OCR), con un tetto di size. */
-async function leggiFileDecifrato(spedId, fileId, tenant) {
+/* Legge in chiaro un file conservato (per l'OCR), con un tetto di size:
+ * 25 MB per i documenti, tetto a parte (e piu' alto) per gli archivi. */
+async function leggiFileDecifrato(spedId, fileId, tenant, byteMax) {
+  const limite = byteMax || 25 * 1024 * 1024;
   const rec = spedizioniStore.lista().find((x) => x.id === String(spedId));
   const f = rec && (rec.files || []).find((x) => x.id === String(fileId));
   if (!rec || !f || !rec.conservazione) return null;
@@ -5494,9 +5495,9 @@ async function leggiFileDecifrato(spedId, fileId, tenant) {
   let tot = 0;
   const esito = await spedizioniStore.scaricaFile(spedId, fileId, tenant, (buf) => {
     tot += buf.length;
-    if (tot <= 25 * 1024 * 1024) blocchi.push(buf);
+    if (tot <= limite) blocchi.push(buf);
   });
-  if (!esito.ok || !blocchi.length || tot > 25 * 1024 * 1024) return null;
+  if (!esito.ok || !blocchi.length || tot > limite) return null;
   return Buffer.concat(blocchi);
 }
 
@@ -5508,29 +5509,96 @@ const OCR_DOC_MAX = 6;
 /* Limite di documenti ambigui classificati col contenuto (OCR) per analisi:
  * il resto resta tra gli ambigui e si riprende all'analisi successiva. */
 const OCR_AMB_MAX = Number(process.env.V6_OCR_AMB_MAX) || 25;
+/* Archivi dei cedenti (.zip, .rar): tetti e cache. Un archivio di pratica
+ * completa arriva da centinaia di MB (il RAR Deste: 713 MB compressi,
+ * ~600 documenti dentro), quindi la lettura per gli archivi ha un tetto
+ * proprio, separato da quello dell'OCR, e l'estrazione ricorsiva apre anche
+ * gli archivi annidati fino a ARCHIVI_PROF_MAX livelli. Sopra
+ * ARCHIVIO_CACHE_MIN_BYTE i contenuti estratti vanno una volta sola su disco
+ * (cache in /tmp/v6-archivi, ripulita dopo 24 ore): l'OCR rilegge i
+ * documenti da li' senza riaprire il RAR per ogni documento. */
+const ARCHIVI_RE = /\.(zip|rar)$/i;
+const ARCHIVI_PROF_MAX = 3;
+const ARCHIVIO_FILE_MAX_BYTE = (Number(process.env.V6_ARCHIVIO_FILE_MAX_MB) || 2048) * 1024 * 1024;
+const ARCHIVIO_CACHE_MIN_BYTE = (Number(process.env.V6_ARCHIVIO_CACHE_MIN_MB) || 32) * 1024 * 1024;
+function pulisciCacheArchivi() {
+  const radice = path.join(os.tmpdir(), 'v6-archivi');
+  try {
+    for (const d of fs.readdirSync(radice)) {
+      const p = path.join(radice, d);
+      try { if (Date.now() - fs.statSync(p).mtimeMs > 24 * 60 * 60 * 1000) fs.rmSync(p, { recursive: true, force: true }); } catch (_) { /* ignora */ }
+    }
+  } catch (_) { /* la cache e' un'ottimizzazione: se manca si riapre l'archivio */ }
+}
+/* Cerca un file interno per percorso («interno.zip/cartella/doc.pdf»),
+ * scendendo negli archivi annidati: a ogni livello trova la voce col
+ * prefisso di percorso piu' lungo; se quella voce e' a sua volta un
+ * archivio, la discesa continua al suo interno coi segmenti rimasti. */
+async function cercaInArchivio(z, parti) {
+  for (let i = parti.length; i > 0; i--) {
+    const e = z.entries.find((x) => x.nome === parti.slice(0, i).join('/'));
+    if (!e) continue;
+    if (i === parti.length) return e.dati;
+    const zz = await creditiStore.leggiArchivio(e.nome, e.dati);
+    if (!zz || !zz.ok) return null;
+    return cercaInArchivio(zz, parti.slice(i));
+  }
+  return null;
+}
+async function datiEntryInArchivio(buf, nomeArchivio, percorso) {
+  const parti = String(percorso || '').split('/').filter(Boolean);
+  const z = await creditiStore.leggiArchivio(nomeArchivio, buf);
+  if (!z || !z.ok) return null;
+  return cercaInArchivio(z, parti);
+}
 async function analizzaCedente(tenant) {
-  /* Gli ARCHIVI (.zip) non si analizzano da chiusi: si estraggono e ogni
-   * file interno entra nell'analisi come documento a se' (nome = percorso
-   * dentro l'archivio, SHA-256 proprio per la dedup). L'archivio esce dalla
-   * lista: le voci non sono piu' certificate da un file che non si apre. */
-  const statZip = { archivi: 0, fileInterni: 0, falliti: 0 };
+  /* Gli ARCHIVI (.zip, .rar) non si analizzano da chiusi: si estraggono in
+   * profondita' e ogni file interno entra nell'analisi come documento a se'
+   * (nome = percorso dentro l'archivio, SHA-256 proprio per la dedup).
+   * L'archivio esce dalla lista: le voci non sono piu' certificate da un
+   * file che non si apre. Quello che non si apre resta in lista e la voce
+   * segnala «archivio non aperto». */
+  pulisciCacheArchivi();
+  const statZip = { archivi: 0, fileInterni: 0, falliti: 0, annidati: 0 };
   const filesBase = spedizioniStore.lista()
     .filter((sp) => sp.tenant === tenant)
     .flatMap((sp) => (sp.files || []).map((f) => ({
       spedizioneId: sp.id, spedizioneNome: sp.nome, fileId: f.id, nome: f.nome, sha256: f.sha256
     })));
   const files = [];
-  for (const f of filesBase) {
-    if (!/\.zip$/i.test(f.nome)) { files.push(f); continue; }
-    const buf = await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant);
-    const z = buf ? creditiStore.leggiZip(buf) : null;
-    if (!z || !z.ok) { files.push(f); continue; }
+  const estraiArchivio = async (f, prof, dati) => {
+    const buf = dati || await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
+    const z = buf ? await creditiStore.leggiArchivio(f.nome, buf) : null;
+    if (!z || !z.ok) { files.push(f); if (prof === 1) statZip.falliti++; return; }
     statZip.archivi++;
+    if (prof > 1) statZip.annidati++;
+    let cacheDir = null;
+    if (!dati && buf.length >= ARCHIVIO_CACHE_MIN_BYTE) {
+      cacheDir = path.join(os.tmpdir(), 'v6-archivi', String(tenant).replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + f.spedizioneId + '-' + f.fileId);
+      try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (_) { cacheDir = null; }
+    }
     for (const e of z.entries) {
-      files.push({ spedizioneId: f.spedizioneId, spedizioneNome: f.spedizioneNome, fileId: f.fileId, nome: f.nome + '/' + e.nome, sha256: e.sha256, entry: e.nome });
+      const prefisso = prof === 1 ? '' : f.entry + '/';
+      const interno = {
+        spedizioneId: f.spedizioneId, spedizioneNome: f.spedizioneNome, fileId: f.fileId,
+        nome: f.nome + '/' + e.nome, sha256: e.sha256, entry: prefisso + e.nome
+      };
+      if (cacheDir && e.dati) {
+        try {
+          const percorso = path.join(cacheDir, String(interno.entry).replace(/[/\\]+/g, '__'));
+          fs.writeFileSync(percorso, e.dati);
+          interno.cache = percorso;
+        } catch (_) { /* la cache e' un'ottimizzazione: senza si riapre l'archivio */ }
+      }
+      if (ARCHIVI_RE.test(e.nome) && prof < ARCHIVI_PROF_MAX) { await estraiArchivio(interno, prof + 1, e.dati); continue; }
+      files.push(interno);
     }
     statZip.fileInterni += z.entries.length;
     statZip.falliti += (z.fallite || []).length;
+  };
+  for (const f of filesBase) {
+    if (!ARCHIVI_RE.test(f.nome)) { files.push(f); continue; }
+    await estraiArchivio(f, 1, null);
   }
   const esito = creditiStore.proponiAnalisi(tenant, files);
   if (!esito.ok) return esito;
@@ -5547,15 +5615,16 @@ async function analizzaCedente(tenant) {
   if (statZip.archivi) analisi.zip = statZip;
 
   /* Contenuto del file (o del file interno all'archivio, via `entry`) per
-   * l'OCR: gli estratti interni non esistono come file della spedizione. */
+   * l'OCR: gli estratti in cache si leggono da disco, gli altri si ricavano
+   * riaprendo l'archivio (con discesa negli archivi annidati). */
   const leggiContenuto = async (f) => {
-    const buf = await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant);
+    if (f.cache) {
+      try { return fs.readFileSync(f.cache); } catch (_) { return null; }
+    }
+    const buf = await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
     if (!buf) return null;
     if (!f.entry) return buf;
-    const z = creditiStore.leggiZip(buf);
-    if (!z || !z.ok) return null;
-    const e = z.entries.find((x) => x.nome === f.entry);
-    return e ? e.dati : null;
+    return datiEntryInArchivio(buf, String(f.nome || f.file || '').split('/')[0], f.entry);
   };
 
   /* Fase 1b: i file che il nome non dice nulla li classifica il CONTENUTO

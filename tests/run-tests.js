@@ -3370,6 +3370,59 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(voceZip.files.some((f) => f.entry === 'Ziprosi SUAP-ricevuta.pdf' && f.nome === 'archivio.zip/Ziprosi SUAP-ricevuta.pdf'),
     'crediti zip: l\u2019allegato conserva la entry e il nome composto archivio/interno');
 
+  /* RAR: lettore WASM (node-unrar-js), stessa forma di leggiZip. Il fixture
+   * RAR4 e' costruito al volo: marker, intestazioni con CRC e file «stored». */
+  function crc32Rar(buf) {
+    let c = ~0;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i];
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+    }
+    return ~c >>> 0;
+  }
+  function creaRar(files) {
+    const bloccoRar = (tipo, flags, corpo) => {
+      const h = Buffer.alloc(7);
+      h.writeUInt8(tipo, 2);
+      h.writeUInt16LE(flags, 3);
+      h.writeUInt16LE(7 + corpo.length, 5);
+      h.writeUInt16LE(crc32Rar(Buffer.concat([Buffer.from([tipo]), h.subarray(3), corpo])) & 0xFFFF, 0);
+      return Buffer.concat([h, corpo]);
+    };
+    const parti = [Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]), bloccoRar(0x73, 0x0000, Buffer.alloc(6))];
+    for (const f of files) {
+      const nome = Buffer.from(f.nome, 'utf8');
+      const corpo = Buffer.alloc(25 + nome.length);
+      corpo.writeUInt32LE(f.dati.length, 0);
+      corpo.writeUInt32LE(f.dati.length, 4);
+      corpo.writeUInt8(3, 8);
+      corpo.writeUInt32LE(crc32Rar(f.dati), 9);
+      corpo.writeUInt32LE(0x4D000000, 13);
+      corpo.writeUInt8(20, 17);
+      corpo.writeUInt8(0x30, 18);
+      corpo.writeUInt16LE(nome.length, 19);
+      corpo.writeUInt32LE(0x20, 21);
+      nome.copy(corpo, 25);
+      parti.push(bloccoRar(0x74, 0x8000, corpo), f.dati);
+    }
+    parti.push(bloccoRar(0x7b, 0x4000, Buffer.alloc(0)));
+    return Buffer.concat(parti);
+  }
+  const rarBuf = creaRar([
+    { nome: 'Visura pre intervento.pdf', dati: Buffer.from('%PDF visura dentro rar') },
+    { nome: 'sotto/interno.zip', dati: zipBuf }
+  ]);
+  const rLetto = await creditiMod.leggiRar(rarBuf);
+  ok(rLetto.ok && rLetto.entries.length === 2 && rLetto.entries[0].nome === 'Visura pre intervento.pdf'
+    && rLetto.entries[0].dati.toString().includes('dentro rar')
+    && rLetto.entries[0].sha256 === cryptoTest.createHash('sha256').update(Buffer.from('%PDF visura dentro rar')).digest('hex'),
+    'crediti rar: il lettore estrae i file interni con SHA-256 corretto');
+  ok(!creditiMod.leggiRar(Buffer.from('non e un rar')).ok, 'crediti rar: buffer non-rar rifiutato senza throw');
+  const rarSmistato = await creditiMod.leggiArchivio('archivio.rar', rarBuf);
+  const zipSmistato = await creditiMod.leggiArchivio('archivio.zip', zipBuf);
+  ok(rarSmistato.ok && rarSmistato.entries.length === 2 && zipSmistato.ok && zipSmistato.entries.length === 2,
+    'crediti archivio: leggiArchivio smista .rar e .zip al lettore giusto');
+
   /* Solo archivio o firma: la voce arriva ma non si certifica da sola. */
   const anChiuso = storeCr.proponiAnalisi('t1', [
     { spedizioneId: 'sp1', spedizioneNome: 'sped', fileId: 'f12', nome: 'asseverazione Ziprosi da aprire.zip', sha256: 'd'.repeat(64) }

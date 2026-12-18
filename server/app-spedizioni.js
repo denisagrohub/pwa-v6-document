@@ -23,7 +23,7 @@ const path = require('path');
 
 const CHUNK = 8 * 1024 * 1024;
 const FILE_MAX = 1000;
-const FILE_BYTE_MAX = Number(process.env.V6_SPEDIZIONE_FILE_MAX_MB || 500) * 1024 * 1024;
+const FILE_BYTE_MAX = Number(process.env.V6_SPEDIZIONE_FILE_MAX_MB || 2000) * 1024 * 1024;
 const TOT_BYTE_MAX = Number(process.env.V6_SPEDIZIONE_TOT_MAX_GB || 5) * 1024 * 1024 * 1024;
 const SPEDIZIONI_MAX = Number(process.env.V6_SPEDIZIONI_MAX || 100);
 const NOME_MAX = 200;

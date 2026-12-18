@@ -210,10 +210,17 @@ function statoVoceDi(item, v) {
   return { stato, valido: aperti.length > 0, parziale: parziale && !verificato };
 }
 
+/* Tetti difensivi comuni ai lettori di archivi (.zip, .rar): un archivio non
+ * puo' esplodersi in memoria senza limite (zip bomb). Regolabili da ambiente
+ * per i pacchetti grandi dei cedenti (il RAR Deste e' da 713 MB compressi,
+ * ~600 documenti dentro). */
+const ARCHIVIO_MAX_VOCI = Number(process.env.V6_ARCHIVIO_MAX_VOCI) || 2000;
+const ARCHIVIO_MAX_BYTE = (Number(process.env.V6_ARCHIVIO_MAX_MB) || 2048) * 1024 * 1024;
+
 /* Lettore ZIP minimo (solo librerie Node: zlib per deflate, nessuna
  * dipendenza). Legge la central directory, estrae i file con metodo
  * «stored» (0) e «deflate» (8), calcola lo SHA-256 per la dedup. Limiti
- * difensivi: niente cifrati, max 300 voci, max 100 MB decompressi. */
+ * difensivi: niente cifrati, oltre ARCHIVIO_MAX_VOCI/MAX_BYTE si rifiuta. */
 function leggiZip(buffer) {
   try {
     const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
@@ -253,15 +260,74 @@ function leggiZip(buffer) {
       if (metodo === 0) dati = Buffer.from(grezzo);
       else dati = require('zlib').inflateRawSync(grezzo);
       totale += dati.length;
-      if (totale > 100 * 1024 * 1024) return { ok: false, error: 'Archivio troppo grande (oltre 100 MB decompressi)' };
+      if (totale > ARCHIVIO_MAX_BYTE) return { ok: false, error: 'Archivio troppo grande (oltre ' + Math.round(ARCHIVIO_MAX_BYTE / 1024 / 1024) + ' MB decompressi)' };
       entries.push({ nome, dati, sha256: crypto.createHash('sha256').update(dati).digest('hex') });
-      if (entries.length >= 300) return { ok: false, error: 'Archivio con troppe voci (oltre 300)' };
+      if (entries.length >= ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
     }
     if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
     return { ok: true, entries, fallite };
   } catch (err) {
     return { ok: false, error: 'Archivio non leggibile: ' + err.message };
   }
+}
+
+/* Lettore RAR (incluso RAR5) via node-unrar-js: implementazione WASM di
+ * unrar, nessun binario da installare sul server. Estrae tutti i file,
+ * calcola lo SHA-256 per la dedup e rispetta gli stessi tetti difensivi
+ * dello ZIP. I RAR multi-parte (.part1.rar con parti successive mancanti)
+ * escono in fallite/error: il report segnala l'archivio come non aperto.
+ * Ogni estrazione usa un'istanza WASM propria: lo stato C++ di unrar non e'
+ * rientrante (globali di libreria) e sull'istanza condivisa un'apertura
+ * fallita o un archivio lasciato aperto avvelenerebbe le estrazioni
+ * successive (ERAR_EREAD su archivi validi). */
+let fabbricaUnrar = null;
+function leggiRar(buffer) {
+  return (async () => {
+    const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+    try {
+      if (fabbricaUnrar === null) {
+        try { fabbricaUnrar = require('node-unrar-js/dist/js/unrar'); } catch (_) { fabbricaUnrar = false; }
+      }
+      if (!fabbricaUnrar) return { ok: false, error: 'Lettore RAR non installato sul server (manca node-unrar-js)' };
+      const crypto = require('crypto');
+      const mod = await fabbricaUnrar();
+      let estratti;
+      try {
+        const { ExtractorData } = require('node-unrar-js/dist/js/ExtractorData');
+        const extractor = new ExtractorData(mod, b, '');
+        mod.extractor = extractor;
+        estratti = extractor.extract();
+      } catch (_) {
+        const api = require('node-unrar-js');
+        const extractor = await api.createExtractorFromData({ data: b });
+        estratti = extractor.extract();
+      }
+      const entries = [];
+      const fallite = [];
+      let totale = 0;
+      for (const item of estratti.files) {
+        const h = item.fileHeader || {};
+        const nome = String(h.name || '').replace(/\\/g, '/');
+        if (!nome || nome.endsWith('/') || (h.flags && h.flags.directory)) continue;
+        if (!item.extraction) { fallite.push({ nome, motivo: 'File non estratto' }); continue; }
+        const dati = Buffer.from(item.extraction);
+        totale += dati.length;
+        if (totale > ARCHIVIO_MAX_BYTE) return { ok: false, error: 'Archivio troppo grande (oltre ' + Math.round(ARCHIVIO_MAX_BYTE / 1024 / 1024) + ' MB decompressi)' };
+        entries.push({ nome, dati, sha256: crypto.createHash('sha256').update(dati).digest('hex') });
+        if (entries.length >= ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
+      }
+      if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
+      return { ok: true, entries, fallite };
+    } catch (err) {
+      return { ok: false, error: 'Archivio RAR non leggibile: ' + err.message };
+    }
+  })();
+}
+
+/* Smistamento per estensione: il resto del server non deve sapere se il
+ * cedente ha caricato uno .zip o un .rar (o entrambi annidati). */
+function leggiArchivio(nome, buffer) {
+  return /\.rar$/i.test(String(nome || '')) ? leggiRar(buffer) : Promise.resolve(leggiZip(buffer));
 }
 
 /* Riconoscimento dal TESTO del documento (OCR): il nome puo' non dire nulla
@@ -3647,8 +3713,8 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
-    serialize, hydrate, stats, leggiZip
+    serialize, hydrate, stats, leggiZip, leggiArchivio
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, statoVoceDi };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, leggiRar, leggiArchivio, statoVoceDi };
