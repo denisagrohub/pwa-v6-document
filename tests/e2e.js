@@ -794,6 +794,8 @@ function assert(cond, msg) {
   const spedForma = await req('GET', '/api/app/gestione/spedizioni', null, loginForma.json().token);
   assert(spedForma.status === 200 && !(spedForma.json().miei || []).some((s) => s.id === spedId),
     'spedizioni: la spedizione di un altro tenant non compare (isolamento)');
+  assert(spedForma.status === 200 && (spedForma.json().registro || []).length === 0,
+    'spedizioni: registro generale vuoto per il tenant');
   const spedElim = await req('DELETE', '/api/app/gestione/spedizioni/' + spedId, null, tok);
   assert(spedElim.status === 200 && spedElim.json().ok, 'spedizioni: eliminazione dalla dashboard');
   const spedFdlDopo = await req('GET', '/api/app/gestione/spedizioni/' + spedId + '/files/' + regG.json().file.id, null, tok);
@@ -864,6 +866,8 @@ function assert(cond, msg) {
   const credAziendaVede = await req('GET', '/api/app/gestione/crediti', null, loginForma.json().token);
   assert(credAziendaVede.status === 200 && (credAziendaVede.json().miei || []).some((p) => p.id === credId),
     'crediti: la pratica compare nella dashboard dell\u2019azienda cedente');
+  assert(credAziendaVede.status === 200 && (credAziendaVede.json().registro || []).length === 0,
+    'crediti: registro generale vuoto per il tenant');
   const credDelibera = credCrea.json().pratica.voci.some((v) => v.codice === 'sb-delibera')
     && credCrea.json().pratica.voci.some((v) => v.codice === 'sb-ape-ante');
   assert(credDelibera, 'crediti: condizioni del template applicate (multiutenza + ecobonus)');
@@ -971,6 +975,9 @@ function assert(cond, msg) {
   const pagCrediti = await req('GET', '/crediti');
   assert(pagCrediti.status === 200 && pagCrediti.buf.toString().includes('V6crediti'),
     'crediti console: la pagina /crediti serve la console dedicata');
+  const pagDashboardCrediti = await req('GET', '/dashboardcrediti');
+  assert(pagDashboardCrediti.status === 200 && pagDashboardCrediti.buf.toString().includes('Dashboard V6crediti'),
+    'crediti console: la pagina /dashboardcrediti serve la dashboard dedicata');
   const cedNoTok = await req('GET', '/api/app/gestione/crediti-cedenti');
   assert(cedNoTok.status === 401, 'crediti console: registro cedenti senza token -> 401');
   const cedAzienda = await req('GET', '/api/app/gestione/crediti-cedenti', null, loginForma.json().token);
