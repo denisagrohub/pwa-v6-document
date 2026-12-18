@@ -1068,6 +1068,92 @@ function assert(cond, msg) {
     'crediti console: documento della spedizione del cedente associato con sha256 e cid');
   const pratCedElim = await req('DELETE', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok);
   assert(pratCedElim.status === 200, 'crediti console: pulizia pratica di prova');
+
+  /* Archivi del cedente: un .rar che contiene uno .zip che contiene il
+   * documento. Il server apre il RAR, scende nello ZIP annidato e propone
+   * il documento interno sulla voce; il download interno segue lo stesso
+   * percorso (entry «interno.zip/documento.pdf»). */
+  function crc32E2e(buf) {
+    let c = ~0;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i];
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+    }
+    return ~c >>> 0;
+  }
+  function creaZipE2e(files) {
+    const blocchi = [], centrali = [];
+    let offset = 0;
+    for (const f of files) {
+      const nBuf = Buffer.from(f.nome, 'utf8');
+      const locale = Buffer.alloc(30);
+      locale.writeUInt32LE(0x04034b50, 0); locale.writeUInt16LE(20, 4); locale.writeUInt16LE(0, 8);
+      locale.writeUInt32LE(f.dati.length, 18); locale.writeUInt32LE(f.dati.length, 22); locale.writeUInt16LE(nBuf.length, 26);
+      blocchi.push(locale, nBuf, f.dati);
+      const cen = Buffer.alloc(46);
+      cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(0, 10);
+      cen.writeUInt32LE(f.dati.length, 20); cen.writeUInt32LE(f.dati.length, 24);
+      cen.writeUInt16LE(nBuf.length, 28); cen.writeUInt32LE(offset, 42);
+      centrali.push(Buffer.concat([cen, nBuf]));
+      offset += 30 + nBuf.length + f.dati.length;
+    }
+    const cd = Buffer.concat(centrali);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(files.length, 10); eocd.writeUInt16LE(files.length, 8);
+    eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...blocchi, cd, eocd]);
+  }
+  function bloccoRarE2e(tipo, flags, corpo) {
+    const h = Buffer.alloc(7);
+    h.writeUInt8(tipo, 2); h.writeUInt16LE(flags, 3); h.writeUInt16LE(7 + corpo.length, 5);
+    h.writeUInt16LE(crc32E2e(Buffer.concat([Buffer.from([tipo]), h.subarray(3), corpo])) & 0xFFFF, 0);
+    return Buffer.concat([h, corpo]);
+  }
+  function creaRarE2e(files) {
+    const parti = [Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]), bloccoRarE2e(0x73, 0x0000, Buffer.alloc(6))];
+    for (const f of files) {
+      const nome = Buffer.from(f.nome, 'utf8');
+      const corpo = Buffer.alloc(25 + nome.length);
+      corpo.writeUInt32LE(f.dati.length, 0); corpo.writeUInt32LE(f.dati.length, 4); corpo.writeUInt8(3, 8);
+      corpo.writeUInt32LE(crc32E2e(f.dati), 9); corpo.writeUInt32LE(0x4D000000, 13);
+      corpo.writeUInt8(20, 17); corpo.writeUInt8(0x30, 18); corpo.writeUInt16LE(nome.length, 19); corpo.writeUInt32LE(0x20, 21);
+      nome.copy(corpo, 25);
+      parti.push(bloccoRarE2e(0x74, 0x8000, corpo), f.dati);
+    }
+    parti.push(bloccoRarE2e(0x7b, 0x4000, Buffer.alloc(0)));
+    return Buffer.concat(parti);
+  }
+  const corpoVisuraRar = Buffer.from('%PDF visura dentro rar annidato');
+  const rarVisure = creaRarE2e([
+    { nome: 'interno.zip', dati: creaZipE2e([{ nome: 'Visura pre intervento.pdf', dati: corpoVisuraRar }]) }
+  ]);
+  const spedRar = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'visure-in-rar', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  assert(spedRar.status === 200 && spedRar.json().ok, 'crediti archivi: spedizione con conservazione per il RAR del cedente');
+  const spedRarId = spedRar.json().spedizione.id;
+  const rarFile = await req('POST', '/api/app/gestione/spedizioni/' + spedRarId + '/files',
+    { nome: 'archivio-visure.rar', dimensione: rarVisure.length }, tok);
+  assert(rarFile.status === 200 && rarFile.json().ok, 'crediti archivi: il .rar da ' + rarVisure.length + ' byte e\u2019 accettato in spedizione');
+  const rarChunk = await spedRaw('/api/app/gestione/spedizioni/' + spedRarId + '/files/' + rarFile.json().file.id + '/0', rarVisure, tok);
+  assert(rarChunk.status === 200 && rarChunk.json().ok, 'crediti archivi: chunk del .rar accettato');
+  const rarChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedRarId + '/chiudi', {}, tok);
+  assert(rarChiudi.status === 200 && rarChiudi.json().ok, 'crediti archivi: chiusura spedizione col RAR');
+  const pratRar = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi RAR', multiutenza: false, annoCredito: 2023, importi: { snRiconosciuto: 60000, prezzoRichiesto: 48000 } }, tok);
+  assert(pratRar.status === 200 && pratRar.json().ok, 'crediti archivi: pratica per la prova del RAR');
+  const analisiRar = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);
+  const statRar = analisiRar.json().analisi ? analisiRar.json().analisi.zip : null;
+  assert(analisiRar.status === 200 && statRar && statRar.archivi >= 1 && statRar.annidati >= 1,
+    'crediti archivi: l\u2019analisi apre il .rar e scende nello .zip annidato (archivi e annidati contati)');
+  const entryRar = 'interno.zip/Visura pre intervento.pdf';
+  assert((analisiRar.json().analisi.associazioni || []).some((a) => a.voce === 'sb-visura-pre' && a.entry === entryRar && a.pratica === pratRar.json().pratica.codice),
+    'crediti archivi: il documento dentro rar>zip e\u2019 proposto sulla voce giusta con la entry composta');
+  const dlRar = await req('GET', '/api/app/gestione/spedizioni/' + spedRarId + '/files/' + rarFile.json().file.id + '?entry=' + encodeURIComponent(entryRar), null, tok);
+  assert(dlRar.status === 200 && Buffer.compare(dlRar.buf, corpoVisuraRar) === 0,
+    'crediti archivi: il file dentro rar>zip si scarica identico via ?entry= (status ' + dlRar.status + ', body ' + dlRar.buf.toString('utf8').slice(0, 120) + ')');
+  const pratRarElim = await req('DELETE', '/api/app/gestione/crediti/' + pratRar.json().pratica.id, null, tok);
+  assert(pratRarElim.status === 200, 'crediti archivi: pulizia pratica di prova del RAR');
+
   /* Impostazioni OCR dalla console V6crediti: chiave salvata e mai restituita,
    * precedenza sulla variabile d'ambiente, contatore di pagine processate. */
   const ocrImp = await req('GET', '/api/app/gestione/crediti-impostazioni', null, tok);
