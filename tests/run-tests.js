@@ -2660,16 +2660,22 @@ const depositiAsync = (async () => {
   ok(store.elimina(r2.deposito.id, 't2') === true && store.lista().length === primaDi - 1, 'depositi: eliminazione del proprio deposito riuscita');
 })();
 
+/* TSA finta condivisa: i report v4 escono solo con marca temporale. */
+const tsaFintaCrediti = () => ({ ok: true, tsr: Buffer.from('tsr-prova'), tsaUrl: 'http://127.0.0.1:1/tsa' });
+
 /* ---------- 39c. V6crediti: template, checklist certificata, KYC cedente ---------- */
 
 console.log('\n[39c] V6crediti: template tipologia, checklist certificata e scheda cedente');
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  /* TSA finta per i report (spec v4 P1.2: senza marca temporale non escono). */
+  const tsaFintaCrediti = () => ({ ok: true, tsr: Buffer.from('tsr-prova'), tsaUrl: 'http://127.0.0.1:1/tsa' });
   let tempo = 1750000000000;
   const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
-    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }, { id: 'f10', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f11', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f12', nome: 'asseverazione-ziprosi.zip', sha256: 'd'.repeat(64), dimensione: 120 }] }
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f1', nome: 'ape-ante.pdf', sha256: 'a'.repeat(64), dimensione: 12 }, { id: 'f2', nome: 'visura-pre.pdf', sha256: 'b'.repeat(64), dimensione: 34 }, { id: 'f3', nome: 'bonifici-parlanti.pdf', sha256: 'c'.repeat(64), dimensione: 56 }, { id: 'f4', nome: 'foto-cantiere.jpg', sha256: 'd'.repeat(64), dimensione: 78 }, { id: 'f5', nome: 'presentazione-azienda.pdf', sha256: 'e'.repeat(64), dimensione: 90 }, { id: 'f10', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f11', nome: 'archivio.zip', sha256: 'b'.repeat(64), dimensione: 100 }, { id: 'f12', nome: 'asseverazione-ziprosi.zip', sha256: 'd'.repeat(64), dimensione: 120 }]
+      .concat(creditiMod.TEMPLATES.superbonus110.checklist.map((c, i) => ({ id: 'v-' + c.codice, nome: c.codice + '.pdf', sha256: String(i % 10).repeat(64), dimensione: 10 + i }))) }
     : null };
-  const storeCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const storeCr = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
 
   /* Template: la tipologia e' configurazione, con condizioni e validita' */
   ok(creditiMod.TEMPLATES.superbonus110.checklist.length >= 24, 'crediti: template superbonus110 con checklist completa');
@@ -2724,7 +2730,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(prontaNegata.ok === false, 'crediti: stato pronta rifiutato con voci obbligatorie mancanti');
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
     if (!item.obbligatoria) continue;
-    const fileId = item.codice === 'sb-ape-ante' ? 'f1' : 'f2';
+    const fileId = 'v-' + item.codice;
     storeCr.associaFile(p1.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId });
     storeCr.impostaVoce(p1.pratica.id, 't1', item.codice, { esito: 'ok' });
   }
@@ -2734,7 +2740,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(prontaOk.ok === true && prontaOk.pratica.stato === 'pronta', 'crediti: stato pronta assegnato a pratica completa');
 
   /* Aggiornamento campi: importi e immobile con validazione */
-  const agg = storeCr.aggiornaPratica(p1.pratica.id, 't1', { importi: { liquidato: 120000 }, immobile: { comune: 'Roma', prov: 'RM' } });
+  const agg = storeCr.aggiornaPratica(p1.pratica.id, 't1', { importi: { liquidato: 120000, snRiconosciuto: 150000, prezzoRichiesto: 100000 }, immobile: { comune: 'Roma', prov: 'RM' } });
   ok(agg.ok && agg.pratica.importi.liquidato === 120000 && agg.pratica.immobile.comune === 'Roma', 'crediti: aggiornamento importi e immobile');
   const annoErr = storeCr.aggiornaPratica(p1.pratica.id, 't1', { annoCredito: 1990 });
   ok(annoErr.ok === false, 'crediti: anno credito fuori range rifiutato');
@@ -2755,12 +2761,12 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(k2.scheda.verificata === true && k2.scheda.completezza === 100, 'crediti: KYC completo -> verificata');
 
   /* Scadenza: con l'orologio avanzato la visura scaduta torna da rifare */
-  const storeTempo = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const storeTempo = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   storeTempo.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
   const sT = storeTempo.schedaCedente('t1');
   const visuraT = sT.scheda.voci.find((v) => v.codice === 'kyc-visura');
   ok(visuraT.scaduta === false, 'crediti: visura appena associata non scaduta');
-  const storeDopo = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo + 91 * 86400000 });
+  const storeDopo = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo + 91 * 86400000 });
   storeDopo.hydrate(JSON.parse(JSON.stringify(storeTempo.serialize())));
   const visuraDopo = storeDopo.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-visura');
   ok(visuraDopo.scaduta === true, 'crediti: dopo 91 giorni la visura e\u2019 scaduta (torna da richiedere)');
@@ -2818,7 +2824,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const pR = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'In rimedio', sottotipologia: 'ecobonus', annoCredito: 2023 });
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
     if (!item.obbligatoria) continue;
-    storeCr.associaFile(pR.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+    storeCr.associaFile(pR.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'v-' + item.codice });
     storeCr.impostaVoce(pR.pratica.id, 't1', item.codice, { esito: 'ok' });
   }
   /* L'APE post e' arrivata ma e' difettosa: il credito deriva a da-rigenerare
@@ -2846,7 +2852,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     'crediti override: azzerando l\u2019override si torna all\u2019esito derivato');
 
   /* Auto-degrado: alla scadenza del rimedio il credito degrada a da-depurare */
-  const storeRimDopo = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo + 6 * 86400000 });
+  const storeRimDopo = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo + 6 * 86400000 });
   storeRimDopo.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
   const pRdopo = storeRimDopo.listaPratiche('t1').find((x) => x.id === pR.pratica.id);
   ok(pRdopo.esitoCredito.esito === 'da-depurare' && pRdopo.esitoCredito.motivo.some((m) => /scadenza del recupero passata/.test(m)),
@@ -2878,7 +2884,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     pr.voci = (pr.voci || []).filter((v) => v.codice !== 'sb-computo-metrico');
     delete pr.quote; delete pr.rimedio; delete pr.credito;
   });
-  const storeMig = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const storeMig = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   storeMig.hydrate(datiMig);
   const pMig = storeMig.listaPratiche('t1').find((x) => x.id === p1.pratica.id);
   ok(pMig && pMig.voci.some((v) => v.codice === 'sb-computo-metrico') && Array.isArray(pMig.quote)
@@ -2905,9 +2911,10 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     const pNB = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova senza bonifici', sottotipologia: 'ecobonus', multiutenza: true, annoCredito: 2023 });
     for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
       if (!item.obbligatoria || item.codice === 'sb-bonifici') continue;
-      storeCr.associaFile(pNB.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+      storeCr.associaFile(pNB.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'v-' + item.codice });
       storeCr.impostaVoce(pNB.pratica.id, 't1', item.codice, { esito: 'ok' });
     }
+    storeCr.aggiornaPratica(pNB.pratica.id, 't1', { importi: { snRiconosciuto: 90000, prezzoRichiesto: 75000 } });
     const valNB = storeCr.valuta(pNB.pratica);
     ok(valNB.esitoCredito.esito === 'incompleto' && valNB.senzaDocumento.includes('sb-bonifici')
       && valNB.completezza < 100,
@@ -2926,11 +2933,12 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     const pBD = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova bonifico difettoso', sottotipologia: 'ecobonus', annoCredito: 2023 });
     for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
       if (!item.obbligatoria || item.codice === 'sb-bonifici') continue;
-      storeCr.associaFile(pBD.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+      storeCr.associaFile(pBD.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'v-' + item.codice });
       storeCr.impostaVoce(pBD.pratica.id, 't1', item.codice, { esito: 'ok' });
     }
     storeCr.associaFile(pBD.pratica.id, 't1', 'sb-bonifici', { spedizioneId: 'sp1', fileId: 'f3' });
     storeCr.impostaVoce(pBD.pratica.id, 't1', 'sb-bonifici', { esito: 'bloccante', note: 'causale non parlante su 2 bonifici' });
+    storeCr.aggiornaPratica(pBD.pratica.id, 't1', { importi: { snRiconosciuto: 90000, prezzoRichiesto: 75000 } });
     const valBD = storeCr.valuta(pBD.pratica);
     ok(valBD.esitoCredito.esito === 'da-depurare' && valBD.esitoCredito.motivo.some((m) => /Bonifici parlanti/.test(m)),
       'crediti bonifici: bonifico difettoso (bloccante) -> il credito degrada a da-depurare col motivo');
@@ -2955,10 +2963,14 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
       'crediti report A3: lultima pagina e la tabella documenti in formato A3 orizzontale');
     const itemsA3 = await (await ultA3.getTextContent()).items;
     const txtA3 = itemsA3.map((x) => x.str).join(' ').replace(/\s+/g, ' ');
-    ok(/ALLEGATO \u2014 TABELLA DOCUMENTI \(A3\)/.test(txtA3) && /Riepilogo: OK \d+/.test(txtA3),
-      'crediti report A3: titolo, intestazione pratica e riepilogo dei conteggi per colore');
-    ok(/Bonifici parlanti/.test(txtA3) && /MANCA/.test(txtA3) && /recupera dal cedente/.test(txtA3),
-      'crediti report A3: il bonifico mancante e marcato MANCA con lazione di recupero');
+    ok(/Allegato A3/.test(txtA3) && /MATRICE DI CONTROLLO PER FAMIGLIA DOCUMENTALE/.test(txtA3),
+      'crediti report A3: titolo, matrice per famiglie e pratica nel titolo');
+    ok(/PRESENZA/.test(txtA3) && /VERIFICATO/.test(txtA3) && /PRESENTABILE ALL/.test(txtA3) && /IMPORTO CEDIBILE/.test(txtA3),
+      'crediti report A3: i cinque indicatori in testa (esito, presenza, verificato, cedibile, presentabile)');
+    ok(/Bonifici parlanti/.test(txtA3) && /MANCANTE/.test(txtA3) && /richiedere al cedente/.test(txtA3),
+      'crediti report A3: il bonifico mancante e marcato MANCANTE con lazione di recupero');
+    ok(/BLOCCANTI/.test(txtA3) && /ANOMALIE INCROCIATE/.test(txtA3) && /PIANO DI RIMEDIO/.test(txtA3),
+      'crediti report A3: bloccanti, anomalie incrociate e piano di rimedio nella colonna destra');
     const zlibT = require('zlib');
     let flussi = '';
     const reStream = /stream\r?\n([\s\S]*?)endstream/g;
@@ -2969,15 +2981,145 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     }
     ok(/\/ca\s+0\.\d+/.test(rawA3) || /\/ca\s+0\.\d+/.test(flussi),
       'crediti report A3: gli sfondi usano la trasparenza (ExtGState con alpha), i colori non coprono il testo');
-    ok(flussi.includes('0.13 0.55 0.3 rg') && flussi.includes('0.8 0.15 0.15 rg')
-      && flussi.includes('0.95 0.72 0.15 rg') && flussi.includes('0.9 0.45 0.1 rg'),
-      'crediti report A3: verde (ok), rosso (manca), ambra (da confermare) e arancio (difettoso) presenti nel PDF');
+    ok(flussi.includes('0.18 0.545 0.341 rg') && flussi.includes('0.776 0.184 0.184 rg')
+      && flussi.includes('0.184 0.427 0.71 rg') && flussi.includes('0.851 0.541 0.043 rg'),
+      'crediti report A3: verde (verificato), rosso (mancante), blu (arrivato) e ambra (parziale) presenti nel PDF');
   } else {
     ok(true, 'pdfjs non disponibile: prova testo del report bonifici saltata');
   }
 
+  /* ── Spec report v4: P1 blocco emissione, P2 classificazione e controlli ── */
+  const pdfjsV4 = (() => { try { return require('../server/node_modules/pdfjs-dist/legacy/build/pdf.js'); } catch (_) { return null; } })();
+  const testoPdfProva = async (buf) => {
+    if (!pdfjsV4 || !buf) return '';
+    const d = await pdfjsV4.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: false, disableFontFace: true }).promise;
+    let out = '';
+    for (let i = 1; i <= d.numPages; i++) {
+      const tc = await (await d.getPage(i)).getTextContent();
+      out += tc.items.map((x) => x.str).join(' ') + '\n';
+    }
+    return out.replace(/\s+/g, ' ');
+  };
+  /* P1.1: importi a zero -> il report NON esce (bozza non valutabile). */
+  const pImp = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova importi zero', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  const repImp = await storeCr.reportPdf(pImp.pratica.id, 't1');
+  ok(repImp && repImp.errore && /bozza non valutabile/.test(repImp.errore) && !repImp.pdf,
+    'crediti v4 P1.1: importi nominale/cedibile a zero -> il report non esce col messaggio all\u2019operatore');
+
+  /* P1.2: senza marca temporale (TSA che rifiuta) il report NON esce. */
+  const storeNoTsaV4 = creditiMod.createCreditiStore({ tsa: () => ({ ok: false, reason: 'timeout' }), spedizioni: fileFinto, clock: () => tempo });
+  storeNoTsaV4.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
+  const pTsa = storeNoTsaV4.listaPratiche('t1').find((x) => x.id === pImp.pratica.id);
+  storeNoTsaV4.aggiornaPratica(pTsa.id, 't1', { importi: { snRiconosciuto: 50000, prezzoRichiesto: 40000 } });
+  const repTsa = await storeNoTsaV4.reportPdf(pTsa.id, 't1');
+  ok(repTsa && repTsa.errore && /marca temporale/.test(repTsa.errore) && !repTsa.pdf,
+    'crediti v4 P1.2: TSA non disponibile -> il report non esce senza marca temporale');
+
+  /* P2.2: presenza e verificato come due indicatori distinti. */
+  const valV4 = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id));
+  ok(typeof valV4.presenza === 'number' && valV4.presenza === 100 && valV4.presenzaDettaglio.su >= 20
+    && typeof valV4.verificata === 'number' && valV4.verificata === 100
+    && valV4.conteggi.verificato === valV4.presenzaDettaglio.con,
+    'crediti v4 P2.2: pratica tutta certificata a mano -> presenza 100 e verificato 100 (voci confermate dall\u2019operatore)');
+  const idNBv4 = (storeCr.listaPratiche('t1').find((x) => x.etichetta === 'Prova senza bonifici') || {}).id;
+  const valNBv4 = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === idNBv4));
+  ok(valNBv4.presenza === Math.round((valNBv4.presenzaDettaglio.con / valNBv4.presenzaDettaglio.su) * 100)
+    && valNBv4.presenzaDettaglio.con === valNBv4.presenzaDettaglio.su - 1
+    && valNBv4.conteggi.mancante === 1,
+    'crediti v4 P2.2: senza bonifici la presenza conta una voce in meno e il calcolo e\u2019 esposto (x di n)');
+  const repNBv4 = await storeCr.reportPdf(idNBv4, 't1');
+  const txtNBv4 = await testoPdfProva(repNBv4.pdf);
+  ok(new RegExp('Presenza documentale [0-9]+% \\(' + valNBv4.presenzaDettaglio.con + ' di ' + valNBv4.presenzaDettaglio.su).test(txtNBv4),
+    'crediti v4 P2.2: il report scrive la presenza col calcolo (x di n voci obbligatorie)');
+
+  /* P1.3: voce critica mancante -> non presentabile, bloccanti in testa. */
+  ok(!valNBv4.presentabile && valNBv4.bloccantiPresentazione.some((t) => /Bonifici/.test(t)),
+    'crediti v4 P1.3: bonifici critica mancante -> presentabile false con bloccante elencato');
+  ok(/NON PRESENTABILE all\u2019acquirente/.test(txtNBv4) && /Bonifici parlanti/.test(txtNBv4.split('Raccomandazione')[1] || txtNBv4),
+    'crediti v4 P1.3: la raccomandazione dice NON PRESENTABILE con i bloccanti');
+  ok(/Anomalie incrociate|ANOMALIE INCROCIATE/.test(txtNBv4.toUpperCase()),
+    'crediti v4: la sezione anomalie incrociate e\u2019 presente nel report');
+
+  /* P1.4: zero voci confermate -> il credito non puo' essere «completo». */
+  const pAuto = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova solo auto', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {}, importi: { snRiconosciuto: 50000, prezzoRichiesto: 40000 } });
+  for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
+    if (!item.obbligatoria) continue;
+    storeCr.associaFile(pAuto.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'v-' + item.codice });
+  }
+  const autoV4 = storeCr.autoConferma('t1');
+  ok(autoV4.ok && autoV4.auto > 0, 'crediti v4 P1.4: auto-conferma produce voci con esito automatico');
+  const valAuto = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === pAuto.pratica.id));
+  ok(valAuto.conteggi.verificato === 0 && valAuto.esitoCredito.esito === 'incompleto'
+    && valAuto.esitoCredito.motivoProcesso.some((m) => /verifica da completare/.test(m)),
+    'crediti v4 P1.4: 0 voci confermate -> esito incompleto col motivo di processo (non cedibile)');
+  const repAuto = await storeCr.reportPdf(pAuto.pratica.id, 't1');
+  const txtAuto = await testoPdfProva(repAuto.pdf);
+  ok(/Verifica da completare: nessuna voce confermata/.test(txtAuto) && /Motivi di processo/.test(txtAuto),
+    'crediti v4 P1.4/P3.2: raccomandazione «verifica da completare» e motivi di processo in riga a parte');
+
+  /* P2.3: un file, una voce: il file ASID su due voci non copre due volte. */
+  const pDup = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova file doppio', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  storeCr.aggiornaPratica(pDup.pratica.id, 't1', { importi: { snRiconosciuto: 50000, prezzoRichiesto: 40000 } });
+  storeCr.associaFile(pDup.pratica.id, 't1', 'sb-evidenza-credito', { spedizioneId: 'sp1', fileId: 'f2' });
+  storeCr.associaFile(pDup.pratica.id, 't1', 'sb-titolo-titolarita', { spedizioneId: 'sp1', fileId: 'f2' });
+  const valDup = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === pDup.pratica.id));
+  ok(valDup.coperturaVoce.get('sb-evidenza-credito').valida === true
+    && valDup.coperturaVoce.get('sb-titolo-titolarita').valida === false
+    && /stesso documento/.test(valDup.coperturaVoce.get('sb-titolo-titolarita').nota),
+    'crediti v4 P2.3: lo stesso file su due voci copre la prima, la seconda risulta non coperta');
+  const repDup = await storeCr.reportPdf(pDup.pratica.id, 't1');
+  const txtDup = await testoPdfProva(repDup.pdf);
+  ok(/stesso documento gia/.test(txtDup), 'crediti v4 P2.3: la copertura doppia compare nelle anomalie incrociate del PDF');
+
+  /* P2.4: un file ANTE non copre la voce POST (il p7m dell\u2019APE ante). */
+  storeCr.associaFile(pDup.pratica.id, 't1', 'sb-ape-post', { spedizioneId: 'sp1', fileId: 'f1' });
+  const valGem = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === pDup.pratica.id));
+  ok(valGem.coperturaVoce.get('sb-ape-post').valida === false && /versione ante/.test(valGem.coperturaVoce.get('sb-ape-post').nota),
+    'crediti v4 P2.4: il file APE ANTE (anche firmato) non copre la voce APE post');
+
+  /* P2.5: gli archivi chiusi non contano per la presenza e sono segnalati. */
+  const pZip = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova compresso chiuso', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  storeCr.aggiornaPratica(pZip.pratica.id, 't1', { importi: { snRiconosciuto: 50000, prezzoRichiesto: 40000 } });
+  storeCr.associaFile(pZip.pratica.id, 't1', 'sb-as-tecnica', { spedizioneId: 'sp1', fileId: 'f12' });
+  const valZip = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === pZip.pratica.id));
+  ok(valZip.coperturaVoce.get('sb-as-tecnica').valida === true && valZip.presenzaDettaglio.con === 0,
+    'crediti v4 P2.5: un .zip da solo non conta come file valido per la presenza');
+  const repZip = await storeCr.reportPdf(pZip.pratica.id, 't1');
+  const txtZip = await testoPdfProva(repZip.pdf);
+  ok(/Archivi non ancora aperti/.test(txtZip), 'crediti v4 P2.5: gli archivi non aperti compaiono nelle anomalie incrociate');
+
+  /* P2.6: il computo del solo SAL 3 e PARZIALE, non mancante ne arrivato. */
+  const svComputo = creditiMod.statoVoceDi(
+    { codice: 'sb-computo-metrico', obbligatoria: true },
+    { stato: 'caricata', esito: '', files: [{ nome: 'COMPUTO_SAL_3_FINALE.pdf' }] }
+  );
+  ok(svComputo.stato === 'parziale' && svComputo.parziale === true,
+    'crediti v4 P2.6: COMPUTO_SAL_3_FINALE -> stato Parziale (copre solo una parte)');
+
+  /* P2.7: il cassetto fiscale del cedente e nella checklist (famiglia A, critica). */
+  const voceCass = creditiMod.TEMPLATES.superbonus110.checklist.find((c) => c.codice === 'sb-cassetto-fiscale');
+  ok(!!voceCass && voceCass.obbligatoria && voceCass.critica
+    && creditiMod.TEMPLATES.superbonus110.matrice['sb-cassetto-fiscale'].famiglia === 'A',
+    'crediti v4 P2.7: cassetto fiscale del cedente in checklist, obbligatoria, critica, famiglia A');
+
+  /* P3.1: il piano di rimedio proposto dal sistema per le voci da lavorare. */
+  ok(valNBv4.rimedioProposto.length >= 1 && valNBv4.rimedioProposto.every((r) => r.azione && r.responsabile && r.scadenza),
+    'crediti v4 P3.1: il piano di rimedio proposto ha azione, responsabile e scadenza per ogni voce da lavorare');
+  const rigaBon = valNBv4.rimedioProposto.find((r) => r.codice === 'sb-bonifici');
+  ok(rigaBon && /richiedere al cedente/.test(rigaBon.azione) && rigaBon.scadenza > new Date(tempo).toISOString().slice(0, 10),
+    'crediti v4 P3.1: il bonifico mancante ha la richiesta al cedente con scadenza futura (5 gg lavorativi)');
+
+  /* P2 controlli: multiutenza no con documenti condominiali -> anomalia. */
+  const pMul = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova multiutenza incoerente', sottotipologia: 'ecobonus', annoCredito: 2023, multiutenza: false, immobile: {} });
+  storeCr.aggiornaPratica(pMul.pratica.id, 't1', { importi: { snRiconosciuto: 50000, prezzoRichiesto: 40000 } });
+  storeCr.associaFile(pMul.pratica.id, 't1', 'sb-millesimali', { spedizioneId: 'sp1', fileId: 'f2' });
+  const repMul = await storeCr.reportPdf(pMul.pratica.id, 't1');
+  const txtMul = await testoPdfProva(repMul.pdf);
+  ok(/Multiutenza dichiarata/.test(txtMul) && /documenti condominiali/.test(txtMul),
+    'crediti v4: multiutenza no con tabelle millesimali arrivate -> anomalia incrociata nel PDF');
+
   /* Persistenza: serialize/hydrate roundtrip */
-  const cloneCr = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const cloneCr = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   cloneCr.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
   ok(cloneCr.listaPratiche('t1')[0].codice === storeCr.listaPratiche('t1')[0].codice
     && cloneCr.schedaCedente('t1').scheda.verificata === true && cloneCr.stats().contatore === storeCr.stats().contatore,
@@ -2997,7 +3139,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     'crediti: la scheda KYC del cedente manuale nasce pronta con tutte le voci');
   ok(storeCr.listaCedenti().some((c) => c.tenant === 't1' && !c.manuale),
     'crediti: i cedenti dedotti dalle pratiche compaiono nel registro');
-  const cloneCed = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const cloneCed = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   cloneCed.hydrate(JSON.parse(JSON.stringify(storeCr.serialize())));
   ok(cloneCed.listaCedenti().length === storeCr.listaCedenti().length && cloneCed.nomeCedente('email:rossi@example.it') === 'Rossi Building Srl',
     'crediti: il registro cedenti sopravvive al roundtrip serialize/hydrate');
@@ -3107,6 +3249,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && !anApe.analisi.associazioni.some((a) => a.voce === 'sb-ape-post')
     && pratApeDopo.voci.find((v) => v.codice === 'sb-ape-post').files.length === 0,
     'crediti p7m: il gemello firmato non riempie la voce gemella (APE post) nella stessa analisi');
+  if (!anApe.analisi.associazioni.some((a) => a.voce === 'sb-ape-ante' && a.pratica === pratApe.pratica.codice)) console.log('DBG-APE associazioni:', JSON.stringify(anApe.analisi.associazioni));
 
   /* Lettore ZIP: estrae i file interni (stored e deflate) con SHA-256 proprio. */
   const zlibTest = require('zlib');
@@ -3154,6 +3297,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(anZip.analisi.associazioni.some((a) => a.voce === 'sb-titolo-edilizio' && a.entry === 'Ziprosi SUAP-ricevuta.pdf' && a.pratica === pratApe.pratica.codice)
     && anZip.analisi.associazioni.some((a) => a.voce === 'sb-opzione-ae' && a.pratica === pratApe.pratica.codice),
     'crediti zip: i file interni all\u2019archivio vengono proposti sulle voci giuste con la entry');
+  if (!anZip.analisi.associazioni.some((a) => a.voce === 'sb-titolo-edilizio' && a.entry === 'Ziprosi SUAP-ricevuta.pdf' && a.pratica === pratApe.pratica.codice)) console.log('DBG-ZIP associazioni:', JSON.stringify(anZip.analisi.associazioni));
   const voceZip = storeCr.listaPratiche('t1').find((x) => x.id === pratApe.pratica.id).voci.find((v) => v.codice === 'sb-titolo-edilizio');
   ok(voceZip.files.some((f) => f.entry === 'Ziprosi SUAP-ricevuta.pdf' && f.nome === 'archivio.zip/Ziprosi SUAP-ricevuta.pdf'),
     'crediti zip: l\u2019allegato conserva la entry e il nome composto archivio/interno');
@@ -3211,6 +3355,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     'crediti lettura: la pratica distingue copertura documentale, in attesa e senza documento');
 
   /* Fase 2: verifica del contenuto (OCR) attaccata agli allegati */
+  storeCr.associaFile(p1.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
   const verDoc = storeCr.registraVerifica('t1', 'sp1', 'f2', { esito: 'ok', aziendaTrovata: true, controlli: [{ id: 'azienda', esito: 'ok', dettaglio: 'x' }], date: ['2026-03-12'], verificatoAt: '2026-01-01T00:00:00Z' });
   ok(verDoc.ok && verDoc.toccate >= 2, 'crediti OCR: la verifica si attacca agli allegati KYC e checklist');
   const kvOcr = storeCr.schedaCedente('t1').scheda.voci.find((v) => v.codice === 'kyc-visura');
@@ -3357,10 +3502,13 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   const tempo = 1750000000000;
+  const tsaFintaCrediti = () => ({ ok: true, tsr: Buffer.from('tsr-prova'), tsaUrl: 'http://127.0.0.1:1/tsa' });
+  const files39e = [{ id: 'f2', nome: 'cassetto-fiscale.pdf', sha256: 'b'.repeat(64), dimensione: 34 }]
+    .concat(creditiMod.TEMPLATES.superbonus110.checklist.map((c, i) => ({ id: 'v-' + c.codice, nome: c.codice + '.pdf', sha256: String(i % 10).repeat(64), dimensione: 10 + i })));
   const fileFinto = { mio: (id, tenant) => (id === 'sp1' && tenant === 't1')
-    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: [{ id: 'f2', nome: 'cassetto-fiscale.pdf', sha256: 'b'.repeat(64), dimensione: 34 }] }
+    ? { id: 'sp1', tenant: 't1', cid: 'V6X-FINTO', nome: 'Pratica Rossi', files: files39e }
     : null };
-  const store = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const store = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   const pdfjsTest = (() => { try { return require('../server/node_modules/pdfjs-dist/legacy/build/pdf.js'); } catch (_) { return null; } })();
   const testoPdfProva = async (buf) => {
     if (!pdfjsTest) return '';
@@ -3375,7 +3523,7 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
   const p = store.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Cassetto', annoCredito: 2023 });
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
     if (!item.obbligatoria) continue;
-    store.associaFile(p.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+    store.associaFile(p.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'v-' + item.codice });
     store.impostaVoce(p.pratica.id, 't1', item.codice, { esito: 'ok' });
   }
   store.aggiornaPratica(p.pratica.id, 't1', {
@@ -3426,7 +3574,7 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
   const pLotto = store.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Lotto ok', annoCredito: 2024 });
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
     if (!item.obbligatoria) continue;
-    store.associaFile(pLotto.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'f2' });
+    store.associaFile(pLotto.pratica.id, 't1', item.codice, { spedizioneId: 'sp1', fileId: 'v-' + item.codice });
     store.impostaVoce(pLotto.pratica.id, 't1', item.codice, { esito: 'ok' });
   }
   store.aggiornaPratica(pLotto.pratica.id, 't1', {
@@ -3478,7 +3626,7 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
   /* Serialize/hydrate: lotti inclusi */
   store.creaLotto('t1', { nome: 'Dopo hydrate', quote: [{ praticaCodice: pLotto.pratica.codice, anno: 2024 }] });
   const dump = JSON.parse(JSON.stringify(store.serialize()));
-  const store2 = creditiMod.createCreditiStore({ spedizioni: fileFinto, clock: () => tempo });
+  const store2 = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => tempo });
   store2.hydrate(dump);
   ok(store2.listaLotti().length === 1 && store2.listaPratiche('t1').length === 2,
     'crediti cassetto: serialize/hydrate conserva lotti e pratiche');
@@ -3490,8 +3638,9 @@ console.log('\n[39f] V6crediti: tabella norme, prezzi di mercato, KYC famiglia F
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   const tempo = 1750000000000;
-  const store = creditiMod.createCreditiStore({
-    spedizioni: { mio: (id) => (id === 'spX') ? { id: 'spX', tenant: 'qualsiasi', cid: 'V6X', nome: 'Pratica prova', files: [{ id: 'fx', nome: 'doc.pdf', sha256: 'a'.repeat(64), dimensione: 1 }] } : null },
+  const store = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti,
+    spedizioni: { mio: (id) => (id === 'spX') ? { id: 'spX', tenant: 'qualsiasi', cid: 'V6X', nome: 'Pratica prova', files: [{ id: 'fx', nome: 'doc.pdf', sha256: 'a'.repeat(64), dimensione: 1 }]
+      .concat(creditiMod.TEMPLATES.superbonus110.checklist.map((c, i) => ({ id: 'v-' + c.codice, nome: c.codice + '.pdf', sha256: String(i % 10).repeat(64), dimensione: 10 + i }))) } : null },
     clock: () => tempo
   });
 
@@ -3499,7 +3648,7 @@ console.log('\n[39f] V6crediti: tabella norme, prezzi di mercato, KYC famiglia F
     const pr = store.creaPratica({ tenant, azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta, annoCredito: anno });
     for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
       if (!item.obbligatoria) continue;
-      store.associaFile(pr.pratica.id, tenant, item.codice, { spedizioneId: 'spX', fileId: 'fx' });
+      store.associaFile(pr.pratica.id, tenant, item.codice, { spedizioneId: 'spX', fileId: 'v-' + item.codice });
       store.impostaVoce(pr.pratica.id, tenant, item.codice, { esito: 'ok' });
     }
     return pr;
@@ -3544,7 +3693,7 @@ console.log('\n[39f] V6crediti: tabella norme, prezzi di mercato, KYC famiglia F
   const pMul = store.creaPratica({ tenant: 't9', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Multiutenza', sottotipologia: 'ecobonus', multiutenza: true, annoCredito: 2024 });
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
     if (!item.obbligatoria) continue;
-    store.associaFile(pMul.pratica.id, 't9', item.codice, { spedizioneId: 'spX', fileId: 'fx' });
+    store.associaFile(pMul.pratica.id, 't9', item.codice, { spedizioneId: 'spX', fileId: 'v-' + item.codice });
     store.impostaVoce(pMul.pratica.id, 't9', item.codice, { esito: 'ok' });
   }
   store.aggiornaPratica(pMul.pratica.id, 't9', {
@@ -3617,7 +3766,7 @@ console.log('\n[39g] V6crediti: il sistema compila gli esiti, l\u2019operatore r
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   const tempo = 1760000000000;
-  const storeAu = creditiMod.createCreditiStore({
+  const storeAu = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti,
     spedizioni: { mio: (id, tenant) => (id === 'spA' && tenant === 'tAuto')
       ? { id: 'spA', tenant: 'tAuto', cid: 'V6X-AUTO', nome: 'Pacchetto auto', files: [
         { id: 'a1', nome: 'visura-camerale.pdf', sha256: '1'.repeat(64), dimensione: 10 },
@@ -3668,7 +3817,7 @@ console.log('\n[39h] V6crediti: crediti IVA e Industria 5.0, quadro riconferme, 
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   const tempo = 1765000000000;
-  const store = creditiMod.createCreditiStore({
+  const store = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti,
     spedizioni: { mio: (id, tenant) => (id === 'spIva' && tenant === 'tIva')
       ? { id: 'spIva', tenant: 'tIva', cid: 'V6X-IVA', nome: 'Pacchetto IVA', files: [
         { id: 'v1', nome: 'opzione-iva-rossi.pdf', sha256: 'a'.repeat(64), dimensione: 10 },
@@ -3732,7 +3881,7 @@ console.log('\n[39i] V6crediti: profilo fiscale, blocco lotti non cedibili, pian
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   const tempo = 1765000000000;
-  const store = creditiMod.createCreditiStore({
+  const store = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti,
     spedizioni: { mio: (id, tenant) => ({ id, tenant, cid: 'V6X-TEST', nome: 'spedizione test', files: [
       { id: 'f1', nome: 'documento.pdf', sha256: 'c'.repeat(64), dimensione: 10 }] }) },
     clock: () => tempo
@@ -3825,7 +3974,7 @@ console.log('\n[39i] V6crediti: profilo fiscale, blocco lotti non cedibili, pian
 
   /* Persistenza: le proposte sopravvivono al riavvio */
   const snap = store.serialize();
-  const store2 = creditiMod.createCreditiStore({ spedizioni: { mio: () => null }, clock: () => tempo });
+  const store2 = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: { mio: () => null }, clock: () => tempo });
   store2.hydrate(JSON.parse(JSON.stringify(snap)));
   ok(store2.listaProposteNorme().length === store.listaProposteNorme().length, 'V6norme: le proposte sono persistenti (serialize/hydrate)');
   ok(store2.profiloFiscale('industria-50').cedibilita === 'nessuna', 'profilo: il profilo fiscale resta dopo il riavvio');
@@ -3837,7 +3986,7 @@ console.log('\n[39l] V6crediti: Garanzie d’Origine (GO), quotazioni di mercato
 (async () => {
   const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
   const tempo = 1766000000000;
-  const store = creditiMod.createCreditiStore({
+  const store = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti,
     spedizioni: { mio: (id, tenant) => ({ id, tenant, cid: 'V6X-TEST', nome: 'spedizione test', files: [
       { id: 'f1', nome: 'documento.pdf', sha256: 'd'.repeat(64), dimensione: 10 }] }) },
     clock: () => tempo
@@ -3934,7 +4083,7 @@ console.log('\n[39l] V6crediti: Garanzie d’Origine (GO), quotazioni di mercato
 
   /* Persistenza: le quotazioni sopravvivono al riavvio */
   const snapGo = store.serialize();
-  const storeGo2 = creditiMod.createCreditiStore({ spedizioni: { mio: () => null }, clock: () => tempo });
+  const storeGo2 = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: { mio: () => null }, clock: () => tempo });
   storeGo2.hydrate(JSON.parse(JSON.stringify(snapGo)));
   ok(storeGo2.forbiceUnitaria('go') && storeGo2.forbiceUnitaria('go').n === 1,
     'GO: le quotazioni sono persistenti (serialize/hydrate)');

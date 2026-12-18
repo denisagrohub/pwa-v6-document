@@ -46,14 +46,25 @@ for (const f of fs.readdirSync(os.tmpdir())) {
 /* OCR finto (fase 2): al posto di Mistral OCR risponde un mini-server locale
  * con un testo fisso (visura della cedente di test). MISTRAL_API_KEY attiva
  * la verifica del contenuto; V6_OCR_ENDPOINT la punta qui. */
+const RESP_TSA = Buffer.from([0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x00]);
 const ocrSrv = require('http').createServer((rq, rs) => {
   rq.resume();
   rq.on('end', () => {
+    if (rq.url && rq.url.startsWith('/tsa')) {
+      rs.setHeader('Content-Type', 'application/timestamp-reply');
+      rs.end(RESP_TSA);
+      return;
+    }
     rs.setHeader('Content-Type', 'application/json');
     rs.end(JSON.stringify({ pages: [{ markdown: 'VISURA CAMERALE — ROSSI COSTRUZIONI SRL — depositata il 12/03/2099 — P.IVA 01234567890' }] }));
   });
 });
 ocrSrv.listen(4199);
+
+/* TSA finta (spec report v4 P1.2: il report esce SOLO con marca temporale):
+ * risponde un TimeStampResp minimale valido (status granted, 6 byte DER).
+ * Il server la usa per la marca temporale del report di due diligence. */
+process.env.V6_TSA_URL = 'http://127.0.0.1:4199/tsa';
 process.env.MISTRAL_API_KEY = 'chiave-ocr-test';
 process.env.V6_OCR_ENDPOINT = 'http://127.0.0.1:4199/ocr';
 process.env.V6_NORME_INGEST_TOKEN = 'norme-e2e-token';
@@ -891,8 +902,16 @@ function assert(cond, msg) {
   const kycVisura = kycVoceOp.status === 200 ? kycVoceOp.json().scheda.voci.find((v) => v.codice === 'kyc-visura') : null;
   assert(kycVoceOp.status === 200 && kycVisura && kycVisura.stato === 'caricata' && kycVisura.scadeIl,
     'crediti: voce KYC con documento certificato e scadenza a 90 giorni');
+  const credReportZero = await req('POST', '/api/app/gestione/crediti/' + credId + '/report', {}, tok);
+  assert(credReportZero.status === 400 && /bozza non valutabile/i.test(credReportZero.json().error || ''),
+    'crediti v4 P1.1: senza importi il report non esce (bozza non valutabile)');
+  const credImporti = await req('POST', '/api/app/gestione/crediti/' + credId,
+    { quote: [{ anno: 2023, importoNominale: 250000, importoCedibile: 200000, statoCassetto: 'attivo' }] }, tok);
+  assert(credImporti.status === 200 && credImporti.json().pratica.quote[0].importoCedibile === 200000,
+    'crediti v4 P1.1: importo cedibile della quota valorizzato prima del report');
   const credReport = await req('POST', '/api/app/gestione/crediti/' + credId + '/report', {}, tok);
   const credReportBuf = credReport.status === 200 && credReport.json().reportPdf ? Buffer.from(credReport.json().reportPdf, 'base64') : null;
+
   assert(credReport.status === 200 && credReportBuf && credReportBuf.subarray(0, 5).toString() === '%PDF-'
     && credReport.json().reportCid && credReport.json().pratica.reportCid === credReport.json().reportCid,
     'crediti: report di due diligence generato e certificato come lotto (cid)');
@@ -1000,7 +1019,7 @@ function assert(cond, msg) {
   assert(kycCedVoce.status === 200 && kycCedVoce.json().scheda.voci.find((v) => v.codice === 'kyc-visura').stato === 'certificata',
     'crediti console: voce KYC del cedente con documento certificato');
   const pratCed = await req('POST', '/api/app/gestione/crediti',
-    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', multiutenza: false }, tok);
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', multiutenza: false, annoCredito: 2023, importi: { snRiconosciuto: 120000, prezzoRichiesto: 95000 } }, tok);
   assert(pratCed.status === 200 && pratCed.json().pratica.azienda === 'Rossi Costruzioni Srl',
     'crediti console: pratica sul cedente manuale con nome azienda risolto dal registro');
   const analizzaAzienda = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, loginForma.json().token);

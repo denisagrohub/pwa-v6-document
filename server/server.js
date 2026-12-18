@@ -4517,7 +4517,12 @@ spedizioniStore.hydrate(persist.leggiJson('v6-sign-spedizioni.json') || []);
  * condivisa tra le pratiche dell'azienda. */
 const crediti = require('./app-crediti.js');
 const verificaDoc = require('./app-verifica-doc.js');
-const creditiStore = crediti.createCreditiStore({ spedizioni: spedizioniStore });
+const creditiStore = crediti.createCreditiStore({
+  spedizioni: spedizioniStore,
+  /* Marca temporale RFC 3161 del report di due diligence (P1.2): la stessa
+   * TSA di V6 Sign; senza marca il report non esce. */
+  tsa: (bytes) => tsa.richiediTimestamp(bytes, null, configurazioneTsa())
+});
 function salvaCrediti() {
   persist.salvaJsonAtomico('v6-sign-crediti.json', creditiStore.serialize());
 }
@@ -5455,6 +5460,8 @@ async function generaReportCredito(id) {
   if (!recOp) return { ok: false, error: 'Pratica non trovata' };
   const esito = await creditiStore.reportPdf(id, null);
   if (!esito) return { ok: false, error: 'Report non disponibile' };
+  /* Spec v4 P1: il report non esce se importi mancano o la TSA non risponde. */
+  if (esito.errore) return { ok: false, error: esito.errore };
   const lotto = await registraDepositoLotto({
     tenant: recOp.tenant,
     azienda: recOp.azienda,
@@ -5676,7 +5683,7 @@ async function handleGestioneCreditoReport(req, res, id) {
   if (req.method === 'POST') {
     if (!soloOperatore(req, res)) return;
     const g = await generaReportCredito(id);
-    if (!g.ok) return sendJson(res, 404, { ok: false, error: g.error });
+    if (!g.ok) return sendJson(res, g.error === 'Pratica non trovata' ? 404 : 400, { ok: false, error: g.error });
     return sendJson(res, 200, { ok: true, pratica: g.pratica, reportCid: g.cid || null, reportPdf: g.reportPdf || null });
   }
   const operatore = !isTenant(req);
@@ -5684,6 +5691,7 @@ async function handleGestioneCreditoReport(req, res, id) {
   if (!rec) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
   const pdf = await creditiStore.reportPdf(id, operatore ? null : t.tenant);
   if (!pdf) return sendJson(res, 404, { ok: false, error: 'Report non disponibile' });
+  if (pdf.errore) return sendJson(res, 400, { ok: false, error: pdf.errore });
   return sendPdf(res, pdf.pdf, 'report-' + rec.codice + '.pdf');
 }
 
