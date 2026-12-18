@@ -5365,7 +5365,10 @@ async function handleGestioneCreditiAnalizza(req, res) {
   }
   const tenant = String((payload && payload.tenant) || '').trim();
   if (!tenant) return sendJson(res, 400, { ok: false, error: 'Scegli il cedente da analizzare' });
-  const esito = await analizzaCedente(tenant);
+  const esito = await analizzaCedente(tenant, {
+    tutto: !!(payload && payload.tutto),
+    spedizioneId: (payload && payload.spedizioneId) || null
+  });
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
   return sendJson(res, 200, esito);
 }
@@ -5551,7 +5554,17 @@ async function datiEntryInArchivio(buf, nomeArchivio, percorso) {
   if (!z || !z.ok) return null;
   return cercaInArchivio(z, parti);
 }
-async function analizzaCedente(tenant) {
+async function analizzaCedente(tenant, opzioni) {
+  /* Modalita' incrementale di default: si riprocessano solo i documenti mai
+   * valutati (le integrazioni) e gli archivi mai estratti. Con `tutto: true`
+   * l'analisi ritutta tutto il corpus — serve quando cambiano le regole di
+   * matching, ed e' una scelta esplicita e tracciata in audit. Con
+   * `spedizioneId` si limita l'analisi a una spedizione sola. */
+  const opts = opzioni || {};
+  const completa = !!opts.tutto;
+  const soloSpedizione = opts.spedizioneId ? String(opts.spedizioneId) : null;
+  const viste = completa ? new Set() : creditiStore.shaAssociatePratiche(tenant);
+  const giaEstratti = completa ? new Set() : new Set(creditiStore.archiviEstratti(tenant));
   /* Gli ARCHIVI (.zip, .rar) non si analizzano da chiusi: si estraggono in
    * profondita' e ogni file interno entra nell'analisi come documento a se'
    * (nome = percorso dentro l'archivio, SHA-256 proprio per la dedup).
@@ -5560,24 +5573,32 @@ async function analizzaCedente(tenant) {
    * segnala «archivio non aperto». */
   pulisciCacheArchivi();
   const statZip = { archivi: 0, fileInterni: 0, falliti: 0, annidati: 0 };
-  const filesBase = spedizioniStore.lista()
-    .filter((sp) => sp.tenant === tenant)
+  const filesBaseTutti = spedizioniStore.lista()
+    .filter((sp) => sp.tenant === tenant && (!soloSpedizione || sp.id === soloSpedizione))
     .flatMap((sp) => (sp.files || []).map((f) => ({
       spedizioneId: sp.id, spedizioneNome: sp.nome, fileId: f.id, nome: f.nome, sha256: f.sha256
     })));
+  const filesBase = filesBaseTutti.filter((f) => {
+    if (completa) return true;
+    if (ARCHIVI_RE.test(f.nome)) return !giaEstratti.has(f.sha256);
+    return !f.sha256 || !viste.has(f.sha256);
+  });
   const files = [];
+  let archiviNuovi = 0;
   const estraiArchivio = async (f, prof, dati) => {
     const buf = dati || await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
     const z = buf ? await creditiStore.leggiArchivio(f.nome, buf) : null;
     if (!z || !z.ok) { files.push(f); if (prof === 1) statZip.falliti++; return; }
     statZip.archivi++;
     if (prof > 1) statZip.annidati++;
+    if (creditiStore.segnaArchivioEstratto(tenant, f.sha256)) archiviNuovi++;
     let cacheDir = null;
     if (!dati && buf.length >= ARCHIVIO_CACHE_MIN_BYTE) {
       cacheDir = path.join(os.tmpdir(), 'v6-archivi', String(tenant).replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + f.spedizioneId + '-' + f.fileId);
       try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (_) { cacheDir = null; }
     }
     for (const e of z.entries) {
+      if (!completa && e.sha256 && viste.has(e.sha256)) continue;
       const prefisso = prof === 1 ? '' : f.entry + '/';
       const interno = {
         spedizioneId: f.spedizioneId, spedizioneNome: f.spedizioneNome, fileId: f.fileId,
@@ -5600,13 +5621,21 @@ async function analizzaCedente(tenant) {
     if (!ARCHIVI_RE.test(f.nome)) { files.push(f); continue; }
     await estraiArchivio(f, 1, null);
   }
+  if (archiviNuovi) salvaCrediti();
   const esito = creditiStore.proponiAnalisi(tenant, files);
   if (!esito.ok) return esito;
   const analisi = esito.analisi;
-  if (analisi.associazioni.length || analisi.kyc.length) {
+  analisi.modalita = completa ? 'completa' : 'incrementale';
+  analisi.filesConsiderati = files.length;
+  analisi.filesTotali = filesBaseTutti.length;
+  analisi.archiviSegnati = archiviNuovi;
+  if (analisi.associazioni.length || analisi.kyc.length || completa) {
     salvaCrediti();
     audit.append('operatore', 'crediti-analisi', {
       tenant,
+      modalita: analisi.modalita,
+      considerati: files.length,
+      totali: filesBaseTutti.length,
       associazioni: analisi.associazioni.length,
       kyc: analisi.kyc.length,
       ambigui: analisi.ambigui.length

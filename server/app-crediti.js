@@ -1531,6 +1531,33 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     return { ok: true, scheda: viewScheda(scheda(tenant)) };
   }
 
+  /* SHA-256 gia' associati alle voci di checklist delle pratiche del tenant:
+   * l'analisi incrementale riprocessa solo i documenti mai valutati (le
+   * integrazioni), non ritutta l'archivio a ogni passata. */
+  function shaAssociatePratiche(tenant) {
+    const out = new Set();
+    for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+      for (const v of p.voci || []) for (const f of v.files || []) if (f.sha256) out.add(f.sha256);
+    }
+    return out;
+  }
+
+  /* Archivi (.zip/.rar) gia' estratti in una passata di analisi: la modalita'
+   * incrementale non li riapre; l'analisi completa (tutto:true) si. */
+  function archiviEstratti(tenant) {
+    const s = schede.find((x) => x.tenant === tenant);
+    return s && Array.isArray(s.archiviEstratti) ? s.archiviEstratti.slice() : [];
+  }
+
+  function segnaArchivioEstratto(tenant, sha) {
+    if (!tenant || typeof tenant !== 'string' || !sha) return false;
+    const s = scheda(tenant);
+    if (!Array.isArray(s.archiviEstratti)) s.archiviEstratti = [];
+    if (s.archiviEstratti.includes(sha)) return false;
+    s.archiviEstratti.push(sha);
+    return true;
+  }
+
   function voceCedente(tenant, codice, patch) {
     if (!tenant) return { ok: false, error: 'Tenant mancante' };
     const item = KYC_CEDENTE.find((i) => i.codice === String(codice || ''));
@@ -3728,6 +3755,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     aggiungiComparabile, listaComparabili, eliminaComparabile, forbicePrezzo,
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
+    shaAssociatePratiche, archiviEstratti, segnaArchivioEstratto,
     reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
     serialize, hydrate, stats, leggiZip, leggiArchivio
   };

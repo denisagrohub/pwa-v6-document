@@ -3327,6 +3327,15 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && voceFattureP1.files.every((x, i, a) => a.findIndex((y) => y.sha256 === x.sha256) === i),
     'crediti dedup: lo stesso SHA-256 (cartelle duplicate) non associa due volte la fattura, una fattura diversa passa');
 
+  /* Analisi incrementale: gli SHA associati alle voci si registrano (la
+   * modalita' incrementale riprocessa solo le integrazioni) e gli archivi
+   * gia' estratti si segnano sulla scheda cedente, una volta sola. */
+  ok(storeCr.shaAssociatePratiche('t1').has('a'.repeat(64)),
+    'crediti incrementale: gli SHA associati alle voci di checklist si registrano per la modalita\u0300 incrementale');
+  ok(storeCr.segnaArchivioEstratto('t1', 'f'.repeat(64)) && storeCr.archiviEstratti('t1').includes('f'.repeat(64))
+    && !storeCr.segnaArchivioEstratto('t1', 'f'.repeat(64)),
+    'crediti incrementale: gli archivi estratti si segnano sulla scheda cedente e non due volte');
+
   /* Pattern estesi dal test reale Deste: abbreviazioni e titoli veri. */
   ok(creditiMod.analizzaNome('Manduca bon ft 125_acc.pdf').voci[0] === 'sb-bonifici'
     && creditiMod.analizzaNome('TABELLA MILLESIMI.pdf').voci[0] === 'sb-millesimali'
