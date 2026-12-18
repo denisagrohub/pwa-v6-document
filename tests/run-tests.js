@@ -2680,6 +2680,11 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   /* Template: la tipologia e' configurazione, con condizioni e validita' */
   ok(creditiMod.TEMPLATES.superbonus110.checklist.length >= 24, 'crediti: template superbonus110 con checklist completa');
   ok(creditiMod.KYC_CEDENTE.length >= 15 && creditiMod.KYC_CEDENTE.some((i) => i.validitaGiorni === 90), 'crediti: scheda cedente KYC con voci a scadenza');
+  const kycCassPdf = creditiMod.KYC_CEDENTE.find((i) => i.codice === 'kyc-cassetto-fiscale');
+  const kycCassCsv = creditiMod.KYC_CEDENTE.find((i) => i.codice === 'kyc-cassetto-csv');
+  ok(kycCassPdf && kycCassPdf.obbligatoria && kycCassPdf.critica && kycCassPdf.validitaGiorni === 90
+    && kycCassCsv && kycCassCsv.obbligatoria && kycCassCsv.critica && !kycCassCsv.validitaGiorni,
+    'crediti: cassetto in PDF (validita\u2019 90 giorni) e cassetto estratto in CSV sono due voci KYC obbligatorie distinte');
   const sb = storeCr.tipologie().find((t) => t.id === 'superbonus110');
   ok(!!sb && sb.checklist.length === creditiMod.TEMPLATES.superbonus110.checklist.length, 'crediti: la lista tipologie include la checklist del template');
 

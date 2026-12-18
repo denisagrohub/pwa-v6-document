@@ -1013,8 +1013,8 @@ function assert(cond, msg) {
   assert(spedCedFdl.status === 200 && Buffer.compare(spedCedFdl.buf, corpoA) === 0,
     'crediti console: file del cedente scaricabile identico dall\u2019operatore');
   const kycCed = await req('GET', '/api/app/gestione/crediti-cedente?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
-  assert(kycCed.status === 200 && kycCed.json().scheda.voci.length === 18,
-    'crediti console: scheda KYC del cedente manuale con le 18 voci (famiglia F completa)');
+  assert(kycCed.status === 200 && kycCed.json().scheda.voci.length === 19,
+    'crediti console: scheda KYC del cedente manuale con le 19 voci (cassetto PDF e cassetto CSV distinti)');
   const kycCedVoce = await req('POST', '/api/app/gestione/crediti-cedente/kyc-visura',
     { tenant: 'email:cedente@e2e.it', file: { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, esito: 'ok' }, tok);
   assert(kycCedVoce.status === 200 && kycCedVoce.json().scheda.voci.find((v) => v.codice === 'kyc-visura').stato === 'certificata',
