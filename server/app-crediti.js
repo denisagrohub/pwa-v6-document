@@ -2153,12 +2153,24 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       L.section('2b. VALORE DEL CANTIERE NEL CASSETTO AZIENDA');
       L.kv('Cedenti abbinati', vc.cedenti + ' di ' + (vc.cedentiAssegnati || vc.cedenti) + ' cedenti del cassetto (ripartizione confermata dall\u2019operatore)', true);
       L.kv('Importo cassetto del cantiere', fmtEuro(vc.importo), true);
+      const dispPratica = vc.disponibile != null ? vc.disponibile : vc.importo;
+      const consumoPratica = vc.consumo || {};
+      const noteConsumo = [];
+      if (consumoPratica.ceduto) noteConsumo.push('ceduto oltre ' + fmtEuro(consumoPratica.ceduto));
+      if (consumoPratica.utilizzato) noteConsumo.push('utilizzato ' + fmtEuro(consumoPratica.utilizzato));
+      if (consumoPratica.sospeso) noteConsumo.push('sospeso ' + fmtEuro(consumoPratica.sospeso));
+      L.kv('Disponibile alla vendita', fmtEuro(dispPratica)
+        + (noteConsumo.length ? ' (su un totale cassetto di ' + fmtEuro(vc.importo) + ': ' + noteConsumo.join(', ') + ')' : ' (intero: nessun movimento che consuma il credito nel CSV caricato)'), true);
       const anniVc = Object.keys(vc.perAnno).map(Number).sort((a, b) => a - b);
       for (const anno of anniVc) {
         const q = (p.quote || []).find((x) => x.anno === anno);
         const quota = q && q.importoNominale != null ? q.importoNominale : null;
         const coerente = quota != null && Math.abs(quota - vc.perAnno[anno]) <= 0.01;
-        L.kv('Anno ' + anno, 'cassetto ' + fmtEuro(vc.perAnno[anno]) + (quota != null ? ' | quota pratica ' + fmtEuro(quota) + (coerente ? ' - coerente' : ' - SCOSTAMENTO') : ' | quota pratica non registrata'), true);
+        const dispAnno = (vc.perAnnoDisponibile || {})[anno] != null ? vc.perAnnoDisponibile[anno] : vc.perAnno[anno];
+        const soldOut = dispAnno !== vc.perAnno[anno];
+        L.kv('Anno ' + anno, 'cassetto ' + fmtEuro(vc.perAnno[anno])
+          + (soldOut ? ', disponibile ' + fmtEuro(dispAnno) : '')
+          + (quota != null ? ' | quota pratica ' + fmtEuro(quota) + (coerente ? ' - coerente' : ' - SCOSTAMENTO') : ' | quota pratica non registrata'), true);
       }
       for (const q of p.quote || []) {
         if (q.anno && vc.perAnno[q.anno] == null) L.kv('Anno ' + q.anno, 'quota pratica ' + fmtEuro(q.importoNominale) + ' ma nessun credito nel cassetto per i cedenti abbinati (da verificare)', true);
@@ -2715,10 +2727,13 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       for (const r of ((rec.aggregatoCsv || {}).perCedenteAnno) || []) {
         const cod = ripMap.get(r.cedente);
         if (!cod) continue;
-        if (!perPratica.has(cod)) perPratica.set(cod, { praticaCodice: cod, importo: 0, perAnno: {}, cedenti: new Set() });
+        if (!perPratica.has(cod)) perPratica.set(cod, { praticaCodice: cod, importo: 0, perAnno: {}, disponibile: 0, perAnnoDisponibile: {}, cedenti: new Set() });
         const vp = perPratica.get(cod);
         vp.importo = Number((vp.importo + r.importo).toFixed(2));
         vp.perAnno[r.anno] = Number(((vp.perAnno[r.anno] || 0) + r.importo).toFixed(2));
+        const disp = r.disponibile != null ? r.disponibile : r.importo;
+        vp.disponibile = Number(((vp.disponibile || 0) + disp).toFixed(2));
+        vp.perAnnoDisponibile[r.anno] = Number(((vp.perAnnoDisponibile[r.anno] || 0) + disp).toFixed(2));
         vp.cedenti.add(r.cedente);
       }
       for (const cod of Array.from(perPratica.keys()).sort()) {
@@ -2740,7 +2755,9 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
           praticaCodice: cod,
           etichetta: pr ? pr.etichetta : null,
           importo: v.importo,
+          disponibile: v.disponibile,
           perAnno: v.perAnno,
+          perAnnoDisponibile: v.perAnnoDisponibile,
           cedenti: v.cedenti.size,
           quoteAssegnate: quotePerAnno,
           scostamenti
@@ -2846,14 +2863,23 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     const cfs = new Set(rec.ripartizione.filter((r) => r.praticaCodice === p.codice).map((r) => r.cf));
     if (!cfs.size) return { praticaCodice: p.codice, importo: 0, perAnno: {}, cedenti: 0, cedentiAssegnati: 0 };
     const perAnno = {};
+    const perAnnoDisponibile = {};
     let importo = 0;
+    let disponibile = 0;
+    const consumo = { ceduto: 0, utilizzato: 0, sospeso: 0 };
     for (const r of ((rec.aggregatoCsv || {}).perCedenteAnno) || []) {
       if (!cfs.has(r.cedente)) continue;
       perAnno[r.anno] = Number(((perAnno[r.anno] || 0) + r.importo).toFixed(2));
       importo = Number((importo + r.importo).toFixed(2));
+      const disp = r.disponibile != null ? r.disponibile : r.importo;
+      perAnnoDisponibile[r.anno] = Number(((perAnnoDisponibile[r.anno] || 0) + disp).toFixed(2));
+      disponibile = Number((disponibile + disp).toFixed(2));
+      for (const k of ['ceduto', 'utilizzato', 'sospeso']) {
+        if (r[k]) consumo[k] = Number((consumo[k] + r[k]).toFixed(2));
+      }
     }
     const totaleCedenti = perCedenteDaCsv(rec).size;
-    return { praticaCodice: p.codice, importo, perAnno, cedenti: cfs.size, cedentiAssegnati: totaleCedenti };
+    return { praticaCodice: p.codice, importo, disponibile, perAnno, perAnnoDisponibile, consumo, cedenti: cfs.size, cedentiAssegnati: totaleCedenti };
   }
 
   /* Il report del portafoglio azienda: il cassetto e\u2019 uno, le pratiche
@@ -2884,6 +2910,16 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     L.kv('Pratiche-cantiere collegate', String(lista.length) + ' (' + lista.map((p) => p.codice).join(', ') + ')', true);
     if (rec.aggregatoCsv) {
       L.kv('Lista Movimenti (CSV AE)', rec.aggregatoCsv.movimenti + ' movimenti per ' + fmtEuro(rec.aggregatoCsv.totale), true);
+      const dispAz = rec.aggregatoCsv.disponibile != null ? rec.aggregatoCsv.disponibile : rec.aggregatoCsv.totale;
+      const consAz = rec.aggregatoCsv.consumato || {};
+      const noteAz = [];
+      if (consAz.ceduto) noteAz.push('ceduto oltre ' + fmtEuro(consAz.ceduto));
+      if (consAz.utilizzato) noteAz.push('utilizzato ' + fmtEuro(consAz.utilizzato));
+      if (consAz.sospeso) noteAz.push('sospeso ' + fmtEuro(consAz.sospeso));
+      if (consAz.inAttesa) noteAz.push('in attesa ' + fmtEuro(consAz.inAttesa));
+      if (consAz.rifiutato) noteAz.push('rifiutato ' + fmtEuro(consAz.rifiutato));
+      L.kv('Disponibile alla vendita', fmtEuro(dispAz)
+        + (noteAz.length ? ' (su ' + fmtEuro(rec.aggregatoCsv.totale) + ': ' + noteAz.join(', ') + ')' : ' (intero: nessun movimento che consuma il credito nel CSV caricato)'), true);
       for (const st of rec.aggregatoCsv.perStato || []) L.kv('Stato ' + st.stato, st.movimenti + ' movimenti per ' + fmtEuro(st.importo));
       for (const cz of rec.aggregatoCsv.cessionari || []) L.kv('Cessionario ' + cz.cessionario, cz.movimenti + ' movimenti per ' + fmtEuro(cz.importo));
       if (rec.filtri && rec.filtri.length) {
@@ -2945,9 +2981,13 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
         L.kv('Valore dei cantieri dal cassetto', ric.valoriCantieri.length + ' pratiche con cedenti abbinati (ripartizione confermata)', true);
         for (const v of ric.valoriCantieri) {
           const perAnno = Object.keys(v.perAnno).map(Number).sort((a, b) => a - b)
-            .map((a) => a + ': ' + v.perAnno[a].toLocaleString('it-IT')).join(', ');
+            .map((a) => {
+              const dispA = (v.perAnnoDisponibile || {})[a] != null ? v.perAnnoDisponibile[a] : v.perAnno[a];
+              return a + ': ' + v.perAnno[a].toLocaleString('it-IT') + (dispA !== v.perAnno[a] ? ' (disp. ' + dispA.toLocaleString('it-IT') + ')' : '');
+            }).join(', ');
+          const dispC = v.disponibile != null ? v.disponibile : v.importo;
           L.kv('Cantiere ' + v.praticaCodice + (v.etichetta ? ' \u2014 ' + v.etichetta : ''),
-            v.cedenti + ' cedenti, cassetto ' + v.importo.toLocaleString('it-IT') + ' \u20ac (' + perAnno + ')'
+            v.cedenti + ' cedenti, cassetto ' + v.importo.toLocaleString('it-IT') + ' \u20ac, disponibile ' + dispC.toLocaleString('it-IT') + ' \u20ac (' + perAnno + ')'
             + (v.scostamenti.length ? ' \u2014 ' + v.scostamenti.length + ' scostamenti con le quote' : ' \u2014 quote coerenti'), true);
         }
       }
