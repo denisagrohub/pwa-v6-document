@@ -3000,11 +3000,16 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     }
     return out.replace(/\s+/g, ' ');
   };
-  /* P1.1: importi a zero -> il report NON esce (bozza non valutabile). */
+  /* P1.1: importi a zero -> il report esce COMUNQUE come bozza non
+   * valutabile: l'A3 documentale (cosa e' arrivato, cosa manca) e'
+   * utile proprio quando gli importi non ci sono ancora. */
   const pImp = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova importi zero', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
   const repImp = await storeCr.reportPdf(pImp.pratica.id, 't1');
-  ok(repImp && repImp.errore && /bozza non valutabile/.test(repImp.errore) && !repImp.pdf,
-    'crediti v4 P1.1: importi nominale/cedibile a zero -> il report non esce col messaggio all\u2019operatore');
+  ok(repImp && repImp.bozza === true && repImp.pdf && repImp.pdf.subarray(0, 5).toString() === '%PDF-',
+    'crediti v4 P1.1: importi a zero -> il report esce come bozza non valutabile (pdf presente)');
+  const txtImp = await testoPdfProva(repImp.pdf);
+  ok(/BOZZA NON VALUTABILE/.test(txtImp) && /NON COMPILATO/.test(txtImp) && !/Importo nominale 0/.test(txtImp),
+    'crediti v4 P1.1: il report bozza e\u2019 marcato e non mostra 0 \u20ac come importo');
 
   /* P1.2: senza marca temporale (TSA che rifiuta) il report NON esce. */
   const storeNoTsaV4 = creditiMod.createCreditiStore({ tsa: () => ({ ok: false, reason: 'timeout' }), spedizioni: fileFinto, clock: () => tempo });
@@ -3570,6 +3575,7 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
   /* Riconciliazione su pratica inesistente */
   ok(store.riconciliaCassetto('inesistente', 't1', []).ok === false, 'crediti cassetto: riconciliazione su pratica inesistente rifiutata');
 
+ 
   /* Lotti: solo crediti completi, sconto implicito, report PDF */
   const pLotto = store.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Lotto ok', annoCredito: 2024 });
   for (const item of creditiMod.TEMPLATES.superbonus110.checklist) {
@@ -3630,6 +3636,71 @@ console.log('\n[39e] V6crediti: cassetto fiscale, lotti e avvisi di scadenza');
   store2.hydrate(dump);
   ok(store2.listaLotti().length === 1 && store2.listaPratiche('t1').length === 2,
     'crediti cassetto: serialize/hydrate conserva lotti e pratiche');
+})();
+
+const cassettoPdfAsync = (async () => {
+  /* ── Cassetto della Piattaforma cessione crediti (AE): parser
+   * posizionale del PDF «Monitoraggio crediti tracciabili». ── */
+  const cassettoPdfMod = require('../server/app-cassetto-pdf.js');
+  const PDFDocument = require('../server/node_modules/pdf-lib').PDFDocument;
+  const StandardFonts = require('../server/node_modules/pdf-lib').StandardFonts;
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const p1 = doc.addPage([595.28, 841.89]);
+  const p2 = doc.addPage([595.28, 841.89]);
+  const size = 7;
+  const aDx = (page, y, dx, s) => page.drawText(s, { x: dx - font.widthOfTextAtSize(s, size), y, size, font });
+  /* 13 bordi destri delle colonne (le posizioni reali della piattaforma). */
+  const colDx = [128.6, 165, 189.7, 229.1, 265.5, 297.2, 329.9, 370, 405.1, 440.5, 475.9, 522.3, 547.9];
+  const zero13 = Array(13).fill('0,00');
+  const rigaAnno = (page, y, anno, vals) => {
+    page.drawText(anno, { x: 43, y, size, font });
+    vals.forEach((v, i) => aDx(page, y, colDx[i], v));
+  };
+  p1.drawText('Utente: BRTDRN59H29F443M', { x: 355, y: 775, size, font });
+  p1.drawText('Utenza di lavoro : 09941860968', { x: 355, y: 767, size, font });
+  p1.drawText('BIOHOUSE TEST SRL', { x: 355, y: 756, size, font });
+  p1.drawText('Codice tributo 7711 - SCONTO TEST', { x: 200, y: 640, size, font });
+  rigaAnno(p1, 572, '2023', ['0,00', '1.000,00', '0,00', '0,00', '1.000,00', '0,00'].concat(zero13.slice(6)));
+  rigaAnno(p1, 560, '2024', ['0,00', '500,00', '0,00', '0,00', '0,00', '0,00', '500,00'].concat(zero13.slice(7)));
+  rigaAnno(p1, 524, 'Totale', ['0,00', '1.500,00', '0,00', '0,00', '1.000,00', '0,00', '500,00'].concat(zero13.slice(7)));
+  /* Sezione a cavallo di pagina: intestazione ripetuta, il parser deve
+   * continuare la stessa sezione, non aprirne un'altra. */
+  p1.drawText('Codice tributo 7719 - SCONTO TEST OPZIONE', { x: 179, y: 400, size, font });
+  rigaAnno(p1, 360, '2023', ['0,00', '10.000,00', '0,00', '0,00', '10.000,00', '0,00'].concat(zero13.slice(6)));
+  rigaAnno(p1, 348, '2024', ['0,00', '20.000,00', '0,00', '0,00', '20.000,00', '0,00'].concat(zero13.slice(6)));
+  p2.drawText('Codice tributo 7719 - SCONTO TEST OPZIONE', { x: 179, y: 780, size, font });
+  rigaAnno(p2, 737, '2025', ['0,00', '5.000,00', '0,00', '0,00', '0,00', '0,00'].concat(['5.000,00']).concat(zero13.slice(7)));
+  rigaAnno(p2, 725, '2026', ['0,00', '7.000,00', '0,00', '0,00', '6.500,00', '0,00'].concat(['0,00', '500,00']).concat(zero13.slice(8)));
+  rigaAnno(p2, 689, 'Totale', ['0,00', '42.000,00', '0,00', '0,00', '36.500,00', '0,00'].concat(['5.000,00', '500,00']).concat(zero13.slice(8)));
+  rigaAnno(p2, 600, 'Totali', ['0,00', '43.500,00', '0,00', '0,00', '37.500,00', '0,00'].concat(['5.500,00', '500,00']).concat(zero13.slice(8)));
+  const pdf = Buffer.from(await doc.save());
+  const items = await cassettoPdfMod.estraiPosizioniPdf(pdf, { pagine: 20 });
+  const p = cassettoPdfMod.parsaCassettoPiattaforma(items);
+  ok(p.ok && p.sezioni.length === 2 && p.righe.length === 6 && p.controlli.length === 0,
+    'cassetto AE: parser posizionale legge 2 sezioni e 6 righe con validazione sui totali superata');
+  ok(p.intestazione.utenza === '09941860968' && p.intestazione.ragioneSociale === 'BIOHOUSE TEST SRL',
+    'cassetto AE: intestazione con utenza e ragione sociale del cedente');
+  const s7719 = p.sezioni.find((s) => s.codiceTributo === '7719');
+  ok(s7719 && s7719.righe.length === 4 && s7719.totale && Math.abs(s7719.totale.ricevutiAccettati - 42000) < 0.01,
+    'cassetto AE: la sezione ripetuta a cambio pagina si continua (4 annualita\u2019, totale agganciato)');
+  const r2025 = s7719.righe.find((r) => r.anno === 2025);
+  ok(r2025 && r2025.residuo === 5000 && r2025.residuoCedibile === 0 && r2025.fruibiliF24 === 5000,
+    'cassetto AE: residuo della quota (accettati meno ceduti) e ripartizione F24/cedibile');
+  const agg = cassettoPdfMod.aggregaPerAnno(p.righe);
+  const a2023 = agg.find((a) => a.anno === 2023);
+  ok(a2023 && Math.abs(a2023.importoNominale - 11000) < 0.01 && a2023.statoCassetto === 'ceduto' && a2023.dettaglio.length === 2,
+    'cassetto AE: aggregato per anno somma i codici tributo e propone lo stato cassetto (ceduto se residuo zero)');
+  const a2026 = agg.find((a) => a.anno === 2026);
+  ok(a2026 && a2026.statoCassetto === 'attivo' && Math.abs(a2026.dettaglio[0].residuoCedibile - 500) < 0.01,
+    'cassetto AE: quota con residuo resta attiva con il residuo cedibile nel dettaglio');
+
+  /* Totale incoerente: la validazione lo segnala, non lo tace. */
+  const itemTotale = items.filter((it) => it.pagina === 1).map((it) => ({ str: it.str, x: it.x, y: it.y, w: it.w, pagina: 1 }));
+  const bug = itemTotale.map((it) => (it.str === '1.500,00' ? { str: '2.500,00', x: it.x, y: it.y, w: it.w, pagina: 1 } : it));
+  const pBug = cassettoPdfMod.parsaCassettoPiattaforma(bug);
+  ok(pBug.controlli.some((c) => /non torna con il Totale/.test(c)),
+    'cassetto AE: un totale che non torna con la somma delle annualita\u2019 finisce nei controlli');
 })();
 
 /* ---------- 39f. V6crediti fase 4: norme, comparabili, famiglia F, OCR robusto ---------- */
@@ -4709,7 +4780,7 @@ const certificatoAsync = (async () => {
   }
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync]).then(() => {
+Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync, cassettoPdfAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

@@ -903,8 +903,9 @@ function assert(cond, msg) {
   assert(kycVoceOp.status === 200 && kycVisura && kycVisura.stato === 'caricata' && kycVisura.scadeIl,
     'crediti: voce KYC con documento certificato e scadenza a 90 giorni');
   const credReportZero = await req('POST', '/api/app/gestione/crediti/' + credId + '/report', {}, tok);
-  assert(credReportZero.status === 400 && /bozza non valutabile/i.test(credReportZero.json().error || ''),
-    'crediti v4 P1.1: senza importi il report non esce (bozza non valutabile)');
+  const credReportZeroBuf = credReportZero.status === 200 && credReportZero.json().reportPdf ? Buffer.from(credReportZero.json().reportPdf, 'base64') : null;
+  assert(credReportZero.status === 200 && credReportZeroBuf && credReportZeroBuf.subarray(0, 5).toString() === '%PDF-',
+    'crediti v4 P1.1: senza importi il report esce comunque come bozza (l\u2019A3 evidenzia le mancanze)');
   const credImporti = await req('POST', '/api/app/gestione/crediti/' + credId,
     { quote: [{ anno: 2023, importoNominale: 250000, importoCedibile: 200000, statoCassetto: 'attivo' }] }, tok);
   assert(credImporti.status === 200 && credImporti.json().pratica.quote[0].importoCedibile === 200000,
@@ -1178,6 +1179,43 @@ function assert(cond, msg) {
     'crediti cassetto: conferma applica le quote e registra la riconciliazione');
   assert(casConf.json().pratica.esitoCredito.esito === 'da-depurare',
     'crediti cassetto: la quota 2023 sospesa degrada il credito a da-depurare');
+
+  /* Cassetto della piattaforma AE in PDF: il parser posizionale legge le
+   * tabelle «Monitoraggio crediti tracciabili» e propone le quote per anno. */
+  const PDFDocumentE2e = require('../server/node_modules/pdf-lib').PDFDocument;
+  const StandardFontsE2e = require('../server/node_modules/pdf-lib').StandardFonts;
+  const docCas = await PDFDocumentE2e.create();
+  const fontCas = await docCas.embedFont(StandardFontsE2e.Helvetica);
+  const pgCas = docCas.addPage([595.28, 841.89]);
+  const aDxCas = (y, dx, s) => pgCas.drawText(s, { x: dx - fontCas.widthOfTextAtSize(s, 7), y, size: 7, font: fontCas });
+  const colDxCas = [128.6, 165, 189.7, 229.1, 265.5, 297.2, 329.9, 370, 405.1, 440.5, 475.9, 522.3, 547.9];
+  pgCas.drawText('Utenza di lavoro : 09941860968', { x: 355, y: 767, size: 7, font: fontCas });
+  pgCas.drawText('CEDENTE TEST SRL', { x: 355, y: 756, size: 7, font: fontCas });
+  pgCas.drawText('Codice tributo 7711 - SCONTO TEST', { x: 200, y: 640, size: 7, font: fontCas });
+  const valsCas = ['0,00', '12.000,00', '0,00', '0,00', '12.000,00', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00'];
+  pgCas.drawText('2023', { x: 43, y: 572, size: 7, font: fontCas });
+  valsCas.forEach((v, i) => aDxCas(572, colDxCas[i], v));
+  pgCas.drawText('Totale', { x: 58, y: 524, size: 7, font: fontCas });
+  valsCas.forEach((v, i) => aDxCas(524, colDxCas[i], v));
+  const pdfCas = Buffer.from(await docCas.save());
+  const spedCasPdf = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'cassetto-piattaforma', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  const spedCasPdfId = spedCasPdf.json().spedizione.id;
+  const casPdfFile = await req('POST', '/api/app/gestione/spedizioni/' + spedCasPdfId + '/files',
+    { nome: 'cassetto-ae.pdf', dimensione: pdfCas.length }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedCasPdfId + '/files/' + casPdfFile.json().file.id + '/0', pdfCas, tok);
+  await req('POST', '/api/app/gestione/spedizioni/' + spedCasPdfId + '/chiudi', {}, tok);
+  const pCasPdf = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Cassetto PDF e2e', multiutenza: false }, tok);
+  const casPdfProponi = await req('POST', '/api/app/gestione/crediti/' + pCasPdf.json().pratica.id + '/cassetto',
+    { azione: 'proponi', spedizioneId: spedCasPdfId, fileId: casPdfFile.json().file.id }, tok);
+  const casPdfJson = casPdfProponi.status === 200 ? casPdfProponi.json() : null;
+  assert(casPdfProponi.status === 200 && casPdfJson.piattaforma && casPdfJson.piattaforma.sezioni.length === 1
+    && casPdfJson.piattaforma.controlli.length === 0 && casPdfJson.piattaforma.intestazione.ragioneSociale === 'CEDENTE TEST SRL',
+    'crediti cassetto PDF: il parser posizionale riconosce la piattaforma AE (sezioni, controlli, intestazione)');
+  assert(casPdfJson.righe.length === 1 && casPdfJson.righe[0].anno === 2023
+    && casPdfJson.righe[0].importoNominale === 12000 && casPdfJson.righe[0].statoCassetto === 'ceduto',
+    'crediti cassetto PDF: la quota proposta per anno ha l\u2019importo accettato e lo stato ceduto (residuo zero)');
 
   /* Lotto: solo quote di crediti completi, sconto implicito, report PDF. */
   const pLotto = await req('POST', '/api/app/gestione/crediti',

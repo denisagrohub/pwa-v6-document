@@ -2021,11 +2021,13 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     const val = valuta(p);
     const ec = val.esitoCredito;
     const imp = val.importi;
-    /* Spec v4 P1.1: importi obbligatori. Senza nominale e cedibile il
-     * report NON e' valutabile e NON esce: bozza non valutabile. */
-    if (!(imp.nominale > 0) || !(imp.cedibile > 0)) {
-      return { errore: 'Report non emesso (bozza non valutabile): importo nominale e/o cedibile a zero o vuoti. Compila gli importi della pratica o le quote annuali e riprova.' };
-    }
+    /* Spec v4 P1.1: importi obbligatori per VALUTARE il credito. Ma il
+     * report esce comunque come BOZZA NON VALUTABILE: la sua parte A3
+     * documentale (cosa e' arrivato, cosa manca, cosa attende conferma)
+     * e' utile proprio quando gli importi non ci sono ancora. Senza
+     * importi validi il documento non esprime valori e non propone
+     * lotti: marca esplicita in copertina e nella raccomandazione. */
+    const bozzaImporti = !(imp.nominale > 0) || !(imp.cedibile > 0);
     /* Spec v4 P1.2: nessun report senza marca temporale RFC 3161. */
     const marca = await marcaTemporaleReport(Buffer.from(dati.manifestHash, 'utf8'));
     if (!marca) {
@@ -2061,9 +2063,13 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
         'non-depurabile': 'Credito fuori dal lotto: da valutare a parte come NPL, con informativa piena all\u2019acquirente.'
       }[ec.esito] || '');
     }
+    if (bozzaImporti) raccomandazione = 'BOZZA NON VALUTABILE (importi non compilati). ' + raccomandazione;
 
     /* ── 1. Copertina e sintesi ─────────────────────────── */
     L.section('1. SINTESI E RACCOMANDAZIONE');
+    L.kv('Stato del report', bozzaImporti
+      ? 'BOZZA NON VALUTABILE: importi nominale/cedibile non compilati. Il report certifica i documenti arrivati, mancanti e in attesa (A3), non il valore del credito: compila gli importi o le quote per la valutazione.'
+      : 'valutabile', true);
     L.kv('Codice pratica', p.codice);
     L.kv('Tipologia', t.nome + (t.perimetro ? ' \u2014 ' + t.perimetro : ''));
     L.kv('Etichetta', p.etichetta);
@@ -2074,8 +2080,8 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     if (p.credito.aliquota != null) L.kv('Aliquota applicata', p.credito.aliquota + '%');
     L.kv('Immobile', [p.immobile.indirizzo, p.immobile.comune, p.immobile.prov, p.immobile.catastale].filter(Boolean).join(' \u2014 ') || '-');
     L.kv('Multiutenza', p.multiutenza ? 'si\u2019' : 'no');
-    L.kv('Importo nominale', fmtEuro(imp.nominale), true);
-    L.kv('Importo cedibile (richiesto)', fmtEuro(imp.cedibile), true);
+    L.kv('Importo nominale', bozzaImporti ? 'NON COMPILATO (bozza non valutabile)' : fmtEuro(imp.nominale), true);
+    L.kv('Importo cedibile (richiesto)', bozzaImporti ? 'NON COMPILATO (bozza non valutabile)' : fmtEuro(imp.cedibile), true);
     /* La NORMA prima dell'esito: natura del credito (cedibile? come si
      * usa?) con la fonte, cosi' l'acquirente sa in che regime si trova. */
     const fis = profiloFiscale(p.tipologia);
@@ -2281,7 +2287,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       L.y -= 10;
     }
     paginaA3Documenti(L, t, p, val, anomalie, { issued: issuedIso, tsaUrl: marca.tsaUrl || null, manifesto: dati.manifestHash });
-    return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash, marca: { at: issuedIso, tsaUrl: marca.tsaUrl || null } };
+    return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash, marca: { at: issuedIso, tsaUrl: marca.tsaUrl || null }, bozza: bozzaImporti };
   }
 
   function registraReport(id, tenant, cid, hash) {

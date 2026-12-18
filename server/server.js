@@ -12,6 +12,7 @@ const nodemailer = require('nodemailer');
 const auth = require('./app-auth.js');
 const invite = require('./app-invite.js');
 const controlliPdf = require('./app-dati-pdf.js');
+const cassettoPdf = require('./app-cassetto-pdf.js');
 const pratiche = require('./app-pratiche.js');
 const login = require('./app-login.js');
 const sendMod = require('./app-send.js');
@@ -5460,14 +5461,17 @@ async function generaReportCredito(id) {
   if (!recOp) return { ok: false, error: 'Pratica non trovata' };
   const esito = await creditiStore.reportPdf(id, null);
   if (!esito) return { ok: false, error: 'Report non disponibile' };
-  /* Spec v4 P1: il report non esce se importi mancano o la TSA non risponde. */
+  /* Spec v4 P1.2: senza marca temporale il report non esce. Gli importi
+   * mancanti non bloccano piu' l'emissione: il report esce come bozza
+   * non valutabile (l'A3 documentale evidenzia comunque le mancanze). */
   if (esito.errore) return { ok: false, error: esito.errore };
   const lotto = await registraDepositoLotto({
     tenant: recOp.tenant,
     azienda: recOp.azienda,
     nome: 'Report DD ' + recOp.codice,
     dichiarati: 1,
-    note: 'Report di due diligence V6crediti della pratica ' + recOp.codice,
+    note: 'Report di due diligence V6crediti della pratica ' + recOp.codice
+      + (esito.bozza ? ' (BOZZA NON VALUTABILE: importi non compilati)' : ''),
     files: [{ nome: 'report-' + recOp.codice + '.pdf', bytes: esito.pdf }]
   });
   if (lotto.ok) {
@@ -5837,29 +5841,55 @@ async function handleGestioneCassetto(req, res, id) {
   if (!f) return sendJson(res, 404, { ok: false, error: 'File non trovato nella spedizione' });
   const buffer = await leggiFileDecifrato(spedizioneId, fileId, recOp.tenant);
   if (!buffer) return sendJson(res, 400, { ok: false, error: 'File non leggibile (serve la modalita\u2019 conservazione)' });
+  /* Il cassetto della Piattaforma cessione crediti (AE) arriva come PDF con
+   * layer di testo: il parser posizionale legge le 13 colonne delle tabelle
+   * «Monitoraggio crediti tracciabili» per codice tributo e anno, con
+   * validazione sui totali. Se non lo riconosce, si torna al flusso
+   * precedente (OCR/euristica su testo) per gli estratti liberi. */
+  let piattaforma = null;
+  let parse = null;
+  if (buffer.subarray(0, 5).toString('latin1') === '%PDF-' || /\.pdf$/i.test(f.nome || '')) {
+    try {
+      const posizioni = await cassettoPdf.estraiPosizioniPdf(buffer, { pagine: 20 });
+      const p = cassettoPdf.parsaCassettoPiattaforma(posizioni);
+      if (p.ok && p.righe.length) {
+        piattaforma = p;
+        parse = { ok: true, righe: cassettoPdf.aggregaPerAnno(p.righe) };
+      }
+    } catch (_) { piattaforma = null; }
+  }
   let testo = buffer.toString('utf8');
   let ocr = false;
-  const ocrConf = chiaveOcr();
-  if (ocrConf.chiave) {
-    const client = verificaDoc.creaClientOcr({
-      apiKey: ocrConf.chiave,
-      endpoint: process.env.V6_OCR_ENDPOINT,
-      modello: process.env.V6_OCR_MODEL
-    });
-    if (client.attiva()) {
-      const esitoOcr = await client.ocrDocumento(f.nome, buffer);
-      if (esitoOcr.ok) { testo = esitoOcr.testo; ocr = true; }
+  if (!parse) {
+    const ocrConf = chiaveOcr();
+    if (ocrConf.chiave) {
+      const client = verificaDoc.creaClientOcr({
+        apiKey: ocrConf.chiave,
+        endpoint: process.env.V6_OCR_ENDPOINT,
+        modello: process.env.V6_OCR_MODEL
+      });
+      if (client.attiva()) {
+        const esitoOcr = await client.ocrDocumento(f.nome, buffer);
+        if (esitoOcr.ok) { testo = esitoOcr.testo; ocr = true; }
+      }
     }
+    parse = creditiStore.parsaCassetto(testo);
   }
-  const parse = creditiStore.parsaCassetto(testo);
   const ric = creditiStore.riconciliaCassetto(id, null, parse.righe);
   if (!ric.ok) return sendJson(res, 400, { ok: false, error: ric.error });
   audit.append('operatore', 'credito-cassetto-proposta', {
-    id, codice: recOp.codice, righe: parse.righe.length, discrepanze: ric.discrepanze.length, ocr
+    id, codice: recOp.codice, righe: parse.righe.length, discrepanze: ric.discrepanze.length, ocr,
+    piattaforma: piattaforma ? { codici: piattaforma.sezioni.map((s) => s.codiceTributo), righe: piattaforma.righe.length, controlli: piattaforma.controlli.length } : null
   });
   return sendJson(res, 200, {
     ok: true, righe: parse.righe, discrepanze: ric.discrepanze,
-    fonte: { spedizioneId, fileId, nome: f.nome, ocr }
+    fonte: { spedizioneId, fileId, nome: f.nome, ocr },
+    piattaforma: piattaforma ? {
+      intestazione: piattaforma.intestazione,
+      sezioni: piattaforma.sezioni.map((s) => ({ codiceTributo: s.codiceTributo, descrizione: s.descrizione, righe: s.righe, totale: s.totale })),
+      totali: piattaforma.totali,
+      controlli: piattaforma.controlli
+    } : null
   });
 }
 
