@@ -153,16 +153,18 @@ function analizzaNome(nome) {
     /* Stessa tipologia in versione ante e post (visura, APE): il nome del
      * file decide quale delle due voci viene proposta per prima. */
     let voci = pat.voci;
-    /* Guardia ante/post: un file che dichiara «ante» (o «pre») nel nome non
-     * puo' coprire la voce «post»: «APE ANTE.pdf.p7m» e' l'ante firmata, non
-     * la post. Il filtro resta solo se lascia almeno una voce. */
+    /* Guardia ante/post: un file che dichiara «ante» (o «pre», o «iniz»
+     * come «APE INIZ») nel nome non puo' coprire la voce «post»: «APE
+     * ANTE.pdf.p7m» e' l'ante firmata, non la post, e la seconda scansione
+     * della stessa APE iniziale non e' l'APE post. Il filtro resta solo se
+     * lascia almeno una voce. */
     const postSolo = / post /.test(' ' + n + ' ');
-    const anteSolo = / (pre|ante) /.test(' ' + n + ' ');
+    const anteSolo = / (pre|ante|iniz|iniziale) /.test(' ' + n + ' ');
     if (postSolo && pat.voci.some((c) => c.endsWith('-post'))) voci = pat.voci.filter((c) => c.endsWith('-post'));
     else if (anteSolo && pat.voci.some((c) => !c.endsWith('-post'))) voci = pat.voci.filter((c) => !c.endsWith('-post'));
     if (/( post | postimpegno )/.test(' ' + n + ' ')) {
       voci = voci.slice().sort((a, b) => (b.endsWith('-post') ? 1 : 0) - (a.endsWith('-post') ? 1 : 0));
-    } else if (/( pre | ante )/.test(' ' + n + ' ')) {
+    } else if (/( pre | ante | iniz | iniziale )/.test(' ' + n + ' ')) {
       voci = voci.slice().sort((a, b) => (a.endsWith('-post') ? 1 : 0) - (b.endsWith('-post') ? 1 : 0));
     }
     return voci === pat.voci ? pat : Object.assign({}, pat, { voci });
@@ -2518,7 +2520,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       const punteggi = new Map();
       for (const [t, id] of tokenPratica) {
         for (const w of paroleFile) {
-          if (w === t || (t.length >= 5 && w.startsWith(t)) || (w.length >= 5 && t.startsWith(w))) {
+          if (w === t || (t.length >= 5 && w.startsWith(t)) || (w.length >= 6 && t.startsWith(w))) {
             punteggi.set(id, (punteggi.get(id) || 0) + 1);
             break;
           }
