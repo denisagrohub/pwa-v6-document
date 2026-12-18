@@ -599,6 +599,8 @@ const FAMIGLIE_DOC = {
  * usa la STESSA grafica, quindi stessi margini. */
 const W = 595.28, M = 48;
 
+const cassettoCsv = require('./app-cassetto-csv.js');
+
 function generaId() {
   return require('crypto').randomBytes(8).toString('hex');
 }
@@ -2140,6 +2142,27 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       L.kv('Quote', 'nessuna quota annuale registrata: il credito vale come unica annualita\u2019', true);
     }
 
+    /* Il valore di cantiere dal cassetto azienda: gli importi dei
+     * cedenti (cond\u00f2mini) abbinati a questa pratica, anno per anno,
+     * contro le quote assegnate. La ripartizione e\u2019 confermata
+     * dall\u2019operatore; qui il report la fotografa con gli scostamenti. */
+    const vc = valoreCassettoDiPratica(p);
+    if (vc && (vc.cedenti || vc.importo)) {
+      L.section('2b. VALORE DEL CANTIERE NEL CASSETTO AZIENDA');
+      L.kv('Cedenti abbinati', vc.cedenti + ' di ' + (vc.cedentiAssegnati || vc.cedenti) + ' cedenti del cassetto (ripartizione confermata dall\u2019operatore)', true);
+      L.kv('Importo cassetto del cantiere', fmtEuro(vc.importo), true);
+      const anniVc = Object.keys(vc.perAnno).map(Number).sort((a, b) => a - b);
+      for (const anno of anniVc) {
+        const q = (p.quote || []).find((x) => x.anno === anno);
+        const quota = q && q.importoNominale != null ? q.importoNominale : null;
+        const coerente = quota != null && Math.abs(quota - vc.perAnno[anno]) <= 0.01;
+        L.kv('Anno ' + anno, 'cassetto ' + fmtEuro(vc.perAnno[anno]) + (quota != null ? ' | quota pratica ' + fmtEuro(quota) + (coerente ? ' - coerente' : ' - SCOSTAMENTO') : ' | quota pratica non registrata'), true);
+      }
+      for (const q of p.quote || []) {
+        if (q.anno && vc.perAnno[q.anno] == null) L.kv('Anno ' + q.anno, 'quota pratica ' + fmtEuro(q.importoNominale) + ' ma nessun credito nel cassetto per i cedenti abbinati (da verificare)', true);
+      }
+    }
+
     /* Piano di consumo assistito: per i crediti non cedibili il report
      * risponde a «dove e quando lo consumo», con effetto cassa e tetto
      * di legge. Proposta operativa, sempre firmata dall'operatore. */
@@ -2526,6 +2549,443 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     } : (pulisci(payload && payload.fonte, 40) || 'ocr-estratto');
     p.aggiornataAt = now();
     return { ok: true, pratica: view(p) };
+  }
+
+  /* ── Cassetto fiscale a livello AZIENDA (cedente) ──────
+   * Il cassetto e\u2019 uno per azienda, non per cantiere: qui arriva
+   * l\u2019export «Lista Movimenti» (CSV della Piattaforma AE, storia
+   * completa delle cessioni) e/o il PDF «Monitoraggio crediti
+   * tracciabili» (stato per codice tributo e anno, con residuo cedibile).
+   * Le pratiche-cantiere del cedente condividono questo cassetto: la
+   * riconciliazione somma le quote delle pratiche e le confronta col
+   * cassetto, evidenzia le quote non assegnate e gli scostamenti. */
+  let cassettiAzienda = [];
+
+  function cassettoAziendaDi(tenant) {
+    return cassettiAzienda.find((c) => c.tenant === String(tenant || '')) || null;
+  }
+
+  function caricaCassettoAzienda(tenant, payload) {
+    if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant del cedente mancante' };
+    const tipo = String((payload && payload.tipo) || '').toLowerCase();
+    if (tipo !== 'csv' && tipo !== 'pdf') return { ok: false, error: 'Tipo di fonte non valido: csv o pdf' };
+    const parse = payload && payload.parse;
+    if (!parse || typeof parse !== 'object' || !parse.ok) return { ok: false, error: 'Parse della fonte non valido o senza righe' };
+    const f = (payload && payload.fonte) || {};
+    let rec = cassettoAziendaDi(tenant);
+    if (!rec) { rec = { tenant, caricatoCsvAt: null, caricatoPdfAt: null, fonteCsv: null, fontePdf: null, filtri: [], aggregatoCsv: null, sezioniPdf: [], controlli: [] }; cassettiAzienda.push(rec); }
+    const fonte = {
+      nome: pulisci(f.nome, 200) || null,
+      sha256: /^[0-9a-fA-F]{64}$/.test(String(f.sha256 || '')) ? f.sha256 : null,
+      spedizioneId: pulisci(f.spedizioneId, 40) || null,
+      fileId: pulisci(f.fileId, 40) || null,
+      cid: pulisci(f.cid, 40) || null
+    };
+    if (tipo === 'csv') {
+      const movimenti = Array.isArray(parse.movimenti) ? parse.movimenti : [];
+      if (!movimenti.length) return { ok: false, error: 'Il CSV non contiene movimenti' };
+      rec.fonteCsv = fonte;
+      rec.caricatoCsvAt = now();
+      rec.filtri = Array.isArray(parse.filtri) ? parse.filtri.slice(0, 20) : [];
+      rec.aggregatoCsv = parse.aggregato || cassettoCsv.aggregaMovimenti(movimenti);
+      rec.controlli = Array.isArray(parse.controlli) ? parse.controlli.slice(0, 100) : [];
+    } else {
+      const sezioni = Array.isArray(parse.sezioni) ? parse.sezioni : [];
+      if (!sezioni.length) return { ok: false, error: 'Il PDF del cassetto non contiene sezioni di codice tributo' };
+      rec.fontePdf = fonte;
+      rec.caricatoPdfAt = now();
+      rec.sezioniPdf = sezioni.slice(0, 30).map((s) => ({
+        codiceTributo: pulisci(s.codiceTributo, 8) || null,
+        descrizione: pulisci(s.descrizione, 120) || null,
+        righe: (Array.isArray(s.righe) ? s.righe : []).slice(0, 40).map((r) => ({
+          anno: Number(r.anno) || null,
+          creditiRicevuti: r.creditiRicevuti || null,
+          creditiCeduti: r.creditiCeduti || null,
+          fruibiliF24: r.fruibiliF24 != null ? r.fruibiliF24 : null,
+          cedibilita: r.cedibilita || null,
+          residuo: r.residuo != null ? r.residuo : null,
+          residuoCedibile: r.residuoCedibile != null ? r.residuoCedibile : null
+        })),
+        totale: s.totale || null
+      }));
+      if (Array.isArray(parse.controlli) && parse.controlli.length) {
+        rec.controlli = rec.controlli.concat(parse.controlli.slice(0, 100)).slice(0, 200);
+      }
+    }
+    return { ok: true, cassetto: viewCassettoAzienda(rec) };
+  }
+
+  function viewCassettoAzienda(rec) {
+    if (!rec) return null;
+    return {
+      tenant: rec.tenant,
+      caricatoCsvAt: rec.caricatoCsvAt,
+      caricatoPdfAt: rec.caricatoPdfAt,
+      fonteCsv: rec.fonteCsv,
+      fontePdf: rec.fontePdf,
+      filtri: rec.filtri,
+      aggregatoCsv: rec.aggregatoCsv,
+      sezioniPdf: rec.sezioniPdf,
+      controlli: rec.controlli,
+      ripartizione: rec.ripartizione || [],
+      ripartizioneAt: rec.ripartizioneAt || null
+    };
+  }
+
+  /* Riconciliazione a tre livelli, ognuno con le sue anomalie:
+   * 1) CSV «Lista Movimenti» contro PDF del cassetto (per codice e anno):
+   *    se non tornano, o l\u2019export ha filtri che escludono movimenti o
+   *    il PDF non e\u2019 aggiornato.
+   * 2) Quote delle pratiche contro cassetto (per anno): la somma delle
+   *    quote assegnate ai cantieri deve tornare col cassetto; la parte
+   *    non assegnata va dichiarata, non nascosta.
+   * 3) Stati: se una quota risulta sospeso/bloccato/ceduto/utilizzato nel
+   *    PDF ma la pratica la tiene attiva, e\u2019 un\u2019anomalia da
+   *    correggere prima della proposta all\u2019acquirente. */
+  function riconciliaAzienda(tenant) {
+    const rec = cassettoAziendaDi(tenant);
+    if (!rec) return { ok: false, error: 'Cassetto azienda non caricato per questo cedente' };
+    const lista = pratiche.filter((p) => p.tenant === tenant);
+    const anomalie = [];
+
+    let scostamentiAE = [];
+    if (rec.aggregatoCsv && rec.sezioniPdf.length) {
+      scostamentiAE = cassettoCsv.riconciliaConCassettoPdf(rec.aggregatoCsv, rec.sezioniPdf).scostamenti;
+      for (const s of scostamentiAE) anomalie.push('Cassetto ' + s.codiceTributo + ' anno ' + s.anno + ': CSV ' + s.csv.toLocaleString('it-IT') + ' \u20ac contro PDF ' + s.pdf.toLocaleString('it-IT') + ' \u20ac (' + s.spiegazione + ')');
+    }
+
+    const quoteVsCassetto = [];
+    const tributiPratiche = new Set(lista.map((p) => (p.credito && p.credito.codiceTributo) || null).filter(Boolean));
+    const perAnnoCassetto = new Map();
+    if (rec.aggregatoCsv) {
+      for (const r of rec.aggregatoCsv.perCodiceAnno || []) {
+        if (tributiPratiche.size && r.codiceTributo && !tributiPratiche.has(r.codiceTributo)) continue;
+        perAnnoCassetto.set(r.anno, Number(((perAnnoCassetto.get(r.anno) || 0) + r.importo).toFixed(2)));
+      }
+    }
+    if (!perAnnoCassetto.size && rec.sezioniPdf.length) {
+      for (const sez of rec.sezioniPdf) {
+        for (const r of sez.righe || []) {
+          perAnnoCassetto.set(r.anno, Number(((perAnnoCassetto.get(r.anno) || 0) + ((r.creditiRicevuti || {}).accettati || 0)).toFixed(2)));
+        }
+      }
+    }
+    const anni = new Set(perAnnoCassetto.keys());
+    for (const p of lista) for (const q of p.quote || []) if (q.anno) anni.add(q.anno);
+    for (const anno of Array.from(anni).sort((a, b) => a - b)) {
+      const praticheSum = Number(lista.reduce((s, p) => {
+        const q = (p.quote || []).find((x) => x.anno === anno);
+        return s + (q && q.importoNominale != null ? q.importoNominale : 0);
+      }, 0).toFixed(2));
+      const cassetto = perAnnoCassetto.get(anno) || null;
+      const differenza = cassetto != null ? Number((cassetto - praticheSum).toFixed(2)) : null;
+      const nonAssegnata = differenza != null && differenza > 0.01 ? differenza : 0;
+      quoteVsCassetto.push({ anno, pratiche: praticheSum, cassetto, differenza, nonAssegnata });
+      if (cassetto != null && Math.abs(differenza) > 0.01) {
+        anomalie.push('Anno ' + anno + ': quote pratiche ' + praticheSum.toLocaleString('it-IT') + ' \u20ac contro cassetto ' + cassetto.toLocaleString('it-IT') + ' \u20ac (differenza ' + differenza.toLocaleString('it-IT') + ' \u20ac)');
+      }
+    }
+
+    const statiFuori = [];
+    if (rec.sezioniPdf.length) {
+      for (const p of lista) {
+        for (const q of p.quote || []) {
+          for (const sez of rec.sezioniPdf) {
+            const r = (sez.righe || []).find((x) => x.anno === q.anno);
+            if (!r) continue;
+            const residuo = r.residuoCedibile != null ? r.residuoCedibile : r.residuo;
+            if (residuo != null && residuo <= 0.01 && (!q.statoCassetto || q.statoCassetto === 'attivo')) {
+              statiFuori.push({ praticaCodice: p.codice, anno: q.anno, statoQuota: q.statoCassetto || 'attivo', cassetto: 'ceduto o esaurito (residuo ' + residuo + ')' });
+              anomalie.push('Pratica ' + p.codice + ' anno ' + q.anno + ': quota ancora attiva ma nel cassetto il residuo e\u2019 esaurito');
+            }
+          }
+        }
+      }
+    }
+
+    /* Valore di cantiere dal cassetto: con la ripartizione confermata,
+     * ogni pratica vale quanto i crediti dei suoi cond\u00f2mini nel
+     * cassetto; la differenza con le quote assegnate e\u2019 un\u2019anomalia. */
+    const ripMap = new Map((rec.ripartizione || []).map((r) => [r.cf, r.praticaCodice]));
+    const valoriCantieri = [];
+    if (ripMap.size) {
+      const perPratica = new Map();
+      for (const r of ((rec.aggregatoCsv || {}).perCedenteAnno) || []) {
+        const cod = ripMap.get(r.cedente);
+        if (!cod) continue;
+        if (!perPratica.has(cod)) perPratica.set(cod, { praticaCodice: cod, importo: 0, perAnno: {}, cedenti: new Set() });
+        const vp = perPratica.get(cod);
+        vp.importo = Number((vp.importo + r.importo).toFixed(2));
+        vp.perAnno[r.anno] = Number(((vp.perAnno[r.anno] || 0) + r.importo).toFixed(2));
+        vp.cedenti.add(r.cedente);
+      }
+      for (const cod of Array.from(perPratica.keys()).sort()) {
+        const v = perPratica.get(cod);
+        const pr = lista.find((x) => x.codice === cod);
+        const quotePerAnno = {};
+        if (pr) for (const q of pr.quote || []) if (q.anno) quotePerAnno[q.anno] = q.importoNominale != null ? q.importoNominale : null;
+        const scostamenti = [];
+        const anni2 = new Set(Object.keys(v.perAnno).map(Number).concat(Object.keys(quotePerAnno).map(Number)));
+        for (const anno of Array.from(anni2).sort((a, b) => a - b)) {
+          const cassetto = v.perAnno[anno] || 0;
+          const quote = quotePerAnno[anno] != null ? quotePerAnno[anno] : 0;
+          if (pr && quotePerAnno[anno] != null && Math.abs(cassetto - quote) > 0.01) {
+            scostamenti.push({ anno, cassetto, quote });
+            anomalie.push('Cantiere ' + cod + ' anno ' + anno + ': cassetto ' + cassetto.toLocaleString('it-IT') + ' \u20ac contro quote ' + quote.toLocaleString('it-IT') + ' \u20ac');
+          }
+        }
+        valoriCantieri.push({
+          praticaCodice: cod,
+          etichetta: pr ? pr.etichetta : null,
+          importo: v.importo,
+          perAnno: v.perAnno,
+          cedenti: v.cedenti.size,
+          quoteAssegnate: quotePerAnno,
+          scostamenti
+        });
+      }
+    }
+
+    return { ok: true, riconciliato: anomalie.length === 0, scostamentiAE, quoteVsCassetto, statiFuori, valoriCantieri, anomalie, generataAt: now() };
+  }
+
+  /* Abbinamento cedenti del CSV ai cantieri: il CSV dell\u2019Agenzia non ha
+   * la dimensione cantiere, ma i cedenti sono i cond\u00f2mini e ogni pratica
+   * porta i loro CF nei nomi dei documenti (comunicazioni di opzione,
+   * delibere, tabelle millesimali). Il sistema PROPONE l\u2019abbinamento
+   * (un CF presente in una sola pratica), segnala gli ambigui e i CF
+   * senza cantiere, e ricorda che la conferma resta all\u2019operatore. */
+  function cfsDiPratica(p, schedaRec) {
+    const testi = [];
+    for (const v of p.voci || []) for (const f of v.files || []) testi.push(String((f && f.nome) || ''));
+    if (schedaRec) for (const v of schedaRec.voci || []) for (const f of v.files || []) testi.push(String((f && f.nome) || ''));
+    const trovati = new Set();
+    const re = /[A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]/g;
+    for (const t of testi) {
+      const s = t.toUpperCase();
+      let m;
+      re.lastIndex = 0;
+      while ((m = re.exec(s))) trovati.add(m[0]);
+    }
+    return trovati;
+  }
+
+  function perCedenteDaCsv(rec) {
+    const perCf = new Map();
+    for (const r of ((rec.aggregatoCsv || {}).perCedenteAnno) || []) {
+      if (!perCf.has(r.cedente)) perCf.set(r.cedente, { cf: r.cedente, importo: 0, perAnno: {} });
+      const a = perCf.get(r.cedente);
+      a.importo = Number((a.importo + r.importo).toFixed(2));
+      a.perAnno[r.anno] = Number(((a.perAnno[r.anno] || 0) + r.importo).toFixed(2));
+    }
+    return perCf;
+  }
+
+  function proponiRipartizione(tenant) {
+    const rec = cassettoAziendaDi(tenant);
+    if (!rec || !rec.aggregatoCsv) return { ok: false, error: 'Cassetto azienda non caricato: prima carica il CSV della Lista Movimenti' };
+    const lista = pratiche.filter((p) => p.tenant === tenant);
+    const schedaRec = scheda(tenant);
+    const perCf = perCedenteDaCsv(rec);
+    const confermati = new Map((rec.ripartizione || []).map((r) => [r.cf, r.praticaCodice]));
+    const assegnazioni = [];
+    const ambigui = [];
+    const nonTrovati = [];
+    for (const [cf, dati] of perCf) {
+      const confermato = confermati.get(cf);
+      if (confermato) {
+        assegnazioni.push({ cf, praticaCodice: confermato, importo: dati.importo, perAnno: dati.perAnno, stato: 'confermato' });
+        continue;
+      }
+      const praticheCon = lista.filter((p) => cfsDiPratica(p, schedaRec).has(cf)).map((p) => p.codice);
+      if (praticheCon.length === 1) assegnazioni.push({ cf, praticaCodice: praticheCon[0], importo: dati.importo, perAnno: dati.perAnno, stato: 'proposto' });
+      else if (praticheCon.length > 1) ambigui.push({ cf, importo: dati.importo, pratiche: praticheCon });
+      else nonTrovati.push({ cf, importo: dati.importo });
+    }
+    assegnazioni.sort((a, b) => a.praticaCodice.localeCompare(b.praticaCodice) || b.importo - a.importo);
+    const usati = new Set(assegnazioni.map((a) => a.praticaCodice).concat(ambigui.flatMap((a) => a.pratiche)));
+    const senzaCedenti = lista.filter((p) => !usati.has(p.codice)).map((p) => p.codice);
+    return {
+      ok: true,
+      ripartizione: assegnazioni,
+      ambigui,
+      nonTrovati,
+      senzaCedenti,
+      confermataAt: rec.ripartizioneAt || null
+    };
+  }
+
+  function confermaRipartizione(tenant, assegnazioni) {
+    const rec = cassettoAziendaDi(tenant);
+    if (!rec || !rec.aggregatoCsv) return { ok: false, error: 'Cassetto azienda non caricato: prima carica il CSV della Lista Movimenti' };
+    if (!Array.isArray(assegnazioni)) return { ok: false, error: 'Le assegnazioni devono essere una lista' };
+    const lista = pratiche.filter((p) => p.tenant === tenant);
+    const codici = new Set(lista.map((p) => p.codice));
+    const rip = [];
+    for (const a of assegnazioni.slice(0, 5000)) {
+      const cf = pulisci(a && a.cf, 20).toUpperCase();
+      const pc = pulisci(a && a.praticaCodice, 20);
+      if (!cf || !pc) return { ok: false, error: 'Assegnazione senza codice fiscale o pratica' };
+      if (!codici.has(pc)) return { ok: false, error: 'Pratica \u00ab' + pc + '\u00bb non esiste per questo cedente' };
+      rip.push({ cf, praticaCodice: pc });
+    }
+    rec.ripartizione = rip;
+    rec.ripartizioneAt = now();
+    return { ok: true, assegnati: rip.length, cassetto: viewCassettoAzienda(rec) };
+  }
+
+  /* Valore di cantiere dal cassetto: per la pratica, gli importi dei
+   * cedenti abbinati (ripartizione confermata), anno per anno, contro le
+   * quote assegnate. E\u2019 il numero che l\u2019A3 del cantiere mostra:
+   * quanto vale la pratica secondo l\u2019Agenzia, non secondo la stima. */
+  function valoreCassettoDiPratica(p) {
+    const rec = cassettoAziendaDi(p.tenant);
+    if (!rec || !rec.aggregatoCsv || !Array.isArray(rec.ripartizione) || !rec.ripartizione.length) return null;
+    const cfs = new Set(rec.ripartizione.filter((r) => r.praticaCodice === p.codice).map((r) => r.cf));
+    if (!cfs.size) return { praticaCodice: p.codice, importo: 0, perAnno: {}, cedenti: 0, cedentiAssegnati: 0 };
+    const perAnno = {};
+    let importo = 0;
+    for (const r of ((rec.aggregatoCsv || {}).perCedenteAnno) || []) {
+      if (!cfs.has(r.cedente)) continue;
+      perAnno[r.anno] = Number(((perAnno[r.anno] || 0) + r.importo).toFixed(2));
+      importo = Number((importo + r.importo).toFixed(2));
+    }
+    const totaleCedenti = perCedenteDaCsv(rec).size;
+    return { praticaCodice: p.codice, importo, perAnno, cedenti: cfs.size, cedentiAssegnati: totaleCedenti };
+  }
+
+  /* Il report del portafoglio azienda: il cassetto e\u2019 uno, le pratiche
+   * sono tanti. Il PDF mostra il cassetto per codice tributo e anno, la
+   * riconciliazione con gli scostamenti evidenziati, le quote non
+   * assegnate e i lotti pronti: la fotografia che l\u2019acquirente
+   * dell\u2019intero portafoglio legge prima della proposta. */
+  async function reportAziendaPdf(tenant) {
+    const rec = cassettoAziendaDi(tenant);
+    if (!rec) return null;
+    const lista = pratiche.filter((p) => p.tenant === tenant);
+    const ric = riconciliaAzienda(tenant);
+    const pf = portafoglio(tenant).portafoglio;
+    const pdfLib = require('pdf-lib');
+    const pagina = require('./certificato-pagina.js');
+    const fmtEuro = (n) => (n == null ? 'non rilevato' : n.toLocaleString('it-IT') + ' \u20ac');
+    const L = await pagina.creaLayoutCertificato(await pdfLib.PDFDocument.create(), pdfLib, {
+      intestazione: 'REPORT PORTAFOGLIO AZIENDA',
+      titolo: 'Cassetto fiscale e portafoglio \u2014 ' + nomeCedente(tenant),
+      sottotitolo: 'Il cassetto e\u2019 uno per azienda: qui la storia delle cessioni (Lista Movimenti AE), lo stato per codice tributo e anno (Monitoraggio crediti), la riconciliazione con le quote dei cantieri e i lotti pronti',
+      issued: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z',
+      tsaOk: false
+    });
+    const manifestHash = sha256hex(Buffer.from(JSON.stringify({ tenant, aggregatoCsv: rec.aggregatoCsv, generatoAt: now() })));
+
+    L.section('1. SINTESI DEL CASSETTO AZIENDA');
+    L.kv('Cedente', nomeCedente(tenant));
+    L.kv('Pratiche-cantiere collegate', String(lista.length) + ' (' + lista.map((p) => p.codice).join(', ') + ')', true);
+    if (rec.aggregatoCsv) {
+      L.kv('Lista Movimenti (CSV AE)', rec.aggregatoCsv.movimenti + ' movimenti per ' + fmtEuro(rec.aggregatoCsv.totale), true);
+      for (const st of rec.aggregatoCsv.perStato || []) L.kv('Stato ' + st.stato, st.movimenti + ' movimenti per ' + fmtEuro(st.importo));
+      for (const cz of rec.aggregatoCsv.cessionari || []) L.kv('Cessionario ' + cz.cessionario, cz.movimenti + ' movimenti per ' + fmtEuro(cz.importo));
+      if (rec.filtri && rec.filtri.length) {
+        L.kv('Filtri dell\u2019export AE', rec.filtri.map((f) => (f.chiave ? f.chiave + ': ' + f.valore : f.valore)).join(' | '), true);
+        L.kv('Attenzione', 'Il CSV copre solo i movimenti ammessi dai filtri sopra: un codice tributo o uno stato escluso dal portale NON compare in questo report', true);
+      }
+    } else {
+      L.kv('Lista Movimenti (CSV AE)', 'non caricata: la storia delle cessioni non e\u2019 verificabile', true);
+    }
+    if (rec.fontePdf && rec.sezioniPdf.length) {
+      L.kv('Monitoraggio crediti (PDF AE)', rec.sezioniPdf.map((s) => 'codice ' + s.codiceTributo).join(', '), true);
+    } else {
+      L.kv('Monitoraggio crediti (PDF AE)', 'non caricato: residuo cedibile per codice tributo non verificabile', true);
+    }
+
+    L.section('2. CASSETTO PER CODICE TRIBUTO E ANNO');
+    const anniPdf = new Map();
+    for (const sez of rec.sezioniPdf || []) {
+      for (const r of sez.righe || []) {
+        anniPdf.set(sez.codiceTributo + '|' + r.anno, { sez, r });
+      }
+    }
+    const codiciCsv = rec.aggregatoCsv ? rec.aggregatoCsv.perCodiceAnno || [] : [];
+    const chiavi = new Set(codiciCsv.map((r) => r.codiceTributo + '|' + r.anno));
+    for (const k of anniPdf.keys()) chiavi.add(k);
+    if (!chiavi.size) L.kv('Nessun dato', 'Caricare il CSV della Lista Movimenti e/o il PDF del Monitoraggio crediti', true);
+    const chiaviOrd = Array.from(chiavi).sort((a, b) => a.split('|')[0].localeCompare(b.split('|')[0]) || Number(a.split('|')[1]) - Number(b.split('|')[1]));
+    for (const k of chiaviOrd) {
+      const [codice, anno] = k.split('|');
+      const csv = codiciCsv.find((r) => r.codiceTributo + '|' + r.anno === k) || null;
+      const pdf = anniPdf.get(k) || null;
+      if (L.y < M + 70) L.newPage();
+      const accPdf = pdf ? ((pdf.r.creditiRicevuti || {}).accettati || 0) : null;
+      const cedPdf = pdf ? ((pdf.r.creditiCeduti || {}).accettati || 0) : null;
+      const resPdf = pdf ? (pdf.r.residuoCedibile != null ? pdf.r.residuoCedibile : pdf.r.residuo) : null;
+      L.kv('Codice ' + codice + ' \u2014 anno ' + anno,
+        'CSV: ' + (csv ? fmtEuro(csv.importo) + ' (' + csv.movimenti + ' movimenti)' : 'non presente nel CSV')
+        + (accPdf != null ? ' | PDF: ricevuti ' + fmtEuro(accPdf) + ', ceduti ' + fmtEuro(cedPdf) + ', residuo cedibile ' + fmtEuro(resPdf) : ''), true);
+    }
+
+    L.section('3. RICONCILIAZIONE QUOTE PRATICHE CONTRO CASSETTO');
+    if (!ric.ok) {
+      L.kv('Non disponibile', ric.error, true);
+    } else {
+      for (const q of ric.quoteVsCassetto) {
+        const segno = q.differenza == null ? '' : q.differenza === 0 ? '' : q.differenza > 0 ? ' (+)' : ' (\u2212)';
+        L.kv('Anno ' + q.anno, 'pratiche ' + fmtEuro(q.pratiche) + ' | cassetto ' + fmtEuro(q.cassetto) + segno, true);
+        if (q.nonAssegnata) L.kv('Quota non assegnata ' + q.anno, fmtEuro(q.nonAssegnata) + ': nel cassetto ma non ripartita su alcun cantiere (ripartizione manuale)', true);
+      }
+      if (ric.scostamentiAE.length) {
+        L.kv('Scostamenti CSV contro PDF', String(ric.scostamentiAE.length), true);
+        for (const s of ric.scostamentiAE) L.kv('Codice ' + s.codiceTributo + ' anno ' + s.anno, 'CSV ' + fmtEuro(s.csv) + ' contro PDF ' + fmtEuro(s.pdf) + ': ' + s.spiegazione, true);
+      }
+      if (ric.statiFuori.length) {
+        L.kv('Stati da correggere', String(ric.statiFuori.length), true);
+        for (const s of ric.statiFuori) L.kv('Pratica ' + s.praticaCodice + ' anno ' + s.anno, 'quota \u00ab' + s.statoQuota + '\u00bb ma cassetto: ' + s.cassetto, true);
+      }
+      if ((ric.valoriCantieri || []).length) {
+        L.kv('Valore dei cantieri dal cassetto', ric.valoriCantieri.length + ' pratiche con cedenti abbinati (ripartizione confermata)', true);
+        for (const v of ric.valoriCantieri) {
+          const perAnno = Object.keys(v.perAnno).map(Number).sort((a, b) => a - b)
+            .map((a) => a + ': ' + v.perAnno[a].toLocaleString('it-IT')).join(', ');
+          L.kv('Cantiere ' + v.praticaCodice + (v.etichetta ? ' \u2014 ' + v.etichetta : ''),
+            v.cedenti + ' cedenti, cassetto ' + v.importo.toLocaleString('it-IT') + ' \u20ac (' + perAnno + ')'
+            + (v.scostamenti.length ? ' \u2014 ' + v.scostamenti.length + ' scostamenti con le quote' : ' \u2014 quote coerenti'), true);
+        }
+      }
+      L.kv('Esito riconciliazione', ric.riconciliato ? 'OK: nessuna anomalia' : ric.anomalie.length + ' anomalie da spiegare prima della proposta', true);
+    }
+
+    L.section('4. PORTAFOGLIO E LOTTI PROPOSTIBILI');
+    for (const e of ESITI_CREDITO) {
+      const v = (pf.perEsito || {})[e];
+      if (v && v.crediti) L.kv(ESITO_CREDITO_LABEL[e] || e, v.crediti + ' crediti, nominale ' + fmtEuro(v.nominale) + ', cedibile ' + fmtEuro(v.cedibile), true);
+    }
+    L.kv('Lotto vendibile', (pf.lotti && pf.lotti.vendibile.length ? pf.lotti.vendibile.join(', ') : 'nessuna pratica completa: la proposta all\u2019acquirente parte solo dai completi'), true);
+    L.kv('In rimedio', (pf.lotti && pf.lotti.rimedio.length ? pf.lotti.rimedio.join(', ') : 'nessuna'), true);
+    L.kv('Da depurare', (pf.lotti && pf.lotti.depurare.length ? pf.lotti.depurare.join(', ') : 'nessuna'), true);
+    L.kv('NPL', (pf.lotti && pf.lotti.npl.length ? pf.lotti.npl.join(', ') : 'nessuna'), true);
+    const auto = pf.autoInAttesa || {};
+    if (auto.totale) L.kv('Esiti in attesa di riconferma', auto.totale + ' (KYC ' + auto.kyc + ', pratiche ' + auto.pratiche.reduce((s, x) => s + x.voci, 0) + '): il quadro e\u2019 preparato dal sistema ma non firmato', true);
+
+    L.section('5. TRACCIABILITA\u2019');
+    if (rec.fonteCsv) L.kv('Fonte CSV', (rec.fonteCsv.nome || 'Lista Movimenti') + (rec.fonteCsv.sha256 ? ' \u2014 SHA-256 ' + rec.fonteCsv.sha256.slice(0, 16) + '\u2026' : '') + (rec.caricatoCsvAt ? ' \u2014 caricato il ' + new Date(rec.caricatoCsvAt).toISOString().slice(0, 10) : ''), true);
+    if (rec.fontePdf) L.kv('Fonte PDF', (rec.fontePdf.nome || 'Monitoraggio crediti') + (rec.fontePdf.sha256 ? ' \u2014 SHA-256 ' + rec.fontePdf.sha256.slice(0, 16) + '\u2026' : '') + (rec.caricatoPdfAt ? ' \u2014 caricato il ' + new Date(rec.caricatoPdfAt).toISOString().slice(0, 10) : ''), true);
+    L.kv('Impronta del report', manifestHash);
+    if (rec.controlli && rec.controlli.length) {
+      L.kv('Controlli del parser', rec.controlli.length + ' segnalazioni: vedi console (prime 10 sotto)', true);
+      for (const c of rec.controlli.slice(0, 10)) L.kv('', c, true);
+    }
+    L.y -= 6;
+    const nota = [
+      'Il report attesta la coerenza tra cassetto fiscale, Lista Movimenti e quote assegnate ai cantieri:',
+      'accerta presenza e coerenza dei dati, NON la validita\u2019 fiscale dei crediti, che spetta ai',
+      'professionisti abilitati. La ripartizione dei crediti per cantiere e\u2019 manuale: le quote non',
+      'assegnate sono dichiarate in sezione 3. Documenti riservati: si consegna solo ai soggetti',
+      'previsti dal contratto.'
+    ];
+    for (const ln of L.wrapTesto(L.pulito(nota.join(' ')), (t2) => L.tw(t2, 7.4), W - M * 2)) {
+      if (L.y < M + 30) L.newPage();
+      L.page.drawText(ln, { x: M, y: L.y, size: 7.4, color: L.MUTED });
+      L.y -= 10;
+    }
+    return { pdf: Buffer.from(await L.doc.save()), manifestHash, riconciliazione: ric };
   }
 
   /* ── Lotto: l'oggetto che si propone all'acquirente ─────
@@ -3025,7 +3485,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
   }
 
   function serialize() {
-    return { pratiche, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, contatore };
+    return { pratiche, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, cassettiAzienda, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -3059,6 +3519,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     comparabili = Array.isArray(dati.comparabili) ? dati.comparabili : [];
     quotazioni = Array.isArray(dati.quotazioni) ? dati.quotazioni : [];
     proposteNorme = Array.isArray(dati.proposteNorme) ? dati.proposteNorme : [];
+    cassettiAzienda = Array.isArray(dati.cassettiAzienda) ? dati.cassettiAzienda : [];
     contatore = Number(dati.contatore) || 0;
   }
 
@@ -3071,6 +3532,8 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     associaFile, rimuoviFile, impostaVoce, valuta,
     schedaCedente, voceCedente, confermaTuttoCedente, autoConferma, riconfermaTutto, portafoglio,
     parsaCassetto, riconciliaCassetto, confermaCassetto,
+    caricaCassettoAzienda, cassettoAziendaDi, riconciliaAzienda, reportAziendaPdf,
+    proponiRipartizione, confermaRipartizione, valoreCassettoDiPratica,
     creaLotto, listaLotti, lottoMio, lottoReportPdf, registraReportLotto, eliminaLotto,
     scadenzeRimedio, segnaAvvisoRimedio,
     listaNorme, aggiornaNorma, normaDi, profiloFiscale, pianoConsumo,

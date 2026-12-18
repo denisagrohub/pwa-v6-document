@@ -3703,6 +3703,161 @@ const cassettoPdfAsync = (async () => {
     'cassetto AE: un totale che non torna con la somma delle annualita\u2019 finisce nei controlli');
 })();
 
+/* ---------- 39e2. V6crediti livello azienda: CSV Lista Movimenti, cassetto condiviso, riconciliazione, report ---------- */
+
+console.log('\n[39e2] V6crediti: cassetto azienda (CSV AE) e riconciliazione quote-cantieri');
+(async () => {
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const cassettoCsvMod = require(path.join(ROOT, 'server', 'app-cassetto-csv.js'));
+  const tempo = 1750000000000;
+  const filesAz = [{ id: 'fx1', nome: 'COMUNICAZIONE OPZIONE RSSMRA80A01H501K.pdf', sha256: 'e'.repeat(64), dimensione: 12 }];
+  const spedFintoAz = { mio: (id, tenant) => (id === 'spz' && tenant === 'email:azienda-cass@test.it')
+    ? { id: 'spz', tenant, cid: 'V6X-Z', nome: 'Docs azienda', files: filesAz } : null };
+  const store = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, clock: () => tempo, spedizioni: spedFintoAz });
+  const pdfjsTestAz = (() => { try { return require('../server/node_modules/pdfjs-dist/legacy/build/pdf.js'); } catch (_) { return null; } })();
+  const testoPdfProva = async (buf) => {
+    if (!pdfjsTestAz) return '';
+    const d = await pdfjsTestAz.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: false, disableFontFace: true }).promise;
+    let out = '';
+    for (let i = 1; i <= d.numPages; i++) {
+      const tc = await (await d.getPage(i)).getTextContent();
+      out += tc.items.map((x) => x.str).join(' ') + '\n';
+    }
+    return out.replace(/\s+/g, ' ');
+  };
+
+  /* Parser CSV: preambolo filtri AE, campi tra virgolette, importi italiani,
+   * duplicati, importo illeggibile, stato inatteso. */
+  const csvProva = [
+    '"Lista Movimenti, filtri indicati:  "',
+    '" Stato : accettati; "',
+    '" Tributo :7719;"',
+    'ID registrazione;Cedente;Cessionario;Tipo agevolazione;Codice Tributo;Anno riferimento;Importo;Data cessione;Ora cessione;Data accettazione/rifiuto;Ora accettazione/rifiuto;Prima cessione;Stato;Cedibilita\';Codice identificativo univoco',
+    '""',
+    '2023-05-10-01;"RSSMRA80A01H501K   ";"09941860968   ";"SCONTO SUPERBONUS 110";7719;2024;1.500,00;10/05/2023;"        ";10/05/2023;14:37:23;SI;ACCETTATO;cedibile a chiunque;230430161-000001',
+    '2023-05-10-02;"RSSMRA80A01H501K   ";"09941860968   ";"SCONTO SUPERBONUS 110";7719;2025;2.000,50;10/05/2023;"        ";10/05/2023;14:37:23;SI;ACCETTATO;cedibile a chiunque;230430161-000002',
+    '2023-05-10-03;"VEROCR68T58H501X   ";"09941860968   ";"SCONTO SUPERBONUS 110";7719;2024;500,00;10/05/2023;"        ";10/05/2023;14:37:23;SI;ACCETTATO;cedibile a chiunque;230430161-000003',
+    '2023-05-10-03;"VEROCR68T58H501X   ";"09941860968   ";"SCONTO SUPERBONUS 110";7719;2024;500,00;10/05/2023;"        ";10/05/2023;14:37:23;SI;ACCETTATO;cedibile a chiunque;230430161-000003',
+    '2023-05-10-04;"Zzx   ";"09941860968   ";"SCONTO SUPERBONUS 110";7719;2099;NON VALIDO;10/05/2023;"        ";10/05/2023;14:37:23;SI;SOSPESO;cedibile a chiunque;230430161-000004'
+  ].join('\r\n');
+  const par = cassettoCsvMod.parsaListaMovimentiCsv(Buffer.from(csvProva, 'utf8'));
+  ok(par.ok && par.movimenti.length === 4 && par.filtri.length === 3 && /accettati/.test(par.filtri[1].valore),
+    'cassetto azienda CSV: movimenti letti e filtri AE del preambolo registrati');
+  ok(par.movimenti[0].importo === 1500 && par.movimenti[1].importo === 2000.50
+    && par.movimenti[0].anno === 2024 && par.movimenti[0].codiceTributo === '7719'
+    && par.movimenti[0].cessionario === '09941860968',
+    'cassetto azienda CSV: importi italiani, anno e codice tributo tipizzati');
+  ok(par.movimenti.length === 4 && par.controlli.length === 5 && par.controlli.some((c) => /duplicato/.test(c))
+    && par.controlli.some((c) => /importo non leggibile/.test(c)) && par.controlli.some((c) => /stato inatteso/.test(c))
+    && par.controlli.some((c) => /anno di riferimento non valido/.test(c))
+    && par.controlli.some((c) => /non e\u2019 un codice fiscale valido/.test(c)),
+    'cassetto azienda CSV: duplicato scartato, importo illeggibile, anno/stato/CF inattesi segnalati');
+  ok(par.aggregato.totale === 4000.50 && par.aggregato.perCodiceAnno.length === 2
+    && par.aggregato.perCodiceAnno.find((r) => r.anno === 2024).importo === 2000,
+    'cassetto azienda CSV: aggregato per codice tributo e anno con i totali');
+  ok(cassettoCsvMod.parsaListaMovimentiCsv(Buffer.from('file a caso')).ok === false,
+    'cassetto azienda CSV: file non-Lista Movimenti rifiutato');
+
+  /* Riconciliazione CSV contro PDF del cassetto: scostamenti spiegati. */
+  const sezioniFinte = [{ codiceTributo: '7719', descrizione: 'SCONTO SUPERBONUS 110', righe: [
+    { anno: 2024, creditiRicevuti: { accettati: 2500 }, residuo: 0 },
+    { anno: 2025, creditiRicevuti: { accettati: 2000.50 }, residuo: 0 }
+  ] }];
+  const ricAE = cassettoCsvMod.riconciliaConCassettoPdf(par.aggregato, sezioniFinte);
+  ok(ricAE.ok && ricAE.scostamenti.length === 1 && ricAE.scostamenti[0].anno === 2024
+    && ricAE.scostamenti[0].csv === 2000 && ricAE.scostamenti[0].pdf === 2500,
+    'cassetto azienda: CSV contro PDF rileva lo scostamento 2024 (500,00)');
+
+  /* Store: cassetto azienda caricato una volta, condiviso dalle pratiche. */
+  store.creaCedente({ nome: 'Azienda Test Srl', email: 'azienda-cass@test.it' });
+  const pAz1 = store.creaPratica({ tenant: 'email:azienda-cass@test.it', azienda: 'Azienda Test Srl', tipologia: 'superbonus110', etichetta: 'Cantiere uno' });
+  const pAz2 = store.creaPratica({ tenant: 'email:azienda-cass@test.it', azienda: 'Azienda Test Srl', tipologia: 'superbonus110', etichetta: 'Cantiere due' });
+  store.aggiornaPratica(pAz1.pratica.id, null, { quote: [{ anno: 2024, importoNominale: 1500, statoCassetto: 'attivo' }] });
+  store.aggiornaPratica(pAz2.pratica.id, null, { quote: [{ anno: 2024, importoNominale: 400, statoCassetto: 'attivo' }] });
+  ok(store.caricaCassettoAzienda('', { tipo: 'csv', parse: par }).ok === false
+    && store.caricaCassettoAzienda('email:azienda-cass@test.it', { tipo: 'xls', parse: par }).ok === false
+    && store.caricaCassettoAzienda('email:azienda-cass@test.it', { tipo: 'csv', parse: { ok: true, movimenti: [] } }).ok === false,
+    'cassetto azienda: caricamento senza tenant, tipo sbagliato o CSV vuoto rifiutato');
+  const car = store.caricaCassettoAzienda('email:azienda-cass@test.it', {
+    tipo: 'csv', parse: par, fonte: { nome: 'ListaMovimenti.csv', sha256: 'c'.repeat(64), spedizioneId: 'sp9', fileId: 'f9' }
+  });
+  ok(car.ok && car.cassetto.aggregatoCsv.totale === 4000.50 && car.cassetto.fonteCsv.sha256 === 'c'.repeat(64)
+    && car.cassetto.filtri.length === 3,
+    'cassetto azienda: CSV caricato con aggregato, fonte e filtri AE');
+  ok(store.cassettoAziendaDi('email:azienda-cass@test.it') !== null && store.cassettoAziendaDi('email:altro@test.it') === null,
+    'cassetto azienda: isolamento per cedente');
+
+  /* Riconciliazione quote pratiche contro cassetto: differenze e quote
+   * non assegnate dichiarate, non nascoste. */
+  const ricAz = store.riconciliaAzienda('email:azienda-cass@test.it');
+  const qc2024 = ricAz.quoteVsCassetto.find((q) => q.anno === 2024);
+  const qc2025 = ricAz.quoteVsCassetto.find((q) => q.anno === 2025);
+  ok(ricAz.ok && qc2024 && qc2024.pratiche === 1900 && qc2024.cassetto === 2000 && qc2024.differenza === 100,
+    'cassetto azienda: riconciliazione somma le quote dei cantieri (1900) contro cassetto (2000)');
+  ok(qc2024.nonAssegnata === 100 && qc2025 && qc2025.pratiche === 0 && qc2025.nonAssegnata === 2000.50,
+    'cassetto azienda: le quote non assegnate a nessun cantiere emergono per anno');
+  ok(ricAz.anomalie.length === 2 && !ricAz.riconciliato,
+    'cassetto azienda: le differenze di riconciliazione sono anomalie da spiegare');
+
+  /* Stati fuori: quota attiva in pratica ma residuo esaurito nel PDF. */
+  store.caricaCassettoAzienda('email:azienda-cass@test.it', { tipo: 'pdf', parse: { ok: true, sezioni: sezioniFinte, controlli: [] }, fonte: { nome: 'cassetto.pdf', sha256: 'd'.repeat(64) } });
+  const ricAz2 = store.riconciliaAzienda('email:azienda-cass@test.it');
+  ok(ricAz2.scostamentiAE.length === 1 && ricAz2.scostamentiAE[0].anno === 2024,
+    'cassetto azienda: con PDF caricato la riconciliazione include lo scostamento CSV-PDF');
+  ok(ricAz2.statiFuori.length === 2 && ricAz2.statiFuori.every((s) => /residuo/.test(s.cassetto)),
+    'cassetto azienda: quote ancora attive con residuo esaurito nel cassetto segnalate');
+
+  /* Abbinamento cedenti del CSV ai cantieri: il sistema propone dal CF
+   * nei nomi dei documenti, l'operatore conferma, il cantiere vale. */
+  const assocAz = store.associaFile(pAz1.pratica.id, null, 'sb-opzione-ae', { spedizioneId: 'spz', fileId: 'fx1' });
+  ok(assocAz.ok, 'cassetto azienda: la comunicazione di opzione del cond\u00f2mino si associa alla pratica');
+  const ripProp = store.proponiRipartizione('email:azienda-cass@test.it');
+  ok(ripProp.ok && ripProp.ripartizione.length === 1 && ripProp.ripartizione[0].cf === 'RSSMRA80A01H501K'
+    && ripProp.ripartizione[0].praticaCodice === pAz1.pratica.codice && ripProp.ripartizione[0].stato === 'proposto'
+    && ripProp.ripartizione[0].importo === 3500.50,
+    'cassetto azienda: abbinamento proposto dal CF nel nome del documento (importo 3.500,50)');
+  ok(ripProp.nonTrovati.length === 1 && ripProp.nonTrovati[0].cf === 'VEROCR68T58H501X' && ripProp.nonTrovati[0].importo === 500,
+    'cassetto azienda: il cedente senza cantiere resta non assegnato e dichiarato');
+  ok(ripProp.senzaCedenti.length === 1 && ripProp.senzaCedenti[0] === pAz2.pratica.codice,
+    'cassetto azienda: le pratiche senza nessun cedente nel cassetto emergono');
+  ok(store.confermaRipartizione('email:azienda-cass@test.it', [{ cf: 'RSSMRA80A01H501K', praticaCodice: 'VC-9999-9999' }]).ok === false,
+    'cassetto azienda: conferma verso una pratica inesistente rifiutata');
+  const ripConf = store.confermaRipartizione('email:azienda-cass@test.it',
+    [{ cf: 'RSSMRA80A01H501K', praticaCodice: pAz1.pratica.codice }]);
+  ok(ripConf.ok && ripConf.assegnati === 1 && ripConf.cassetto.ripartizioneAt,
+    'cassetto azienda: conferma dell\u2019operatore registrata');
+  const ripProp2 = store.proponiRipartizione('email:azienda-cass@test.it');
+  ok(ripProp2.ripartizione.length === 1 && ripProp2.ripartizione[0].stato === 'confermato',
+    'cassetto azienda: la proposta successiva mostra l\u2019abbinamento come confermato');
+  const vc1 = store.valoreCassettoDiPratica(store.listaPratiche(null).find((x) => x.id === pAz1.pratica.id));
+  ok(vc1 && vc1.importo === 3500.50 && vc1.cedenti === 1 && vc1.perAnno[2024] === 1500 && vc1.perAnno[2025] === 2000.50,
+    'cassetto azienda: il cantiere vale quanto i crediti dei suoi cedenti nel cassetto (per anno)');
+  const ricAz3 = store.riconciliaAzienda('email:azienda-cass@test.it');
+  const cant = ricAz3.valoriCantieri.find((v) => v.praticaCodice === pAz1.pratica.codice);
+  ok(ricAz3.valoriCantieri.length === 1 && cant && cant.importo === 3500.50 && cant.scostamenti.length === 0,
+    'cassetto azienda: la riconciliazione porta il valore del cantiere con le quote coerenti');
+
+  /* Serialize/hydrate: il cassetto azienda sopravvive al riavvio. */
+  const serializzato = store.serialize();
+  const store2 = creditiMod.createCreditiStore({ clock: () => tempo });
+  store2.hydrate(JSON.parse(JSON.stringify(serializzato)));
+  ok(store2.cassettoAziendaDi('email:azienda-cass@test.it') !== null
+    && store2.cassettoAziendaDi('email:azienda-cass@test.it').aggregatoCsv.totale === 4000.50,
+    'cassetto azienda: il caricamento sopravvive a serialize/hydrate (riavvio)');
+
+  /* Report portafoglio azienda: PDF con cassetto, riconciliazione e lotti. */
+  const repAz = await store.reportAziendaPdf('email:azienda-cass@test.it');
+  ok(repAz && repAz.pdf && repAz.pdf.length > 1000 && repAz.manifestHash,
+    'cassetto azienda: il report PDF si genera con impronta del report');
+  ok(repAz.riconciliazione.ok && repAz.riconciliazione.anomalie.length >= 2,
+    'cassetto azienda: il report include la riconciliazione con le anomalie');
+  ok(await store.reportAziendaPdf('email:nessuno@test.it') === null,
+    'cassetto azienda: report senza cassetto caricato rifiutato (null)');
+  const testoAz = await testoPdfProva(repAz.pdf);
+  ok(/PORTAFOGLIO AZIENDA/.test(testoAz) && /7719/.test(testoAz) && /2000/.test(testoAz.replace(/\u00a0/g, '')),
+    'cassetto azienda: il PDF mostra cassetto per codice tributo e riconciliazione');
+})();
+
 /* ---------- 39f. V6crediti fase 4: norme, comparabili, famiglia F, OCR robusto ---------- */
 
 console.log('\n[39f] V6crediti: tabella norme, prezzi di mercato, KYC famiglia F');

@@ -1038,6 +1038,166 @@
         }).catch(function (err) { gestisci(err); b.disabled = false; });
     });
   }
+  /* ── Cassetto azienda: una fonte per tutte le pratiche del cedente ── */
+  function apriCassettoAzienda(tenant) {
+    scegliFileCertificato(tenant, function (ref) {
+      stato('🏛️ Leggo il cassetto azienda (Lista Movimenti CSV o Monitoraggio crediti PDF)…');
+      richiedi('/api/app/gestione/crediti-cassetto-azienda', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ azione: 'proponi', tenant: tenant, spedizioneId: ref.spedizioneId, fileId: ref.fileId })
+      }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+        .then(function (r) {
+          if (!r.ok) throw new Error(r.d.error || 'Lettura del cassetto azienda non riuscita');
+          mostraCassettoAzienda(tenant, ref, r.d);
+        }).catch(gestisci);
+    });
+  }
+  function mostraCassettoAzienda(tenant, ref, prop) {
+    var vecchio = $('cassetto-azienda-box');
+    if (vecchio) vecchio.remove();
+    var box = document.createElement('div');
+    box.className = 'modulo';
+    box.id = 'cassetto-azienda-box';
+    box.style.flexDirection = 'column';
+    box.style.alignItems = 'stretch';
+    var dettaglio = '';
+    if (prop.tipo === 'csv') {
+      var a = prop.parse.aggregato || {};
+      dettaglio += '<div class="riga"><div class="principale"><strong>Lista Movimenti (CSV AE)</strong>' +
+        '<span class="dettaglio">' + (a.movimenti || 0) + ' movimenti · totale ' + fmtEuro(a.totale || 0) + '</span></div></div>';
+      (a.perCodiceAnno || []).forEach(function (x) {
+        dettaglio += '<div class="riga"><div class="principale"><span class="dettaglio">codice ' + esc(x.codiceTributo) + ' · anno ' + x.anno + '</span>' +
+          '<span class="dettaglio">' + fmtEuro(x.importo) + ' (' + x.movimenti + ' mov.)</span></div></div>';
+      });
+      (prop.parse.filtri || []).forEach(function (f) {
+        dettaglio += '<div class="riga"><div class="principale"><span class="dettaglio">⚠️ filtro AE: ' + esc((f.chiave ? f.chiave + ': ' : '') + f.valore) + ' — il CSV copre solo i movimenti ammessi da questo filtro</span></div></div>';
+      });
+    } else {
+      (prop.parse.sezioni || []).forEach(function (s) {
+        dettaglio += '<div class="riga"><div class="principale"><strong>Monitoraggio crediti — codice ' + esc(s.codiceTributo) + '</strong>' +
+          '<span class="dettaglio">' + ((s.righe || []).length) + ' annualità' + (s.descrizione ? ' · ' + esc(s.descrizione) : '') + '</span></div></div>';
+      });
+    }
+    (prop.parse.controlli || []).slice(0, 8).forEach(function (c) {
+      dettaglio += '<div class="riga"><div class="principale"><span class="dettaglio">⚠️ ' + esc(c) + '</span></div></div>';
+    });
+    box.innerHTML = '<strong>🏛️ Cassetto azienda — proposta di caricamento</strong>' +
+      '<span class="dettaglio">' + esc((prop.fonte && prop.fonte.nome) || '') + '</span>' +
+      dettaglio +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<button class="btn mini" id="cassetto-azienda-conferma" type="button">✅ Conferma il caricamento</button>' +
+      '<button class="btn mini ghost" id="cassetto-azienda-chiudi" type="button">Annulla</button></div>';
+    $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+    box.querySelector('#cassetto-azienda-chiudi').addEventListener('click', function () { box.remove(); });
+    box.querySelector('#cassetto-azienda-conferma').addEventListener('click', function () {
+      var b = box.querySelector('#cassetto-azienda-conferma');
+      b.disabled = true;
+      richiedi('/api/app/gestione/crediti-cassetto-azienda', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ azione: 'conferma', tenant: tenant, tipo: prop.tipo, parse: prop.parse, fonte: prop.fonte })
+      }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+        .then(function (r) {
+          if (!r.ok) throw new Error(r.d.error || 'Conferma non riuscita');
+          box.remove();
+          stato('🏛️ Cassetto azienda caricato. Riconcilio le quote delle pratiche…');
+          return richiedi('/api/app/gestione/crediti-cassetto-azienda', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ azione: 'riconcilia', tenant: tenant })
+          }).then(function (res2) { return leggiJson(res2).then(function (d2) { return { ok: res2.ok, d: d2 }; }); })
+            .then(function (r2) {
+              if (r2.ok) {
+                var ric = r2.d;
+                stato(ric.riconciliato ? '✅ Riconciliazione OK: quote pratiche e cassetto tornano.' : '⚠️ Riconciliazione: ' + ric.anomalie.length + ' anomalie da spiegare (vedi report azienda).');
+              }
+              apriPortafoglio(tenant);
+            });
+        }).catch(function (err) { gestisci(err); b.disabled = false; });
+    });
+  }
+  /* Abbinamento cedenti del cassetto ai cantieri: il sistema propone,
+   * l'operatore conferma. Dopo la conferma ogni pratica ha il suo valore
+   * dal cassetto, e l'A3 del cantiere lo mostra. */
+  function apriRipartizione(tenant) {
+    stato('👥 Propongo l’abbinamento cedenti → cantieri…');
+    richiedi('/api/app/gestione/crediti-cassetto-azienda', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ azione: 'ripartizione', tenant: tenant })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Abbinamento non riuscito');
+        var prop = r.d;
+        var vecchio = $('ripartizione-box');
+        if (vecchio) vecchio.remove();
+        var box = document.createElement('div');
+        box.className = 'modulo';
+        box.id = 'ripartizione-box';
+        box.style.flexDirection = 'column';
+        box.style.alignItems = 'stretch';
+        var righe = prop.ripartizione.map(function (a) {
+          return '<div class="riga"><div class="principale"><strong>' + esc(a.cf) + ' → ' + esc(a.praticaCodice) + '</strong>' +
+            '<span class="dettaglio">' + fmtEuro(a.importo) + (a.stato === 'confermato' ? ' · confermato' : ' · proposto dal sistema') + '</span></div></div>';
+        }).join('');
+        var avvisi = '';
+        if (prop.ambigui.length) avvisi += '<div class="riga"><div class="principale"><span class="dettaglio">⚠️ ' + prop.ambigui.length + ' cedenti presenti in più pratiche: assegnali a mano prima della conferma</span></div></div>';
+        if (prop.nonTrovati.length) avvisi += '<div class="riga"><div class="principale"><span class="dettaglio">⚠️ ' + prop.nonTrovati.length + ' cedenti senza cantiere: i loro crediti restano non assegnati (totale ' + fmtEuro(prop.nonTrovati.reduce(function (s, x) { return s + x.importo; }, 0)) + ')</span></div></div>';
+        if (prop.senzaCedenti.length) avvisi += '<div class="riga"><div class="principale"><span class="dettaglio">⚠️ pratiche senza nessun cedente nel cassetto: ' + esc(prop.senzaCedenti.join(', ')) + '</span></div></div>';
+        box.innerHTML = '<strong>👥 Abbinamento cedenti → cantieri — proposta</strong>' +
+          '<span class="dettaglio">il CSV dell’Agenzia non ha la dimensione cantiere: i CF dei cedenti si abbinano ai documenti delle pratiche (comunicazioni di opzione, delibere). Il sistema propone, tu confermi.</span>' +
+          (righe || '<p class="vuoto" style="display:block">Nessun abbinamento possibile.</p>') +
+          (avvisi ? '<div style="display:flex;flex-direction:column;gap:4px">' + avvisi + '</div>' : '') +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="ripartizione-conferma" type="button">✅ Conferma l’abbinamento</button>' +
+          '<button class="btn mini ghost" id="ripartizione-chiudi" type="button">Annulla</button></div>';
+        $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
+        box.querySelector('#ripartizione-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#ripartizione-conferma').addEventListener('click', function () {
+          var b = box.querySelector('#ripartizione-conferma');
+          b.disabled = true;
+          richiedi('/api/app/gestione/crediti-cassetto-azienda', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              azione: 'conferma-ripartizione', tenant: tenant,
+              assegnazioni: prop.ripartizione.map(function (a) { return { cf: a.cf, praticaCodice: a.praticaCodice }; })
+            })
+          }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+            .then(function (r2) {
+              if (!r2.ok) throw new Error(r2.d.error || 'Conferma non riuscita');
+              box.remove();
+              stato('👥 Abbinamento confermato: ' + r2.d.assegnati + ' cedenti assegnati ai cantieri. Riconcilio…');
+              return richiedi('/api/app/gestione/crediti-cassetto-azienda', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ azione: 'riconcilia', tenant: tenant })
+              }).then(function (res3) { return leggiJson(res3).then(function (d3) { return { ok: res3.ok, d: d3 }; }); })
+                .then(function (r3) {
+                  if (r3.ok) {
+                    var n = (r3.d.valoriCantieri || []).length;
+                    stato('✅ Valore dei cantieri dal cassetto: ' + n + ' pratiche valorizzate' + (r3.d.anomalie.length ? ', ' + r3.d.anomalie.length + ' anomalie da spiegare' : ', quote coerenti') + '.');
+                  }
+                });
+            }).catch(function (err) { gestisci(err); b.disabled = false; });
+        });
+      }).catch(gestisci);
+  }
+  function reportAzienda(tenant) {
+    stato('📊 Genero il report portafoglio azienda…');
+    richiedi('/api/app/gestione/crediti-report-azienda', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant: tenant })
+    }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.d.error || 'Report non riuscito');
+        stato('📊 Report portafoglio azienda generato' + (r.d.cid ? ' e certificato (' + r.d.cid + ')' : '') + '.');
+        var bin = window.atob(r.d.reportPdf);
+        var arr = new Uint8Array(bin.length);
+        for (var k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([arr], { type: 'application/pdf' }));
+        a.download = 'report-azienda-portafoglio.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }).catch(gestisci);
+  }
   function apriLotti(tenant) {
     richiedi('/api/app/gestione/crediti-lotti')
       .then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
@@ -1547,6 +1707,9 @@
           (righe || '<p class="vuoto" style="display:block">Nessuna pratica per questo cedente.</p>') +
           (lotti ? '<div style="display:flex;flex-direction:column;gap:4px">' + lotti + '</div>' : '') +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button class="btn mini" id="portafoglio-cassetto-azienda" type="button">🏛️ Cassetto azienda</button>' +
+          '<button class="btn mini ghost" id="portafoglio-report-azienda" type="button">📊 Report azienda</button>' +
+          '<button class="btn mini ghost" id="portafoglio-ripartizione" type="button">👥 Abbinamento cantieri</button>' +
           '<button class="btn mini" id="portafoglio-lotti" type="button">📦 Lotti</button>' +
           '<button class="btn mini ghost" id="portafoglio-norme" type="button">⚖️ Norme</button>' +
           '<button class="btn mini ghost" id="portafoglio-prezzi" type="button">💹 Prezzi</button>' +
@@ -1554,6 +1717,9 @@
           '<button class="btn mini ghost" id="portafoglio-chiudi" type="button">Chiudi</button></div>';
         $('lista-cedenti').insertBefore(box, $('lista-cedenti').firstChild);
         box.querySelector('#portafoglio-chiudi').addEventListener('click', function () { box.remove(); });
+        box.querySelector('#portafoglio-cassetto-azienda').addEventListener('click', function () { apriCassettoAzienda(tenant); });
+        box.querySelector('#portafoglio-report-azienda').addEventListener('click', function () { reportAzienda(tenant); });
+        box.querySelector('#portafoglio-ripartizione').addEventListener('click', function () { apriRipartizione(tenant); });
         box.querySelector('#portafoglio-lotti').addEventListener('click', function () { apriLotti(tenant); });
         box.querySelector('#portafoglio-norme').addEventListener('click', function () { apriNorme(); });
         box.querySelector('#portafoglio-prezzi').addEventListener('click', function () { apriComparabili(); });

@@ -1217,6 +1217,55 @@ function assert(cond, msg) {
     && casPdfJson.righe[0].importoNominale === 12000 && casPdfJson.righe[0].statoCassetto === 'ceduto',
     'crediti cassetto PDF: la quota proposta per anno ha l\u2019importo accettato e lo stato ceduto (residuo zero)');
 
+  /* Cassetto a livello AZIENDA: il CSV «Lista Movimenti» della Piattaforma
+   * AE si carica una volta per cedente e vale per tutte le pratiche
+   * cantiere; la riconciliazione somma le quote dei cantieri contro il
+   * cassetto e il report azienda certifica il quadro. */
+  const cassAzNoTok = await req('POST', '/api/app/gestione/crediti-cassetto-azienda', { azione: 'riconcilia', tenant: 'email:cedente@e2e.it' });
+  assert(cassAzNoTok.status === 401, 'crediti cassetto azienda: senza token -> 401');
+  const cassAzAzienda = await req('POST', '/api/app/gestione/crediti-cassetto-azienda',
+    { azione: 'riconcilia', tenant: 'email:cedente@e2e.it' }, loginForma.json().token);
+  assert(cassAzAzienda.status === 403, 'crediti cassetto azienda: l\u2019azienda non tocca il cassetto azienda');
+  const csvAzienda = [
+    '"Lista Movimenti, filtri indicati:  "',
+    '" Stato : accettati; "',
+    '" Tributo :7719;"',
+    'ID registrazione;Cedente;Cessionario;Tipo agevolazione;Codice Tributo;Anno riferimento;Importo;Data cessione;Ora cessione;Data accettazione/rifiuto;Ora accettazione/rifiuto;Prima cessione;Stato;Cedibilita\';Codice identificativo univoco',
+    '2023-05-10-01;"RSSMRA80A01H501K";"09941860968";"SCONTO SUPERBONUS 110";7719;2024;50.000,00;10/05/2023;"";10/05/2023;14:37:23;SI;ACCETTATO;cedibile a chiunque;230430161-000001',
+    '2023-05-10-02;"RSSMRA80A01H501K";"09941860968";"SCONTO SUPERBONUS 110";7719;2025;10.000,00;10/05/2023;"";10/05/2023;14:37:23;SI;ACCETTATO;cedibile a chiunque;230430161-000002'
+  ].join('\r\n');
+  const spedCsvAz = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'lista-movimenti-azienda', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  const spedCsvAzId = spedCsvAz.json().spedizione.id;
+  const csvAzFile = await req('POST', '/api/app/gestione/spedizioni/' + spedCsvAzId + '/files',
+    { nome: 'ListaMovimentiCrediti.csv', dimensione: Buffer.byteLength(csvAzienda) }, tok);
+  await spedRaw('/api/app/gestione/spedizioni/' + spedCsvAzId + '/files/' + csvAzFile.json().file.id + '/0', Buffer.from(csvAzienda, 'utf8'), tok);
+  await req('POST', '/api/app/gestione/spedizioni/' + spedCsvAzId + '/chiudi', {}, tok);
+  const cassAzProponi = await req('POST', '/api/app/gestione/crediti-cassetto-azienda',
+    { azione: 'proponi', tenant: 'email:cedente@e2e.it', spedizioneId: spedCsvAzId, fileId: csvAzFile.json().file.id }, tok);
+  assert(cassAzProponi.status === 200 && cassAzProponi.json().tipo === 'csv'
+    && cassAzProponi.json().parse.movimenti.length === 2 && cassAzProponi.json().parse.aggregato.totale === 60000
+    && cassAzProponi.json().parse.filtri.length === 3,
+    'crediti cassetto azienda: il CSV Lista Movimenti viene letto (2 movimenti, 60.000, filtri AE)');
+  const cassAzConf = await req('POST', '/api/app/gestione/crediti-cassetto-azienda', {
+    azione: 'conferma', tenant: 'email:cedente@e2e.it', tipo: cassAzProponi.json().tipo,
+    parse: cassAzProponi.json().parse, fonte: cassAzProponi.json().fonte
+  }, tok);
+  assert(cassAzConf.status === 200 && cassAzConf.json().ok && cassAzConf.json().cassetto.aggregatoCsv.totale === 60000,
+    'crediti cassetto azienda: la conferma carica il cassetto a livello cedente');
+  const cassAzRic = await req('POST', '/api/app/gestione/crediti-cassetto-azienda',
+    { azione: 'riconcilia', tenant: 'email:cedente@e2e.it' }, tok);
+  const cassAzRicJ = cassAzRic.status === 200 ? cassAzRic.json() : null;
+  assert(cassAzRic.status === 200 && cassAzRicJ.ok && cassAzRicJ.quoteVsCassetto.length >= 2,
+    'crediti cassetto azienda: la riconciliazione confronta le quote dei cantieri col cassetto');
+  const repAzAzienda = await req('POST', '/api/app/gestione/crediti-report-azienda',
+    { tenant: 'email:cedente@e2e.it' }, loginForma.json().token);
+  assert(repAzAzienda.status === 403, 'crediti report azienda: l\u2019azienda non genera il report del portafoglio');
+  const repAz = await req('POST', '/api/app/gestione/crediti-report-azienda',
+    { tenant: 'email:cedente@e2e.it' }, tok);
+  assert(repAz.status === 200 && repAz.json().ok && repAz.json().reportPdf.length > 1000,
+    'crediti report azienda: il PDF del portafoglio azienda si genera e si certifica nel deposito');
+
   /* Lotto: solo quote di crediti completi, sconto implicito, report PDF. */
   const pLotto = await req('POST', '/api/app/gestione/crediti',
     { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Lotto e2e', multiutenza: false }, tok);
