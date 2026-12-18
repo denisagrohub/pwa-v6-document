@@ -127,6 +127,10 @@
     </div>
     <span class="badge neutro" id="ruolo">Sessione V6 Sign</span>
   </div>
+  <nav class="azioni" aria-label="Azioni V6crediti">
+    <a class="btn" href="/dashboardcrediti/pratiche">➕ Pratiche e dataroom</a>
+    <a class="btn ghost" id="link-impostazioni" href="/dashboardcrediti/impostazioni">⚙️ Impostazioni e cassetti</a>
+  </nav>
   <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
   <section class="kpi-grid" aria-label="Indicatori V6crediti">
     <div class="kpi"><span>Pratiche</span><strong id="kpi-pratiche">—</strong><small>visibili alla sessione</small></div>
@@ -413,6 +417,7 @@
   if (TENANT) {
     $('link-console').hidden = true;
     $('link-pratiche').hidden = true;
+    $('link-impostazioni').hidden = true;
   }
   carica();
 })();

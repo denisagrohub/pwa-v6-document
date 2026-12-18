@@ -5810,6 +5810,25 @@ async function handleGestioneCreditoElimina(req, res, id) {
   return sendJson(res, 200, { ok: true });
 }
 
+async function handleGestioneCreditiCassetti(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const cassetti = creditiStore.listaCassettiAzienda().map((c) => {
+    const cedente = creditiStore.cedenteDa(c.tenant);
+    return {
+      tenant: c.tenant,
+      azienda: cedente ? cedente.azienda : c.tenant,
+      email: cedente ? cedente.email : null,
+      caricatoCsvAt: c.caricatoCsvAt,
+      caricatoPdfAt: c.caricatoPdfAt,
+      fonteCsv: c.fonteCsv,
+      fontePdf: c.fontePdf,
+      totaleCsv: c.aggregatoCsv ? c.aggregatoCsv.totale : null
+    };
+  });
+  return sendJson(res, 200, { ok: true, cassetti });
+}
+
 /* Registro dei cedenti: aziende inserite manualmente dall'operatore (finche'
  * non c'e' il dataroom) + aziende registrate + quelle dedotte dalle pratiche.
  * L'operatore crea a mano un'azienda con nome ed email: il tenant manuale e'
@@ -7868,6 +7887,8 @@ function serveStatic(req, res) {
   if (urlPath === '/dashboard') urlPath = '/dashboard.html';
   if (urlPath === '/crediti') urlPath = '/crediti.html';
   if (urlPath === '/dashboardcrediti') urlPath = '/dashboardcrediti.html';
+  if (urlPath === '/dashboardcrediti/pratiche') urlPath = '/dashboardcrediti-pratiche.html';
+  if (urlPath === '/dashboardcrediti/impostazioni') urlPath = '/dashboardcrediti-impostazioni.html';
   if (urlPath === '/verifica' || urlPath.startsWith('/verifica/')) urlPath = '/verifica.html';
   const filePath = path.normalize(path.join(STATIC_DIR, urlPath));
   if (!filePath.startsWith(STATIC_DIR)) {
@@ -8334,6 +8355,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti' && (req.method === 'GET' || req.method === 'POST')) {
     return (req.method === 'GET' ? handleGestioneCreditiLista(req, res) : handleGestioneCreditiCrea(req, res)).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-cassetti' && req.method === 'GET') {
+    return handleGestioneCreditiCassetti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-cedenti' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneCreditiCedenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Impostazioni e cassetti</title>
+<meta name="description" content="Impostazioni OCR Mistral, registro aziende e cassetti fiscali ricevuti dal dataroom V6crediti.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/dashboardcrediti-pages.css">
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Impostazioni</span></div>
+  <div class="azioni">
+    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
+    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <button class="btn ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+<main>
+  <div class="hero">
+    <div>
+      <h1>Impostazioni V6crediti</h1>
+      <p class="sotto">Configura l’OCR e segui le aziende con i cassetti fiscali ricevuti dal dataroom per la valutazione alla vendita.</p>
+    </div>
+    <span class="badge neutro" id="ruolo">Operatore V6</span>
+  </div>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+
+  <section class="sezione">
+    <div class="intestazione"><h2>Chiave Mistral per OCR</h2><span class="dettaglio">Solo operativa V6</span></div>
+    <p class="vuoto">La chiave alimenta la lettura del contenuto dei documenti. Viene salvata sul server e non viene mai restituita alla pagina; la chiave d’ambiente resta il fallback se qui non è configurata.</p>
+    <div class="avviso" id="ocr-stato">Carico lo stato OCR…</div>
+    <div class="modulo">
+      <label>Nuova chiave Mistral <input type="password" id="ocr-chiave" placeholder="Incolla la chiave" autocomplete="off"></label>
+      <button class="btn" id="ocr-salva" type="button">💾 Salva chiave</button>
+      <button class="btn ghost" id="ocr-rimuovi" type="button">Rimuovi chiave salvata</button>
+    </div>
+  </section>
+
+  <section class="sezione">
+    <div class="intestazione"><h2>Aziende e cassetti da valutare</h2><span class="dettaglio" id="aziende-count">—</span></div>
+    <p class="vuoto">Le aziende registrate o inserite a mano compaiono qui. I cassetti CSV/PDF arrivano dalle spedizioni del dataroom; la riconciliazione e la valutazione per la vendita restano all’operatore.</p>
+    <div class="modulo">
+      <label>Nome azienda <input type="text" id="azienda-nome" placeholder="Es. Rossi Building Srl"></label>
+      <label>Email azienda <input type="email" id="azienda-email" placeholder="amministrazione@azienda.it"></label>
+      <button class="btn" id="azienda-crea" type="button">➕ Inserisci azienda</button>
+    </div>
+    <div class="table-wrap" id="tabella-aziende">
+      <table>
+        <thead><tr><th>Azienda</th><th>Accesso</th><th>Cassetto CSV</th><th>Cassetto PDF</th><th>Valutazione</th></tr></thead>
+        <tbody id="lista-aziende"></tbody>
+      </table>
+    </div>
+    <p class="vuoto" id="vuoto-aziende" hidden>Nessuna azienda registrata.</p>
+  </section>
+</main>
+<footer>V6crediti · impostazioni operatorie · <a href="/verifica">Verifica certificati</a></footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_KEY = 'v6-sign-ruolo';
+  var cedenti = [], cassetti = [], ocr = null;
+
+  function $(id) { return document.getElementById(id); }
+  function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruoloDaToken(token) {
+    try {
+      var parti = token.split('.');
+      if (parti.length !== 2) return '';
+      var payload = parti[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (payload.length % 4) payload += '=';
+      var dati = JSON.parse(atob(payload));
+      if (!dati || typeof dati !== 'object') return '';
+      return typeof dati.sub === 'string' && dati.sub ? 'azienda' : 'operatore';
+    } catch (_) { return ''; }
+  }
+  function cancellaSessione() {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(RUOLO_KEY);
+      localStorage.removeItem('v6-sign-email');
+    } catch (_) { return; }
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function stato(msg, isErr) {
+    var el = $('stato');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+    el.classList.toggle('err', !!isErr);
+  }
+  function gestisci(err) {
+    if (err && err.message !== 'sessione scaduta') stato('❌ ' + (err.message || 'Operazione non riuscita'), true);
+  }
+  function richiedi(percorso, opzioni) {
+    var opts = opzioni || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + leggiToken() }, opts.headers || {});
+    return fetch(percorso, opts).then(function (res) {
+      if (res.status === 401) {
+        cancellaSessione();
+        location.replace('/myv6sign');
+        throw new Error('sessione scaduta');
+      }
+      return res;
+    });
+  }
+  function leggiJson(res) { return res.json().catch(function () { return {}; }); }
+  async function leggiJsonOk(res) {
+    var d = await leggiJson(res);
+    if (!res.ok) throw new Error(d.error || 'Richiesta non riuscita (' + res.status + ')');
+    return d;
+  }
+  async function post(percorso, corpo) {
+    var res = await richiedi(percorso, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo || {})
+    });
+    return leggiJsonOk(res);
+  }
+  function fmtData(v) {
+    if (!v) return '—';
+    var d = new Date(v);
+    return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('it-IT');
+  }
+  function fmtEuro(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n.toLocaleString('it-IT', { maximumFractionDigits: 2 }) + ' €' : '—';
+  }
+  function cassettoDi(tenant) {
+    return cassetti.find(function (c) { return c.tenant === tenant; }) || null;
+  }
+  function fonteTesto(fonte, data, totale) {
+    if (!fonte) return '<span class="sub">non caricato</span>';
+    return '<strong>' + esc(fonte.nome || 'File ricevuto') + '</strong><span class="sub">' + esc(fmtData(data)) +
+      (totale != null ? ' · totale ' + esc(fmtEuro(totale)) : '') + '</span>';
+  }
+  function renderOcr() {
+    if (!ocr) { $('ocr-stato').textContent = 'Stato non disponibile.'; return; }
+    if (ocr.off) { $('ocr-stato').textContent = 'OCR disattivato dal server (V6_CREDITI_OCR=off).'; return; }
+    var testo = ocr.attiva
+      ? 'OCR attivo · chiave da ' + (ocr.fonte === 'dashboard' ? 'impostazioni' : 'variabile d’environnement') +
+        ' · modello ' + (ocr.modello || 'mistral-ocr-latest')
+      : 'OCR non attivo: salva una chiave Mistral qui sotto.';
+    $('ocr-stato').textContent = testo + ' · ' + (ocr.pagine || 0) + ' pagine processate.';
+  }
+  function renderAziende() {
+    var tenants = [];
+    cedenti.forEach(function (c) { if (!tenants.some(function (x) { return x.tenant === c.tenant; })) tenants.push(c); });
+    cassetti.forEach(function (c) {
+      if (!tenants.some(function (x) { return x.tenant === c.tenant; })) tenants.push({ tenant: c.tenant, azienda: c.azienda || c.tenant, email: c.email || null, registrata: false });
+    });
+    tenants.sort(function (a, b) { return String(a.azienda || a.tenant).localeCompare(String(b.azienda || b.tenant)); });
+    $('aziende-count').textContent = tenants.length + ' aziende · ' + cassetti.length + ' cassetti';
+    $('tabella-aziende').hidden = !tenants.length;
+    $('vuoto-aziende').hidden = !!tenants.length;
+    $('lista-aziende').innerHTML = tenants.map(function (c) {
+      var cass = cassettoDi(c.tenant) || {};
+      var csv = cass.caricatoCsvAt ? cass.fonteCsv : null;
+      var pdf = cass.caricatoPdfAt ? cass.fontePdf : null;
+      return '<tr><td><strong>' + esc(c.azienda || c.tenant) + '</strong><span class="sub">' + esc(c.email || c.tenant) + '</span></td>' +
+        '<td>' + (c.registrata ? 'Registrata' : 'Inserita a mano') + '</td>' +
+        '<td>' + fonteTesto(csv, cass.caricatoCsvAt, cass.totaleCsv) + '</td>' +
+        '<td>' + fonteTesto(pdf, cass.caricatoPdfAt, null) + '</td>' +
+        '<td class="azioni-tabella"><a class="btn ghost" href="/crediti#sec-cedenti">Apri in console</a></td></tr>';
+    }).join('');
+  }
+  async function carica() {
+    stato('⏳ Carico impostazioni e aziende…');
+    try {
+      var risultati = await Promise.all([
+        richiedi('/api/app/gestione/crediti-impostazioni').then(leggiJsonOk),
+        richiedi('/api/app/gestione/crediti-cedenti').then(leggiJsonOk),
+        richiedi('/api/app/gestione/crediti-cassetti').then(leggiJsonOk)
+      ]);
+      ocr = (risultati[0] && risultati[0].ocr) || null;
+      cedenti = (risultati[1] && risultati[1].cedenti) || [];
+      cassetti = (risultati[2] && risultati[2].cassetti) || [];
+      renderOcr();
+      renderAziende();
+      stato('');
+    } catch (err) { gestisci(err); }
+  }
+  async function salvaOcr(chiave, messaggio) {
+    var d = await post('/api/app/gestione/crediti-impostazioni', { chiave: chiave });
+    ocr = d.ocr || ocr;
+    $('ocr-chiave').value = '';
+    renderOcr();
+    stato(messaggio);
+  }
+  async function creaAzienda() {
+    var nome = ($('azienda-nome').value || '').trim();
+    var email = ($('azienda-email').value || '').trim();
+    if (!nome || !email) throw new Error('Inserisci nome ed email dell’azienda.');
+    await post('/api/app/gestione/crediti-cedenti', { nome: nome, email: email });
+    $('azienda-nome').value = '';
+    $('azienda-email').value = '';
+    await carica();
+    stato('✅ Azienda salvata nel registro V6crediti.');
+  }
+
+  $('ocr-salva').addEventListener('click', function () {
+    var chiave = ($('ocr-chiave').value || '').trim();
+    if (!chiave) { stato('❌ Incolla la chiave Mistral.', true); return; }
+    salvaOcr(chiave, '✅ Chiave Mistral salvata: l’OCR userà questa configurazione.').catch(gestisci);
+  });
+  $('ocr-rimuovi').addEventListener('click', function () {
+    salvaOcr('', '🗑 Chiave salvata rimossa: resta attivo eventuale fallback d’ambiente.').catch(gestisci);
+  });
+  $('azienda-crea').addEventListener('click', function () { creaAzienda().catch(gestisci); });
+  $('esci').addEventListener('click', function () { cancellaSessione(); location.href = '/myv6sign'; });
+
+  var tokenAvvio = leggiToken(), ruoloAvvio = ruoloDaToken(tokenAvvio);
+  if (!tokenAvvio || !ruoloAvvio) {
+    cancellaSessione();
+    location.replace('/myv6sign');
+    return;
+  }
+  if (ruoloAvvio === 'azienda') {
+    location.replace('/dashboardcrediti');
+    return;
+  }
+  carica();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Pratiche e dataroom</title>
+<meta name="description" content="Apertura delle pratiche V6crediti e caricamento dei documenti da disamina tramite dataroom, file diretti o link Drive.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/dashboardcrediti-pages.css">
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Pratiche e dataroom</span></div>
+  <div class="azioni">
+    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
+    <a class="btn ghost operatore-only" id="link-impostazioni" href="/dashboardcrediti/impostazioni">Impostazioni</a>
+    <button class="btn ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+<main>
+  <div class="hero">
+    <div>
+      <h1>Pratiche e documenti per la disamina</h1>
+      <p class="sotto" id="sotto">Apri la pratica, raccogli i documenti nel dataroom e avvia l’analisi dei crediti.</p>
+    </div>
+    <span class="badge neutro" id="ruolo">Sessione V6 Sign</span>
+  </div>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+
+  <section class="sezione operatore-only" id="sezione-pratica">
+    <div class="intestazione"><h2>Nuova pratica di due diligence</h2><span class="dettaglio">Solo operativa V6</span></div>
+    <p class="vuoto">Scegli l’azienda cedente e il template del credito. La checklist si apre subito; i documenti arrivano poi dal dataroom e vengono associati alle voci.</p>
+    <div class="modulo">
+      <label>Cedente <select id="pratica-cedente"></select></label>
+      <label>Tipologia <select id="pratica-tipologia"></select></label>
+      <label>Nome pratica <input type="text" id="pratica-nome" placeholder="Es. Superbonus Rossi 2024"></label>
+      <label class="check"><input type="checkbox" id="pratica-multiutenza"> Multiutenza / condomino</label>
+      <button class="btn" id="pratica-crea" type="button">➕ Apri pratica</button>
+    </div>
+  </section>
+
+  <section class="sezione" id="sezione-dataroom">
+    <div class="intestazione"><h2>Dataroom documenti</h2><span class="dettaglio">File diretti o link Drive</span></div>
+    <p class="vuoto" id="dataroom-intro">Apri un dataroom per l’azienda, carica i documenti e chiudilo per certificare l’arrivo e avviare la disamina.</p>
+    <div class="modulo">
+      <label class="operatore-only" id="etichetta-dataroom-cedente">Cedente <select id="dataroom-cedente"></select></label>
+      <label>Nome dataroom <input type="text" id="dataroom-nome" placeholder="Es. Documenti Superbonus Rossi"></label>
+      <label>Nota <input type="text" id="dataroom-nota" placeholder="Facoltativa"></label>
+      <label class="check"><input type="checkbox" id="dataroom-conserva" checked> Conserva i file</label>
+      <button class="btn" id="dataroom-crea" type="button">Apri dataroom</button>
+    </div>
+
+    <div class="modulo">
+      <label>Dataroom in preparazione <select id="dataroom-spedizione"></select></label>
+      <p class="dettaglio" id="dataroom-dettaglio">Seleziona un dataroom aperto.</p>
+      <label>File da caricare <input type="file" id="dataroom-file" multiple></label>
+      <button class="btn ghost" id="dataroom-upload" type="button">📎 Carica file</button>
+      <label>Link Drive o URL diretta <textarea id="dataroom-link" rows="4" placeholder="https://drive.google.com/file/d/…&#10;https://drive.google.com/file/d/…"></textarea></label>
+      <p class="dettaglio">Una URL per riga. I link Drive devono essere pubblicamente scaricabili; per una cartella intera prepara prima uno ZIP.</p>
+      <button class="btn ghost" id="dataroom-importa" type="button">🔗 Importa link</button>
+      <button class="btn" id="dataroom-chiudi" type="button">✅ Chiudi e certifica</button>
+    </div>
+
+    <div class="intestazione"><h3>Dataroom aperti</h3><span class="dettaglio">Selezionane uno per caricare i documenti</span></div>
+    <div class="table-wrap" id="tabella-aperte">
+      <table>
+        <thead><tr><th>Dataroom</th><th>Azienda</th><th>File</th><th>Stato</th><th>Azione</th></tr></thead>
+        <tbody id="lista-aperte"></tbody>
+      </table>
+    </div>
+    <p class="vuoto" id="vuoto-aperte" hidden>Nessun dataroom aperto: creane uno qui sopra.</p>
+  </section>
+</main>
+<footer>V6crediti · dataroom documenti · <a href="/verifica">Verifica certificati</a></footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_KEY = 'v6-sign-ruolo';
+  var TENANT = false;
+  var cedenti = [], tipologie = [], spedizioni = [], limiti = null;
+
+  function $(id) { return document.getElementById(id); }
+  function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruoloDaToken(token) {
+    try {
+      var parti = token.split('.');
+      if (parti.length !== 2) return '';
+      var payload = parti[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (payload.length % 4) payload += '=';
+      var dati = JSON.parse(atob(payload));
+      if (!dati || typeof dati !== 'object') return '';
+      return typeof dati.sub === 'string' && dati.sub ? 'azienda' : 'operatore';
+    } catch (_) { return ''; }
+  }
+  function cancellaSessione() {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(RUOLO_KEY);
+      localStorage.removeItem('v6-sign-email');
+    } catch (_) { return; }
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function stato(msg, isErr) {
+    var el = $('stato');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+    el.classList.toggle('err', !!isErr);
+  }
+  function gestisci(err) {
+    if (err && err.message !== 'sessione scaduta') stato('❌ ' + (err.message || 'Operazione non riuscita'), true);
+  }
+  function richiedi(percorso, opzioni) {
+    var opts = opzioni || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + leggiToken() }, opts.headers || {});
+    return fetch(percorso, opts).then(function (res) {
+      if (res.status === 401) {
+        cancellaSessione();
+        location.replace('/myv6sign');
+        throw new Error('sessione scaduta');
+      }
+      return res;
+    });
+  }
+  function leggiJson(res) {
+    return res.json().catch(function () { return {}; });
+  }
+  async function leggiJsonOk(res) {
+    var d = await leggiJson(res);
+    if (!res.ok) throw new Error(d.error || 'Richiesta non riuscita (' + res.status + ')');
+    return d;
+  }
+  async function post(percorso, corpo, tipo) {
+    var binario = tipo === 'application/octet-stream';
+    var res = await richiedi(percorso, {
+      method: 'POST',
+      headers: { 'Content-Type': tipo || 'application/json' },
+      body: binario ? corpo : JSON.stringify(corpo || {})
+    });
+    return leggiJsonOk(res);
+  }
+  function fmtMB(v) { return (Number(v || 0) / 1048576).toLocaleString('it-IT', { maximumFractionDigits: 1 }) + ' MB'; }
+  function fmtData(v) {
+    if (!v) return '—';
+    var d = new Date(v);
+    return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('it-IT');
+  }
+  function nomeCedente(tenant) {
+    var c = cedenti.find(function (x) { return x.tenant === tenant; });
+    return c ? (c.azienda || c.email || c.tenant) : tenant;
+  }
+  function riempiSelect(sel, elementi, etichetta, segnaposto) {
+    var precedente = sel.value;
+    sel.innerHTML = '<option value="">' + esc(segnaposto || 'Scegli…') + '</option>' + elementi.map(function (x) {
+      return '<option value="' + esc(x.value) + '">' + esc(etichetta(x)) + '</option>';
+    }).join('');
+    if (precedente && elementi.some(function (x) { return String(x.value) === precedente; })) sel.value = precedente;
+  }
+  function aperte() { return spedizioni.filter(function (s) { return s.stato === 'aperta'; }); }
+  function selezionata() {
+    var id = $('dataroom-spedizione').value;
+    return spedizioni.find(function (s) { return s.id === id && s.stato === 'aperta'; }) || null;
+  }
+  function renderDettaglio() {
+    var s = selezionata();
+    $('dataroom-dettaglio').textContent = s
+      ? s.nome + ' · ' + nomeCedente(s.tenant) + ' · ' + (s.files || []).length + ' file caricati · ' + fmtMB(s.dimensioneTotale || 0)
+      : 'Seleziona un dataroom aperto.';
+    ['dataroom-file', 'dataroom-upload', 'dataroom-link', 'dataroom-importa', 'dataroom-chiudi'].forEach(function (id) { $(id).disabled = !s; });
+  }
+  function renderAperte() {
+    var elenco = aperte();
+    $('tabella-aperte').hidden = !elenco.length;
+    $('vuoto-aperte').hidden = !!elenco.length;
+    $('lista-aperte').innerHTML = elenco.map(function (s) {
+      return '<tr><td><strong>' + esc(s.nome || 'Dataroom') + '</strong><span class="sub">' + esc(s.id) + '</span></td>' +
+        '<td>' + esc(nomeCedente(s.tenant)) + '</td><td class="numero">' + (s.files || []).length + '</td>' +
+        '<td><span class="sub">in preparazione</span></td>' +
+        '<td class="azioni-tabella"><button class="btn ghost" type="button" data-dataroom="' + esc(s.id) + '">Gestisci</button></td></tr>';
+    }).join('');
+    $('lista-aperte').querySelectorAll('[data-dataroom]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        $('dataroom-spedizione').value = b.getAttribute('data-dataroom');
+        renderDettaglio();
+        $('dataroom-spedizione').focus();
+      });
+    });
+  }
+  function render() {
+    if (!TENANT) {
+      riempiSelect($('pratica-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant, registrata: c.registrata }; }), function (c) { return c.nome + (c.registrata ? ' · registrata' : ''); }, 'Scegli il cedente');
+      riempiSelect($('pratica-tipologia'), tipologie.map(function (t) { return { value: t.id, nome: t.nome || t.id }; }), function (t) { return t.nome; }, 'Scegli la tipologia');
+      riempiSelect($('dataroom-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant }; }), function (c) { return c.nome; }, 'Scegli il cedente');
+    }
+    riempiSelect($('dataroom-spedizione'), aperte().map(function (s) { return { value: s.id, nome: s.nome, tenant: s.tenant }; }), function (s) { return s.nome + ' · ' + nomeCedente(s.tenant); }, 'Nessun dataroom aperto');
+    renderAperte();
+    renderDettaglio();
+  }
+  async function carica() {
+    stato('⏳ Carico pratiche e dataroom…');
+    try {
+      var richieste = [
+        richiedi('/api/app/gestione/crediti').then(leggiJsonOk),
+        richiedi('/api/app/gestione/spedizioni').then(leggiJsonOk)
+      ];
+      if (!TENANT) richieste.push(richiedi('/api/app/gestione/crediti-cedenti').then(leggiJsonOk));
+      var risultati = await Promise.all(richieste);
+      var c = risultati[0] || {}, s = risultati[1] || {};
+      tipologie = c.tipologie || [];
+      spedizioni = TENANT ? (s.miei || []) : (s.registro || []);
+      limiti = s.limiti || null;
+      if (!TENANT) cedenti = (risultati[2] && risultati[2].cedenti) || [];
+      render();
+      stato('');
+    } catch (err) { gestisci(err); }
+  }
+  async function creaPratica() {
+    var tenant = $('pratica-cedente').value, tipologia = $('pratica-tipologia').value;
+    var etichetta = ($('pratica-nome').value || '').trim();
+    if (!tenant || !tipologia || !etichetta) throw new Error('Scegli cedente, tipologia e nome della pratica.');
+    await post('/api/app/gestione/crediti', { tenant: tenant, tipologia: tipologia, etichetta: etichetta, multiutenza: $('pratica-multiutenza').checked });
+    $('pratica-nome').value = '';
+    $('pratica-multiutenza').checked = false;
+    await carica();
+    stato('✅ Pratica aperta: ora carica i documenti nel dataroom.');
+  }
+  async function creaDataroom() {
+    var nome = ($('dataroom-nome').value || '').trim();
+    var corpo = { nome: nome, note: ($('dataroom-nota').value || '').trim(), conservazione: $('dataroom-conserva').checked };
+    if (!nome) throw new Error('Dai un nome al dataroom.');
+    if (!TENANT) {
+      corpo.tenant = $('dataroom-cedente').value;
+      if (!corpo.tenant) throw new Error('Scegli il cedente per il dataroom.');
+    }
+    var d = await post('/api/app/gestione/spedizioni', corpo);
+    var id = d.spedizione && d.spedizione.id;
+    $('dataroom-nome').value = '';
+    $('dataroom-nota').value = '';
+    await carica();
+    if (id) $('dataroom-spedizione').value = id;
+    renderDettaglio();
+    stato('✅ Dataroom aperto: carica i file o importa i link Drive.');
+  }
+  async function inviaChunk(s, meta, file, seq, chunkSize) {
+    var totale = Math.ceil(file.size / chunkSize);
+    var inizio = seq * chunkSize;
+    var pezzo = file.slice(inizio, Math.min(inizio + chunkSize, file.size));
+    var buf = await pezzo.arrayBuffer();
+    await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/files/' + encodeURIComponent(meta.id) + '/' + seq, buf, 'application/octet-stream');
+    if (seq + 1 < totale) await inviaChunk(s, meta, file, seq + 1, chunkSize);
+  }
+  async function caricaFile() {
+    var s = selezionata();
+    if (!s) throw new Error('Seleziona prima un dataroom aperto.');
+    var files = Array.prototype.slice.call($('dataroom-file').files || []);
+    if (!files.length) throw new Error('Seleziona almeno un file.');
+    var lim = limiti || { fileByteMax: 2000 * 1024 * 1024, chunk: 8 * 1024 * 1024 };
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      if (!f.size) throw new Error('Il file «' + f.name + '» è vuoto.');
+      if (f.size > (lim.fileByteMax || 2000 * 1024 * 1024)) throw new Error('«' + f.name + '» supera il limite di ' + fmtMB(lim.fileByteMax) + '.');
+      stato('⏳ [' + (i + 1) + '/' + files.length + '] Carico «' + f.name + '»…');
+      var reg = await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/files', { nome: f.name, dimensione: f.size });
+      await inviaChunk(s, reg.file, f, 0, lim.chunk || 8 * 1024 * 1024);
+    }
+    $('dataroom-file').value = '';
+    await carica();
+    stato('✅ File caricati: chiudi il dataroom per certificare l’arrivo.');
+  }
+  async function importaLink() {
+    var s = selezionata();
+    if (!s) throw new Error('Seleziona prima un dataroom aperto.');
+    var urls = ($('dataroom-link').value || '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+    if (!urls.length) throw new Error('Incolla almeno un link Drive o URL https.');
+    for (var i = 0; i < urls.length; i++) {
+      stato('⏳ [' + (i + 1) + '/' + urls.length + '] Importazione del link Drive o URL…');
+      await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/importa-link', { url: urls[i] });
+    }
+    $('dataroom-link').value = '';
+    await carica();
+    stato('✅ Link importati: chiudi il dataroom per certificare l’arrivo.');
+  }
+  async function chiudiDataroom() {
+    var s = selezionata();
+    if (!s) throw new Error('Seleziona prima un dataroom aperto.');
+    stato('⏳ Chiusura, hash, marca temporale e analisi…');
+    var d = await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/chiudi', {});
+    await carica();
+    stato('✅ Dataroom chiuso' + (d.spedizione && d.spedizione.cid ? ' · ' + d.spedizione.cid : '') + '. La disamina è pronta per la revisione.');
+  }
+
+  $('pratica-crea').addEventListener('click', function () { creaPratica().catch(gestisci); });
+  $('dataroom-crea').addEventListener('click', function () { creaDataroom().catch(gestisci); });
+  $('dataroom-spedizione').addEventListener('change', renderDettaglio);
+  $('dataroom-upload').addEventListener('click', function () { caricaFile().catch(gestisci); });
+  $('dataroom-importa').addEventListener('click', function () { importaLink().catch(gestisci); });
+  $('dataroom-chiudi').addEventListener('click', function () { chiudiDataroom().catch(gestisci); });
+  $('esci').addEventListener('click', function () { cancellaSessione(); location.href = '/myv6sign'; });
+
+  var tokenAvvio = leggiToken(), ruoloAvvio = ruoloDaToken(tokenAvvio);
+  if (!tokenAvvio || !ruoloAvvio) {
+    cancellaSessione();
+    location.replace('/myv6sign');
+    return;
+  }
+  TENANT = ruoloAvvio === 'azienda';
+  $('ruolo').textContent = TENANT ? 'Azienda · dataroom proprio' : 'Operatore V6';
+  $('sotto').textContent = TENANT
+    ? 'Carica qui i documenti della tua azienda: l’operatore V6 li userà per la disamina dei crediti.'
+    : 'Apri le pratiche e raccogli i documenti delle aziende nel dataroom V6crediti.';
+  if (TENANT) {
+    document.querySelectorAll('.operatore-only').forEach(function (el) { el.hidden = true; });
+    $('dataroom-intro').textContent = 'Apri il dataroom della tua azienda, carica i documenti e chiudilo per inviarli alla disamina V6.';
+  }
+  carica();
+})();
+</script>
+</body>
+</html>

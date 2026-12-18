@@ -978,6 +978,12 @@ function assert(cond, msg) {
   const pagDashboardCrediti = await req('GET', '/dashboardcrediti');
   assert(pagDashboardCrediti.status === 200 && pagDashboardCrediti.buf.toString().includes('Dashboard V6crediti'),
     'crediti console: la pagina /dashboardcrediti serve la dashboard dedicata');
+  const pagDashboardPratiche = await req('GET', '/dashboardcrediti/pratiche');
+  assert(pagDashboardPratiche.status === 200 && pagDashboardPratiche.buf.toString().includes('Pratiche e documenti per la disamina'),
+    'crediti console: la pagina /dashboardcrediti/pratiche serve pratiche e dataroom');
+  const pagDashboardImpostazioni = await req('GET', '/dashboardcrediti/impostazioni');
+  assert(pagDashboardImpostazioni.status === 200 && pagDashboardImpostazioni.buf.toString().includes('Impostazioni V6crediti'),
+    'crediti console: la pagina /dashboardcrediti/impostazioni serve impostazioni e cassetti');
   const cedNoTok = await req('GET', '/api/app/gestione/crediti-cedenti');
   assert(cedNoTok.status === 401, 'crediti console: registro cedenti senza token -> 401');
   const cedAzienda = await req('GET', '/api/app/gestione/crediti-cedenti', null, loginForma.json().token);
@@ -1365,6 +1371,12 @@ function assert(cond, msg) {
   }, tok);
   assert(cassAzConf.status === 200 && cassAzConf.json().ok && cassAzConf.json().cassetto.aggregatoCsv.totale === 60000,
     'crediti cassetto azienda: la conferma carica il cassetto a livello cedente');
+  const cassettiOp = await req('GET', '/api/app/gestione/crediti-cassetti', null, tok);
+  assert(cassettiOp.status === 200 && (cassettiOp.json().cassetti || []).some((c) => c.tenant === 'email:cedente@e2e.it'
+    && c.fonteCsv && c.fonteCsv.nome === 'ListaMovimentiCrediti.csv' && c.totaleCsv === 60000),
+    'crediti cassetti: l’operatore vede azienda, fonte CSV e totale del cassetto');
+  const cassettiAzienda = await req('GET', '/api/app/gestione/crediti-cassetti', null, loginForma.json().token);
+  assert(cassettiAzienda.status === 403, 'crediti cassetti: l’azienda non legge il registro operatorio');
   const cassAzRic = await req('POST', '/api/app/gestione/crediti-cassetto-azienda',
     { azione: 'riconcilia', tenant: 'email:cedente@e2e.it' }, tok);
   const cassAzRicJ = cassAzRic.status === 200 ? cassAzRic.json() : null;
