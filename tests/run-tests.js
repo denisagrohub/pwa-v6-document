@@ -3337,6 +3337,18 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && creditiMod.analizzaNome('Richiesta Proroga fine lavori.pdf').voci[0] === 'sb-evidenza-credito',
     'crediti pattern: suap/agibilita, docfa e proroga riconosciuti dal nome');
 
+  /* Integrazione BHR (18 dic 2026): abbreviazioni e riferimenti di legge che
+   * Deloitte accetta e il matching fino a ieri respingeva. */
+  ok(creditiMod.analizzaNome('Marsilio - ctr firmato.pdf').voci[0] === 'sb-contratti',
+    'crediti pattern: «ctr» (contratto abbreviato) riconosciuto come contratto di appalto');
+  ok(creditiMod.analizzaNome('Cond. Montegrappa - notifica DLGS 81-2008.pdf').voci[0] === 'sb-notifica-asl',
+    'crediti pattern: la notifica DLGS 81/2008 e\u0300 la notifica preventiva ASL');
+  ok(creditiMod.analizzaNome('Estratti conto pagamenti Sartor Cristian-Pasquale Mara.pdf').voci[0] === 'sb-bonifici',
+    'crediti pattern: gli estratti conto pagamenti coprono la voce bonifici parlanti');
+  ok(creditiMod.analizzaNome('D.Lgs. 231 modello organizzativo.pdf') === null
+    || creditiMod.analizzaNome('D.Lgs. 231 modello organizzativo.pdf').voci[0] !== 'sb-notifica-asl',
+    'crediti pattern: un D.Lgs. diverso dall\u201981/2008 non finisce sulla notifica ASL');
+
   /* Gemello firmato .p7m: si analizza come il PDF dentro la busta e non
    * duplica la voce quando il gemello in chiaro e' gia' associato. */
   ok(creditiMod.nomeSenzaFirma('CTR BHR 2023.02.03 firmato.pdf.p7m') === 'CTR BHR 2023.02.03 firmato.pdf',
