@@ -1756,6 +1756,17 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
 
   /* ── Report di due diligence (stessa grafica V6 Sign) ─── */
 
+let logoCreditiCache;
+function logoV6creditiBuf() {
+  if (logoCreditiCache !== undefined) return logoCreditiCache;
+  try {
+    logoCreditiCache = require('fs').readFileSync(require('path').join(__dirname, 'assets', 'logo_v6crediti.png'));
+  } catch (_) {
+    logoCreditiCache = false;
+  }
+  return logoCreditiCache;
+}
+
   /* ── Report di due diligence v3 (schema in 4 parti) ───────
    * 1. Copertina e sintesi: esito del credito (5 livelli), importi per
    *    esito, raccomandazione in una riga.
@@ -1810,7 +1821,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
    * incrociate e il piano di rimedio. Le facoltative non ricevute stanno in
    * una nota sola. Struttura e colori seguono la proposta A3 v4 (blu =
    * arrivato, verde = verificato, ambra = parziale, rosso = mancante). */
-  function paginaA3Documenti(L, t, p, val, anomalie, fonte) {
+  async function paginaA3Documenti(L, t, p, val, anomalie, fonte) {
     const AL = 1190.55, AH = 841.89, MX = 26;
     const C = {
       navy: L.rgb(0.086, 0.149, 0.247), ink: L.rgb(0.122, 0.161, 0.2),
@@ -1845,6 +1856,16 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
 
     /* ── Intestazione ── */
     page.drawRectangle({ x: 0, y: AH - 70, width: AL, height: 70, color: C.navy });
+    /* I loghi V6 Sign e V6crediti in alto a destra: la marca del metodo
+     * (spedizione certificata e marca temporale) e la marca del prodotto. */
+    try {
+      const logoBuf = logoV6creditiBuf();
+      if (logoBuf) {
+        const img = await L.doc.embedPng(logoBuf);
+        const hL = 40, wL = hL * img.width / img.height;
+        page.drawImage(img, { x: AL - MX - wL, y: AH - 18 - hL, width: wL, height: hL });
+      }
+    } catch (_) { /* senza logo l'intestazione resta pulita */ }
     txt(MX, AH - 30, 'Report di due diligence \u00b7 ' + t.nome + ' \u00b7 Allegato A3 \u2014 Tabella documenti', { bold: true, size: 19, color: C.white });
     txt(MX, AH - 50, p.codice + ' \u00b7 ' + (p.etichetta || '') + ' \u00b7 Cedente ' + p.azienda + ' \u00b7 emesso il ' + (fonte && fonte.issued ? fonte.issued : ''), { size: 9.5, color: C.sub });
 
@@ -1876,8 +1897,20 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       dd.forEach((ln, j2) => txt(x + 14, ky + 12 - j2 * 8, ln, { size: 6.6, color: C.grey }));
     });
 
+    /* ── Cedibile come da cassetto, anno per anno ── */
+    const cpaA3 = credibilePerAnnoDi(p);
+    let top = ky - 16;
+    if (cpaA3.righe.length) {
+      const righeStrip = wr('CEDIBILE COME DA CASSETTO, PER ANNO \u2014 totale ' + fmtEuro(cpaA3.totale) + ' ancora cedibili al momento del report'
+        + (cpaA3.daCassetto ? ' (cassetto azienda riconciliato)' : ' (da quote di pratica)') + ': '
+        + cpaA3.righe.map((r) => r.anno + ': ' + fmtEuro(r.cedibile) + (r.cassetto != null && r.cassetto !== r.cedibile ? ' su ' + fmtEuro(r.cassetto) : '')).join('  \u00b7  '), 8.4, AL - 2 * MX);
+      for (let i = 0; i < Math.min(righeStrip.length, 2); i++) {
+        txt(MX, top - i * 10, righeStrip[i], { bold: true, size: 8.4, color: C.navy });
+      }
+      top -= Math.min(righeStrip.length, 2) * 10 + 6;
+    }
+
     /* ── Due colonne ── */
-    const top = ky - 16;
     const LX = MX, LW = 690, RX = MX + LW + 16, RW = AL - MX - RX;
     txt(LX, top, 'MATRICE DI CONTROLLO PER FAMIGLIA DOCUMENTALE (A\u2013F)', { bold: true, size: 9.5, color: C.navy });
     const STATI = {
@@ -1919,9 +1952,15 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       return '-';
     };
     const FS = 8.2, LD = 10.2;
+    let matriceTroncata = false;
     for (const fam of Object.keys(FAMIGLIE_DOC)) {
       const righeFam = val.righe.filter((r) => matriceDi(t, r.item.codice).famiglia === fam && rowInclusa(r));
       if (!righeFam.length) continue;
+      /* Impaginazione: se non c'e' spazio nemmeno per l'intestazione di
+       * famiglia e la prima riga, la matrice si ferma QUI — niente
+       * intestazioni di famiglia vuote — e il lettore viene mandato al
+       * corpo del report, dove la matrice e' completa. */
+      if (y - 14 - 34 < 120) { matriceTroncata = true; break; }
       const famBloccata = righeFam.some((r) => r.item.critica && (r.sv.stato === 'mancante' || r.sv.stato === 'difettoso' || r.sv.stato === 'parziale' || !(val.coperturaVoce.get(r.item.codice) || {}).valida));
       page.drawRectangle({ x: LX, y: y - 14, width: LW, height: 14, color: C.fam });
       page.drawCircle({ x: LX + 9, y: y - 7, size: 4, color: famBloccata ? C.red : C.grn });
@@ -1937,7 +1976,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
         const l3 = wr(azioneDi(r), FS, cols[3][1] - 10).slice(0, 3);
         const n = Math.max(l1.length, l2.length, l3.length, 1);
         const h = n * LD + 9;
-        if (y - h < 120) break;
+        if (y - h < 120) { matriceTroncata = true; break; }
         /* Sfondo in trasparenza col colore di stato: a colpo d'occhio
          * verde = verificato, blu = arrivato, ambra = da lavorare, rosso = manca. */
         const wash = { verificato: [C.grn, 0.1], arrivato: [C.blu, 0.08], parziale: [C.amb, 0.14], difettoso: [C.org, 0.14], mancante: [C.red, 0.13] }[r.sv.stato];
@@ -1953,6 +1992,13 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
         y -= h;
         page.drawLine({ start: { x: LX, y }, end: { x: LX + LW, y }, thickness: 0.5, color: C.line });
       }
+    }
+    /* Impaginazione: la matrice che non sta nella pagina A3 riprende nel
+     * corpo del report (sezione 3), dove le famiglie sono complete. */
+    if (matriceTroncata) {
+      y -= 4;
+      txt(LX, y, '\u2192 La matrice prosegue nel corpo del report (sezione 3, matrice di controllo): voci restanti per tutte le famiglie.', { bold: true, size: 7.6, color: C.navy });
+      y -= 10;
     }
     /* Facoltative non ricevute: una nota sola. */
     y -= 6;
@@ -2011,8 +2057,10 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       const h = n * 9.4 + 6;
       if (ry - h < 120) { txt(RX + 7, ry - 8, '... piano completo nel corpo del report', { size: 7, color: C.grey }); break; }
       let x3 = RX;
-      lsC.forEach((ls, i) => ls.forEach((ln, j2) => txt(x3 + 5, ry - 9 - j2 * 9.4, ln, { bold: i === 0, size: 7.6 })), x3);
-      for (const [, wd] of pc) x3 += wd;
+      lsC.forEach((ls, i) => {
+        ls.forEach((ln, j2) => txt(x3 + 5, ry - 9 - j2 * 9.4, ln, { bold: i === 0, size: 7.6 }));
+        x3 += pc[i][1];
+      });
       ry -= h;
       page.drawLine({ start: { x: RX, y: ry }, end: { x: RX + RW, y: ry }, thickness: 0.5, color: C.line });
     }
@@ -2247,6 +2295,11 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     L.kv('Multiutenza', p.multiutenza ? 'si\u2019' : 'no');
     L.kv('Importo nominale', bozzaImporti ? 'NON COMPILATO (bozza non valutabile)' : fmtEuro(imp.nominale), true);
     L.kv('Importo cedibile (richiesto)', bozzaImporti ? 'NON COMPILATO (bozza non valutabile)' : fmtEuro(imp.cedibile), true);
+    const cpa = credibilePerAnnoDi(p);
+    if (cpa.righe.length) {
+      L.kv('Ancora cedibile come da cassetto', fmtEuro(cpa.totale) + ' al momento del report, anno per anno in sezione 2c'
+        + (cpa.daCassetto ? ' (cassetto azienda riconciliato)' : ' (da quote di pratica: cassetto per-anno non riconciliato)'), true);
+    }
     /* La NORMA prima dell'esito: natura del credito (cedibile? come si
      * usa?) con la fonte, cosi' l'acquirente sa in che regime si trova. */
     const fis = profiloFiscale(p.tipologia);
@@ -2336,6 +2389,30 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       for (const q of p.quote || []) {
         if (q.anno && vc.perAnno[q.anno] == null) L.kv('Anno ' + q.anno, 'quota pratica ' + fmtEuro(q.importoNominale) + ' ma nessun credito nel cassetto per i cedenti abbinati (da verificare)', true);
       }
+    }
+
+    /* Quanto cassetto e' ANCORA CEDIBILE adesso, anno per anno: la foto
+     * che il report non dava. Con il cassetto azienda vale il disponibile
+     * riconciliato (cassetto meno ceduto/utilizzato/sospeso); senza, lo
+     * stato delle quote di pratica. */
+    if (cpa.righe.length) {
+      L.section('2c. CREDITI ANCORA CEDIBILI PER ANNO (COME DA CASSETTO)');
+      L.kv('Al momento del report', fmtEuro(cpa.totale) + ' ancora cedibili'
+        + (cpa.daCassetto ? ' (disponibile del cassetto azienda: cassetto meno ceduto, utilizzato e sospeso)' : ' (dalle quote della pratica: cassetto per-anno non riconciliato)'), true);
+      for (const r of cpa.righe) {
+        if (L.y < M + 60) L.newPage();
+        L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
+        const riga = 'Anno ' + r.anno + ': ANCORA CEDIBILE ' + fmtEuro(r.cedibile)
+          + (r.cassetto != null ? ' su ' + fmtEuro(r.cassetto) + ' di cassetto' : '')
+          + ' (' + r.stato + (r.quota != null && r.quota !== r.cassetto ? '; quota pratica ' + fmtEuro(r.quota) : '') + ')';
+        const righeCpa = L.wrapTesto(L.pulito(riga), (t2) => L.tw(t2, 7.8), W - M * 2 - 14);
+        for (const ln of righeCpa) {
+          L.page.drawText(ln, { x: M + 14, y: L.y, size: 7.8, color: r.cedibile > 0 ? L.INK : L.MUTED });
+          L.y -= 10.5;
+        }
+        L.y -= 2;
+      }
+      L.kv('TOTALE ANCORA CEDIBILE', fmtEuro(cpa.totale), true);
     }
 
     /* Piano di consumo assistito: per i crediti non cedibili il report
@@ -2484,7 +2561,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       L.page.drawText(ln, { x: M, y: L.y, size: 7.4, color: L.MUTED });
       L.y -= 10;
     }
-    paginaA3Documenti(L, t, p, val, anomalie, { issued: issuedIso, tsaUrl: marca.tsaUrl || null, manifesto: dati.manifestHash });
+    await paginaA3Documenti(L, t, p, val, anomalie, { issued: issuedIso, tsaUrl: marca.tsaUrl || null, manifesto: dati.manifestHash });
     return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash, marca: { at: issuedIso, tsaUrl: marca.tsaUrl || null }, bozza: bozzaImporti };
   }
 
@@ -3052,6 +3129,31 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     }
     const totaleCedenti = perCedenteDaCsv(rec).size;
     return { praticaCodice: p.codice, importo, disponibile, perAnno, perAnnoDisponibile, consumo, cedenti: cfs.size, cedentiAssegnati: totaleCedenti };
+  }
+
+  /* I crediti ANCORA CEDIBILI al momento del report, anno per anno, come
+   * da cassetto: con il cassetto azienda riconciliato vale il disponibile
+   * del CSV (cassetto meno ceduto/utilizzato/sospeso); senza, le quote di
+   * pratica col loro stato cassetto. E' la fotografia che l'acquirente
+   * legge: quanto cassetto e' davvero vendibile oggi. */
+  function credibilePerAnnoDi(p) {
+    const vc = valoreCassettoDiPratica(p);
+    const anni = new Set([
+      ...Object.keys((vc && vc.perAnno) || {}).map(Number),
+      ...((p.quote || []).map((q) => q.anno).filter(Boolean))
+    ]);
+    const righe = [...anni].sort((a, b) => a - b).map((anno) => {
+      const q = (p.quote || []).find((x) => x.anno === anno);
+      if (vc && vc.perAnno[anno] != null) {
+        const cassetto = vc.perAnno[anno];
+        const cedibile = vc.perAnnoDisponibile && vc.perAnnoDisponibile[anno] != null ? vc.perAnnoDisponibile[anno] : cassetto;
+        return { anno, cassetto, cedibile, stato: cedibile < cassetto - 0.01 ? 'parzialmente consumato o vincolato' : 'disponibile', quota: q && q.importoNominale != null ? q.importoNominale : null };
+      }
+      const stato = (q && q.statoCassetto) || 'non rilevato';
+      const base = q && q.importoCedibile != null ? q.importoCedibile : (q && q.importoNominale) || 0;
+      return { anno, cassetto: q && q.importoNominale != null ? q.importoNominale : null, cedibile: stato === '' || stato === 'attivo' ? base : 0, stato, quota: q && q.importoNominale != null ? q.importoNominale : null };
+    });
+    return { righe, totale: Number(righe.reduce((s, r) => s + (r.cedibile || 0), 0).toFixed(2)), daCassetto: !!(vc && vc.perAnno && Object.keys(vc.perAnno).length) };
   }
 
   /* Il report del portafoglio azienda: il cassetto e\u2019 uno, le pratiche
@@ -3756,7 +3858,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     shaAssociatePratiche, archiviEstratti, segnaArchivioEstratto,
-    reportPdf, registraReport, eliminaPratica, confermaTuttoPratica,
+    reportPdf, registraReport, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
     serialize, hydrate, stats, leggiZip, leggiArchivio
   };
 }
