@@ -93,11 +93,25 @@ function wrapHex(hex, cols) {
 function wrapTesto(testo, misura, larghezza) {
   const righe = [];
   let cur = '';
-  for (const word of String(testo).split(' ')) {
-    const cand = cur ? cur + ' ' + word : word;
-    if (misura(cand) > larghezza) { righe.push(cur); cur = word; } else { cur = cand; }
+  const parole = String(testo).split(/\s+/).filter(Boolean);
+  for (const parola of parole) {
+    if (misura(parola) > larghezza) {
+      if (cur) { righe.push(cur); cur = ''; }
+      let frammento = '';
+      for (const carattere of parola) {
+        if (frammento && misura(frammento + carattere) > larghezza) {
+          righe.push(frammento);
+          frammento = '';
+        }
+        frammento += carattere;
+      }
+      cur = frammento;
+      continue;
+    }
+    const cand = cur ? cur + ' ' + parola : parola;
+    if (cur && misura(cand) > larghezza) { righe.push(cur); cur = parola; } else { cur = cand; }
   }
-  righe.push(cur);
+  if (cur || !righe.length) righe.push(cur);
   return righe;
 }
 
@@ -111,9 +125,9 @@ function wrapTesto(testo, misura, larghezza) {
  * predefinito di 100 punti: una palla enorme che copre la pagina. */
 function pillMarcaTemporale(page, opts) {
   const { rgb, bold, x, y, ok, qualificata } = opts;
-  const colore = ok ? rgb(0.05, 0.45, 0.25) : rgb(0.72, 0.45, 0.05);
+  const colore = ok && qualificata ? rgb(0.05, 0.45, 0.25) : rgb(0.72, 0.45, 0.05);
   const testo = ok
-    ? (qualificata ? 'MARCA TEMPORALE QUALIFICATA \u00b7 DATA CERTA (ART. 41 EIDAS)' : 'MARCA TEMPORALE OTTENUTA \u00b7 DATA CERTA')
+    ? (qualificata ? 'MARCA TEMPORALE QUALIFICATA \u00b7 DATA CERTA (ART. 41 EIDAS)' : 'MARCA TEMPORALE OTTENUTA \u00b7 DATA NON QUALIFICATA')
     : 'MARCA TEMPORALE ASSENTE \u00b7 DATA INDICATIVA DEL REGISTRO';
   page.drawCircle({ x: x + 3.5, y: y + 3, size: 3.5, color: colore });
   page.drawText(testo, { x: x + 12, y, size: 8, font: bold, color: colore });
@@ -474,13 +488,17 @@ async function aggiungiPaginaCertificatoDeposito(opts) {
   const root = crypto.createHash('sha256').update(shaOk + ingresso + depositatoAt + cid).digest('hex');
   const issued = new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
   const pagine = Number(opts.pagine) > 0 ? Number(opts.pagine) : null;
+  const qualificataDeposito = !!(d.tsa && d.tsa.ok && d.tsa.qualificata);
 
   const L = await creaLayoutCertificato(doc, opts.pdfLib, {
     intestazione: 'CERTIFICATO DI DEPOSITO N. ' + cid,
     titolo: 'Certificato di deposito',
-    sottotitolo: 'Attestazione di esistenza, integrit\u00e0 e data certa del documento depositato tramite V6 Sign',
+    sottotitolo: qualificataDeposito
+      ? 'Attestazione di esistenza, integrit\u00e0 e data certa del documento depositato tramite V6 Sign'
+      : 'Attestazione di esistenza e integrit\u00e0 del documento; la data ha valore secondo la marca temporale indicata',
     issued,
     tsaOk: !!(d.tsa && d.tsa.ok),
+    qualificata: !!(d.tsa && d.tsa.qualificata),
   });
 
   /* 1. documento */
@@ -493,10 +511,10 @@ async function aggiungiPaginaCertificatoDeposito(opts) {
   L.hash(shaOk);
 
   /* 2. data certa */
-  L.section('2. DATA CERTA');
+  L.section(qualificataDeposito ? '2. DATA CERTA' : '2. ANCORAGGIO TEMPORALE');
   L.kv('Registrato il', depositatoAt + ' (UTC)');
   if (d.tsa && d.tsa.ok) {
-    L.kv('Marca temporale', 'RFC 3161 confermata da ' + (d.tsa.tsaUrl || 'gestore TSA') + ' il ' + d.tsa.at, true);
+    L.kv('Marca temporale', 'RFC 3161 confermata da ' + (d.tsa.tsaUrl || 'gestore TSA') + ' il ' + d.tsa.at + (qualificataDeposito ? ' (prestatore qualificato: data certa eIDAS)' : ' (TSA non qualificata: data indicativa, non data certa eIDAS)'), true);
   } else {
     const motivo = d.tsa && d.tsa.reason ? ' (' + d.tsa.reason + ')' : '';
     L.kv('Marca temporale', 'Non disponibile' + motivo + ': la data resta quella del registro V6', true);
@@ -525,11 +543,16 @@ async function aggiungiPaginaCertificatoDeposito(opts) {
   ]);
 
   /* nota giuridica */
-  L.notaLegale([
+  L.notaLegale(qualificataDeposito ? [
     'Il presente certificato attesta che il documento con l\u2019impronta indicata esisteva in data certa',
     'presso V6 Sign e che ogni modifica successiva al contenuto e\u2019 rilevabile ricalcolando l\u2019hash.',
     'NON attesta l\u2019autenticit\u00e0 delle firme eventualmente apposte a penna sul documento, ne\u2019 la',
     'veridicit\u00e0 del contenuto. Copie verificabili e il registro a catena di hash sono conservati da V6 Sign.'
+  ] : [
+    'Il presente certificato attesta l\u2019esistenza del documento con l\u2019impronta indicata nel registro V6 Sign',
+    'e che ogni modifica successiva al contenuto e\u2019 rilevabile ricalcolando l\u2019hash. La data e\u2019 indicativa:',
+    'senza marca temporale qualificata non ha valore di data certa eIDAS. NON attesta l\u2019autenticit\u00e0 delle',
+    'firme apposte a penna ne\u2019 la veridicit\u00e0 del contenuto.'
   ]);
 
   return { cid, root };
@@ -555,13 +578,17 @@ async function aggiungiPaginaCertificatoLotto(opts) {
   const root = crypto.createHash('sha256').update(manifestHash + ingresso + depositatoAt + cid).digest('hex');
   const issued = new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
   const dimensioneTotale = files.reduce((s, f) => s + (Number(f.dimensione) || 0), 0);
+  const qualificataLotto = !!(l.tsa && l.tsa.ok && l.tsa.qualificata);
 
   const L = await creaLayoutCertificato(doc, opts.pdfLib, {
     intestazione: l.intestazione || ('CERTIFICATO DI DEPOSITO N. ' + cid),
     titolo: l.titolo || 'Certificato di ricevimento (lotto di documenti)',
-    sottotitolo: l.sottotitolo || 'Attestazione di arrivo, integrit\u00e0 e data certa dell\u2019insieme di file elencato, depositato tramite V6 Sign',
+    sottotitolo: l.sottotitolo || (qualificataLotto
+      ? 'Attestazione di arrivo, integrit\u00e0 e data certa dell\u2019insieme di file elencato, depositato tramite V6 Sign'
+      : 'Attestazione di arrivo e integrit\u00e0 dell\u2019insieme di file; la data ha valore secondo la marca temporale indicata'),
     issued,
     tsaOk: !!(l.tsa && l.tsa.ok),
+    qualificata: !!(l.tsa && l.tsa.qualificata),
   });
   const { rgb } = L;
   const { tw, wrapTesto } = L;
@@ -623,9 +650,9 @@ async function aggiungiPaginaCertificatoLotto(opts) {
   L.hash(manifestHash);
 
   /* 4. data certa */
-  L.section('4. DATA CERTA');
+  L.section(qualificataLotto ? '4. DATA CERTA' : '4. ANCORAGGIO TEMPORALE');
   if (l.tsa && l.tsa.ok) {
-    L.kv('Marca temporale', 'RFC 3161 confermata da ' + (l.tsa.tsaUrl || 'gestore TSA') + ' il ' + l.tsa.at, true);
+    L.kv('Marca temporale', 'RFC 3161 confermata da ' + (l.tsa.tsaUrl || 'gestore TSA') + ' il ' + l.tsa.at + (qualificataLotto ? ' (prestatore qualificato: data certa eIDAS)' : ' (TSA non qualificata: data indicativa, non data certa eIDAS)'), true);
   } else {
     const motivo = l.tsa && l.tsa.reason ? ' (' + l.tsa.reason + ')' : '';
     L.kv('Marca temporale', 'Non disponibile' + motivo + ': la data resta quella del registro V6', true);
@@ -654,10 +681,16 @@ async function aggiungiPaginaCertificatoLotto(opts) {
   ]);
 
   /* nota giuridica */
-  L.notaLegale([
+  L.notaLegale(qualificataLotto ? [
     'Il presente certificato attesta che i file elencati al punto 2, con le impronte indicate, sono',
     'arrivati al destinatario del deposito in data certa tramite V6 Sign: \u00e8 l\u2019attestazione di cosa',
     '\u00e8 arrivato (e di cosa eventualmente non \u00e8 arrivato). I CONTENUTI non sono conservati dal',
+    'servizio: conservali tu. NON attesta l\u2019autenticit\u00e0 delle firme a penna ne\u2019 la veridicit\u00e0 dei',
+    'contenuti; ogni modifica successiva a un file \u00e8 rilevabile ricalcolandone l\u2019hash.'
+  ] : [
+    'Il presente certificato attesta che i file elencati al punto 2, con le impronte indicate, sono',
+    'arrivati al destinatario del deposito tramite V6 Sign. La data e\u2019 indicativa: senza marca',
+    'temporale qualificata non ha valore di data certa eIDAS. I CONTENUTI non sono conservati dal',
     'servizio: conservali tu. NON attesta l\u2019autenticit\u00e0 delle firme a penna ne\u2019 la veridicit\u00e0 dei',
     'contenuti; ogni modifica successiva a un file \u00e8 rilevabile ricalcolandone l\u2019hash.'
   ]);

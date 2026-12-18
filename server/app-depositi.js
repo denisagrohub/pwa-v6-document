@@ -66,7 +66,7 @@ function createDepositiStore({ clock, tsaFn } = {}) {
       sha256: r.manifestHash || r.sha256,
       depositatoAt: r.depositatoAt,
       dimensione: r.bytes ? r.bytes.length : Number(r.dimensione) || 0,
-      tsa: r.tsa ? { ok: r.tsa.ok === true, at: r.tsa.at, tsaUrl: r.tsa.tsaUrl || null, reason: r.tsa.ok ? null : r.tsa.reason || null } : { ok: false, reason: 'in-attesa' },
+      tsa: r.tsa ? { ok: r.tsa.ok === true, at: r.tsa.at, tsaUrl: r.tsa.tsaUrl || null, qualificata: r.tsa.ok === true && r.tsa.qualificata === true, reason: r.tsa.ok ? null : r.tsa.reason || null } : { ok: false, reason: 'in-attesa' },
       catena: r.catena || null
     };
     if (r.tipo === 'lotto') {
@@ -173,7 +173,8 @@ function createDepositiStore({ clock, tsaFn } = {}) {
     return async (dataBytes) => {
       const tsa = require('./app-tsa.js');
       if (!tsa.urlTsa()) return { ok: false, reason: 'non-configurato' };
-      return await tsa.richiediTimestamp(dataBytes);
+      const r = await tsa.richiediTimestamp(dataBytes);
+      return r && r.ok ? Object.assign({}, r, { qualificata: tsa.qualificata() }) : r;
     };
   }
 
@@ -186,7 +187,7 @@ function createDepositiStore({ clock, tsaFn } = {}) {
     try {
       const esito = await fn(rec.bytes);
       rec.tsa = esito && esito.ok
-        ? { ok: true, at: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z', tsaUrl: esito.tsaUrl || null, tsr: Buffer.from(esito.tsr).toString('base64') }
+        ? { ok: true, at: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z', tsaUrl: esito.tsaUrl || null, tsr: Buffer.from(esito.tsr).toString('base64'), qualificata: esito.qualificata === true }
         : { ok: false, at: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z', reason: (esito && esito.reason) || 'tsa' };
       return { ok: true, tsa: rec.tsa };
     } catch (err) {

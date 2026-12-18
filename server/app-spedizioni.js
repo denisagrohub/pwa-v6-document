@@ -120,7 +120,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
       depositatoAt: r.chiusaAt || null,
       fileCount: Array.isArray(r.files) ? r.files.length : 0,
       dimensioneTotale: (Array.isArray(r.files) ? r.files : []).reduce((s, f) => s + (Number(f.dimensione) || 0), 0),
-      tsa: r.tsa ? { ok: r.tsa.ok === true, at: r.tsa.at, tsaUrl: r.tsa.tsaUrl || null, reason: r.tsa.ok ? null : r.tsa.reason || null } : { ok: false, reason: 'in-attesa' },
+      tsa: r.tsa ? { ok: r.tsa.ok === true, at: r.tsa.at, tsaUrl: r.tsa.tsaUrl || null, qualificata: r.tsa.ok === true && r.tsa.qualificata === true, reason: r.tsa.ok ? null : r.tsa.reason || null } : { ok: false, reason: 'in-attesa' },
       catena: r.catena || null
     };
     if (conTenant) {
@@ -291,7 +291,8 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     return async () => {
       const tsa = require('./app-tsa.js');
       if (!tsa.urlTsa()) return { ok: false, reason: 'non-configurato' };
-      return await tsa.richiediTimestamp(Buffer.from('v6-spedizione', 'utf8'));
+      const r = await tsa.richiediTimestamp(Buffer.from('v6-spedizione', 'utf8'));
+      return r && r.ok ? Object.assign({}, r, { qualificata: tsa.qualificata() }) : r;
     };
   }
 
@@ -303,7 +304,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     try {
       const esito = await fn();
       rec.tsa = esito && esito.ok
-        ? { ok: true, at: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z', tsaUrl: esito.tsaUrl || null, tsr: Buffer.from(esito.tsr).toString('base64') }
+        ? { ok: true, at: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z', tsaUrl: esito.tsaUrl || null, tsr: Buffer.from(esito.tsr).toString('base64'), qualificata: esito.qualificata === true }
         : { ok: false, at: new Date(now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z', reason: (esito && esito.reason) || 'tsa' };
       return { ok: true, tsa: rec.tsa };
     } catch (_) {
@@ -357,7 +358,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
       tipo: 'spedizione',
       intestazione: 'CERTIFICATO DI RICEVIMENTO N. ' + rec.cid,
       titolo: 'Certificato di ricevimento (spedizione di documenti)',
-      sottotitolo: 'Attestazione di arrivo, integrit\u00e0 e data certa dell\u2019insieme di file elencato, ricevuto tramite V6 Sign',
+      sottotitolo: 'Attestazione di arrivo e integrit\u00e0 dell\u2019insieme di file elencato; la data segue la marca temporale indicata',
       nome: rec.nome,
       azienda: rec.azienda,
       tenant: rec.tenant,

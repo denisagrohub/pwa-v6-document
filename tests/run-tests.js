@@ -2997,6 +2997,14 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
       'crediti report A3: lultima pagina e la tabella documenti in formato A3 orizzontale');
     const itemsA3 = await (await ultA3.getTextContent()).items;
     const txtA3 = itemsA3.map((x) => x.str).join(' ').replace(/\s+/g, ' ');
+    let fogliA3 = 0;
+    for (let i = 1; i <= docA3.numPages; i++) {
+      const view = (await docA3.getPage(i)).view;
+      if (view[2] > 1000) fogliA3++;
+    }
+    ok(fogliA3 === 1, 'crediti report A3: un solo foglio A3, senza pagine di continuazione');
+    ok(/Resp\./.test(txtA3) && /Scad\./.test(txtA3) && /richieste raggruppate per famiglia/.test(txtA3),
+      'crediti report A3: pannello laterale con blocchi voce, azione, responsabile e scadenza');
     ok(/Allegato A3/.test(txtA3) && /MATRICE DI CONTROLLO PER FAMIGLIA DOCUMENTALE/.test(txtA3),
       'crediti report A3: titolo, matrice per famiglie e pratica nel titolo');
     ok(/PRESENZA/.test(txtA3) && /VERIFICATO/.test(txtA3) && /PRESENTABILE ALL/.test(txtA3) && /IMPORTO CEDIBILE/.test(txtA3),
@@ -3038,6 +3046,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
    * valutabile: l'A3 documentale (cosa e' arrivato, cosa manca) e'
    * utile proprio quando gli importi non ci sono ancora. */
   const pImp = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova importi zero', sottotipologia: 'ecobonus', annoCredito: 2023, immobile: {} });
+  storeCr.associaFile(pImp.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
   const repImp = await storeCr.reportPdf(pImp.pratica.id, 't1');
   ok(repImp && repImp.bozza === true && repImp.pdf && repImp.pdf.subarray(0, 5).toString() === '%PDF-',
     'crediti v4 P1.1: importi a zero -> il report esce come bozza non valutabile (pdf presente)');
@@ -3053,6 +3062,17 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const repTsa = await storeNoTsaV4.reportPdf(pTsa.id, 't1');
   ok(repTsa && repTsa.errore && /marca temporale/.test(repTsa.errore) && !repTsa.pdf,
     'crediti v4 P1.2: TSA non disponibile -> il report non esce senza marca temporale');
+
+  /* Presenza zero: lista operativa dei documenti, non un certificato vuoto. */
+  const pZero = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova lista documenti', annoCredito: 2023 });
+  const repZero = await storeCr.reportPdf(pZero.pratica.id, 't1');
+  ok(repZero && repZero.listaRichiesta === true && repZero.pdf && repZero.pdf.subarray(0, 5).toString() === '%PDF-' && !repZero.marca,
+    'crediti v4 zero documenti: esce una lista operativa senza marca temporale');
+  const txtZero = await testoPdfProva(repZero.pdf);
+  ok(/LISTA DI RICHIESTA DOCUMENTI/.test(txtZero) && !/MARCA TEMPORALE/.test(txtZero) && !/DATA CERTA/.test(txtZero),
+    'crediti v4 zero documenti: la lista elenca le richieste senza diciture di data certa');
+  const regZero = storeCr.registraReport(pZero.pratica.id, 't1', 'V6X-NON-AMMESSO', repZero.manifestHash);
+  ok(!regZero.ok && /documenti validi/.test(regZero.error), 'crediti v4 zero documenti: nessun CID o deposito per la lista');
 
   /* P2.2: presenza e verificato come due indicatori distinti. */
   const valV4 = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === p1.pratica.id));
@@ -3123,6 +3143,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const valZip = storeCr.valuta(storeCr.listaPratiche('t1').find((x) => x.id === pZip.pratica.id));
   ok(valZip.coperturaVoce.get('sb-as-tecnica').valida === true && valZip.presenzaDettaglio.con === 0,
     'crediti v4 P2.5: un .zip da solo non conta come file valido per la presenza');
+  storeCr.associaFile(pZip.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'f2' });
   const repZip = await storeCr.reportPdf(pZip.pratica.id, 't1');
   const txtZip = await testoPdfProva(repZip.pdf);
   ok(/Archivi non ancora aperti/.test(txtZip), 'crediti v4 P2.5: gli archivi non aperti compaiono nelle anomalie incrociate');
@@ -3147,11 +3168,16 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const rigaBon = valNBv4.rimedioProposto.find((r) => r.codice === 'sb-bonifici');
   ok(rigaBon && /richiedere al cedente/.test(rigaBon.azione) && rigaBon.scadenza > new Date(tempo).toISOString().slice(0, 10),
     'crediti v4 P3.1: il bonifico mancante ha la richiesta al cedente con scadenza futura (5 gg lavorativi)');
+  const storeFest = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, spedizioni: fileFinto, clock: () => Date.UTC(2026, 11, 18, 12) });
+  const pFest = storeFest.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova festivita', annoCredito: 2026 });
+  const rigaFest = storeFest.valuta(pFest.pratica).rimedioProposto.find((r) => r.codice === 'sb-bonifici');
+  ok(rigaFest && rigaFest.scadenza === '2026-12-28', 'crediti scadenze: 5 giorni lavorativi salta Natale e weekend (18/12 -> 28/12)');
 
   /* P2 controlli: multiutenza no con documenti condominiali -> anomalia. */
   const pMul = storeCr.creaPratica({ tenant: 't1', azienda: 'Rossi S.r.l.', tipologia: 'superbonus110', etichetta: 'Prova multiutenza incoerente', sottotipologia: 'ecobonus', annoCredito: 2023, multiutenza: false, immobile: {} });
   storeCr.aggiornaPratica(pMul.pratica.id, 't1', { importi: { snRiconosciuto: 50000, prezzoRichiesto: 40000 } });
   storeCr.associaFile(pMul.pratica.id, 't1', 'sb-millesimali', { spedizioneId: 'sp1', fileId: 'f2' });
+  storeCr.associaFile(pMul.pratica.id, 't1', 'sb-visura-pre', { spedizioneId: 'sp1', fileId: 'd-vis-pre' });
   const repMul = await storeCr.reportPdf(pMul.pratica.id, 't1');
   const txtMul = await testoPdfProva(repMul.pdf);
   ok(/Multiutenza dichiarata/.test(txtMul) && /documenti condominiali/.test(txtMul),

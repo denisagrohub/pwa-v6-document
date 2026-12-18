@@ -1655,12 +1655,12 @@
     }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
       .then(function (r) {
         if (!r.ok) throw new Error(r.d.error || 'Report non riuscito');
-        stato('📄 Report generato: lo scarico…');
-        scaricaReport(p.id, p.codice);
+        stato(r.d.listaRichiesta ? '📋 Lista di richiesta documenti generata (non certificata): la scarico…' : '📄 Report generato: lo scarico…');
+        scaricaReport(p.id, p.codice, r.d.listaRichiesta === true);
         return carica();
       }).catch(gestisci);
   }
-  function scaricaReport(id, codice) {
+  function scaricaReport(id, codice, listaRichiesta) {
     richiedi('/api/app/gestione/crediti/' + encodeURIComponent(id) + '/report')
       .then(function (res) {
         if (!res.ok) throw new Error('Download non riuscito');
@@ -1668,7 +1668,7 @@
       }).then(function (blob) {
         var a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'report-' + (codice || 'credito') + '.pdf';
+        a.download = (listaRichiesta ? 'lista-richiedi-documenti-' : 'report-') + (codice || 'credito') + '.pdf';
         document.body.appendChild(a);
         a.click();
         a.remove();

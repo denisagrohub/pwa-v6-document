@@ -4523,7 +4523,10 @@ const creditiStore = crediti.createCreditiStore({
   spedizioni: spedizioniStore,
   /* Marca temporale RFC 3161 del report di due diligence (P1.2): la stessa
    * TSA di V6 Sign; senza marca il report non esce. */
-  tsa: (bytes) => tsa.richiediTimestamp(bytes, null, configurazioneTsa())
+  tsa: async (bytes) => {
+    const r = await tsa.richiediTimestamp(bytes, null, configurazioneTsa());
+    return r && r.ok ? Object.assign({}, r, { qualificata: tsa.qualificata(configurazioneTsa()) }) : r;
+  }
 });
 function salvaCrediti() {
   persist.salvaJsonAtomico('v6-sign-crediti.json', creditiStore.serialize());
@@ -5468,6 +5471,9 @@ async function generaReportCredito(id) {
    * mancanti non bloccano piu' l'emissione: il report esce come bozza
    * non valutabile (l'A3 documentale evidenzia comunque le mancanze). */
   if (esito.errore) return { ok: false, error: esito.errore };
+  if (esito.listaRichiesta) {
+    return { ok: true, listaRichiesta: true, pratica: creditiStore.listaPratiche(null).find((p) => p.id === id) || null, reportPdf: esito.pdf.toString('base64') };
+  }
   const lotto = await registraDepositoLotto({
     tenant: recOp.tenant,
     azienda: recOp.azienda,
@@ -5773,6 +5779,7 @@ async function analizzaCedente(tenant, opzioni) {
    * appena compilati in automatico. */
   analisi.report = [];
   for (const p of creditiStore.listaPratiche(null).filter((x) => x.tenant === tenant)) {
+    if (!creditiStore.valuta(p).presenzaDettaglio.con) continue;
     const g = await generaReportCredito(p.id);
     if (g.ok && g.cid) analisi.report.push({ id: p.id, codice: p.codice, reportCid: g.cid });
   }
@@ -5787,7 +5794,7 @@ async function handleGestioneCreditoReport(req, res, id) {
     if (!soloOperatore(req, res)) return;
     const g = await generaReportCredito(id);
     if (!g.ok) return sendJson(res, g.error === 'Pratica non trovata' ? 404 : 400, { ok: false, error: g.error });
-    return sendJson(res, 200, { ok: true, pratica: g.pratica, reportCid: g.cid || null, reportPdf: g.reportPdf || null });
+    return sendJson(res, 200, { ok: true, pratica: g.pratica, reportCid: g.cid || null, listaRichiesta: g.listaRichiesta === true, reportPdf: g.reportPdf || null });
   }
   const operatore = !isTenant(req);
   const rec = creditiStore.mio(id, operatore ? null : t.tenant);
@@ -5795,7 +5802,7 @@ async function handleGestioneCreditoReport(req, res, id) {
   const pdf = await creditiStore.reportPdf(id, operatore ? null : t.tenant);
   if (!pdf) return sendJson(res, 404, { ok: false, error: 'Report non disponibile' });
   if (pdf.errore) return sendJson(res, 400, { ok: false, error: pdf.errore });
-  return sendPdf(res, pdf.pdf, 'report-' + rec.codice + '.pdf');
+  return sendPdf(res, pdf.pdf, (pdf.listaRichiesta ? 'lista-richiedi-documenti-' : 'report-') + rec.codice + '.pdf');
 }
 
 async function handleGestioneCreditoElimina(req, res, id) {
