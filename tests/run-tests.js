@@ -3301,6 +3301,18 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(asMars && asMars.pratica === pMars.pratica.codice,
     'crediti instradamento: «condominio» generico non pareggia col cantiere Montegrappa, il file di Marsilio resta a Marsilio');
 
+  /* «APE INIZ»: la APE iniziale (anche in due scansioni) non riempie la
+   * voce APE post (caso reale Sartor: «APE INIZ + LIBR CALDAIA/Scan 1-2.pdf»). */
+  const pSartor = storeCr.creaPratica({ tenant: 't1', tipologia: 'superbonus110', etichetta: 'Cantiere Sartor', sottotipologia: 'ecobonus', annoCredito: 2024 });
+  ok(pSartor.ok, 'crediti matching: pratica Sartor creata');
+  const anApeIniz = storeCr.proponiAnalisi('t1', [
+    { spedizioneId: 'sp1', spedizioneNome: 'dataroom.rar', fileId: 'd-vis-pre', nome: 'Cessione Deste Denis/e) SARTOR/Documenti comuni/10 - LEGGE 311/ape/APE INIZ + LIBR CALDAIA/Ape compr Sartor Via Pasubio/Scan 1.pdf', sha256: '7'.repeat(64) },
+    { spedizioneId: 'sp1', spedizioneNome: 'dataroom.rar', fileId: 'd-vis-post', nome: 'Cessione Deste Denis/e) SARTOR/Documenti comuni/10 - LEGGE 311/ape/APE INIZ + LIBR CALDAIA/Ape compr Sartor Via Pasubio/Scan 2.pdf', sha256: '8'.repeat(64) }
+  ]);
+  ok(anApeIniz.analisi.associazioni.some((a) => a.voce === 'sb-ape-ante' && a.pratica === pSartor.pratica.codice)
+    && !anApeIniz.analisi.associazioni.some((a) => a.voce === 'sb-ape-post'),
+    'crediti matching: la seconda scansione della APE INIZIALE non riempie la voce APE post');
+
   /* Dedup SHA-256: la stessa fattura arrivata in due cartelle duplicate non
    * entra due volte nella stessa voce (anche con fileId diversi); una
    * fattura diversa (sha diverso) passa comunque, la voce e' multipla. */
