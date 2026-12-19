@@ -3582,7 +3582,7 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
 /* ---------- 39d. V6crediti fase 2: client OCR e verifica del testo ---------- */
 
 console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
-(async () => {
+const ocrDocAsync = (async () => {
   const vd = require(path.join(ROOT, 'server', 'app-verifica-doc.js'));
   ok(vd.trovaDate('depositata il 12/03/2026 e rinnovata il 2025-01-04').length === 2,
     'verifica doc: date riconosciute nei formati italiano e ISO');
@@ -3633,48 +3633,91 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
   ok(o3.ok === false && /Formato/.test(o3.error),
     'verifica doc: formato non supportato rifiutato senza chiamate di rete');
 
-  let paddleFileOk = false;
-  const chainPaddle = vd.creaClientOcrChain({
-    paddle: { client: { parseDocument: async (req) => {
-      paddleFileOk = fs.readFileSync(req.filePath, 'utf8') === '%PDF-paddle';
-      return { pages: [{ markdownText: 'testo paddle' }, { markdownText: 'seconda pagina' }] };
-    } } },
+  const chainLocale = vd.creaClientOcrChain({
+    locale: { client: { ocrDocumento: async () => ({ ok: true, testo: 'testo locale', pagine: 2 }) } },
     apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'mistral' }] })
   });
-  const op = await chainPaddle.ocrDocumento('visura.pdf', Buffer.from('%PDF-paddle'));
-  ok(op.ok === true && op.provider === 'paddle' && op.fallback === false && op.testo === 'testo paddle\nseconda pagina' && op.pagine === 2 && paddleFileOk,
-    'verifica doc: PaddleOCR legge il file temporaneo e ha precedenza sul fallback');
+  const ol = await chainLocale.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(ol.ok === true && ol.provider === 'tesseract' && ol.fallback === false && ol.testo === 'testo locale' && ol.pagine === 2,
+    'verifica doc: Tesseract locale ha precedenza sul fallback Mistral');
+  await chainLocale.chiudi();
 
   const chainVuoto = vd.creaClientOcrChain({
-    paddle: { client: { parseDocument: async () => ({ pages: [{ markdownText: '   ' }] }) } },
+    locale: { client: { ocrDocumento: async () => ({ ok: false, error: 'testo vuoto' }) } },
     apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'testo mistral' }] })
   });
   const ov = await chainVuoto.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
   ok(ov.ok === true && ov.provider === 'mistral' && ov.fallback === true && ov.testo === 'testo mistral',
-    'verifica doc: testo PaddleOCR vuoto attiva il fallback Mistral');
+    'verifica doc: testo locale vuoto attiva il fallback Mistral');
+  await chainVuoto.chiudi();
 
   const chainErrore = vd.creaClientOcrChain({
-    paddle: { client: { parseDocument: async () => { throw new Error('indisponibile'); } } },
+    locale: { client: { ocrDocumento: async () => { throw new Error('locale indisponibile'); } } },
     apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'fallback errore' }] })
   });
   const oe = await chainErrore.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
   ok(oe.ok === true && oe.provider === 'mistral' && oe.fallback === true && oe.testo === 'fallback errore',
-    'verifica doc: errore PaddleOCR attiva il fallback Mistral');
+    'verifica doc: errore Tesseract locale attiva il fallback Mistral');
+  await chainErrore.chiudi();
 
   const chainFallito = vd.creaClientOcrChain({
-    paddle: { client: { parseDocument: async () => { throw new Error('indisponibile'); } } },
+    locale: { client: { ocrDocumento: async () => ({ ok: false, error: 'locale irreparabile' }) } },
     apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ message: 'quota esaurita' }, 429)
   });
   const of = await chainFallito.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
-  ok(of.ok === false && of.errori.length === 2 && of.errori[0].provider === 'paddle' && of.errori[1].provider === 'mistral',
+  ok(of.ok === false && of.errori.length === 2 && of.errori[0].provider === 'tesseract' && of.errori[1].provider === 'mistral',
     'verifica doc: entrambi i provider falliti restituiscono gli errori senza lanciare');
+  await chainFallito.chiudi();
 
-  const chainSoloPaddle = vd.creaClientOcrChain({
-    paddle: { client: { parseDocument: async () => ({ pages: [{ markdownText: 'solo paddle' }] }) } }
+  const chainSoloLocale = vd.creaClientOcrChain({
+    locale: { client: { ocrDocumento: async () => ({ ok: true, testo: 'solo locale', pagine: 1 }) } }
   });
-  const osp = await chainSoloPaddle.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
-  ok(chainSoloPaddle.attiva() && osp.ok === true && osp.provider === 'paddle' && osp.fallback === false,
-    'verifica doc: PaddleOCR funziona anche senza chiave Mistral');
+  const osl = await chainSoloLocale.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(chainSoloLocale.attiva() && osl.ok === true && osl.provider === 'tesseract' && osl.fallback === false,
+    'verifica doc: OCR locale funziona senza chiave Mistral');
+  await chainSoloLocale.chiudi();
+
+  const canvasMod = (() => {
+    try { return require(path.join(ROOT, 'server', 'node_modules', '@napi-rs', 'canvas')); } catch (_) { return null; }
+  })();
+  ok(!!canvasMod, 'verifica doc: renderer canvas locale disponibile per i PDF scannerizzati');
+  if (canvasMod) {
+    const fontPath = path.join(ROOT, 'server', 'node_modules', 'pdfjs-dist', 'standard_fonts', 'LiberationSans-Regular.ttf');
+    if (canvasMod.GlobalFonts && typeof canvasMod.GlobalFonts.registerFromPath === 'function') {
+      canvasMod.GlobalFonts.registerFromPath(fontPath, 'Liberation Sans');
+    } else {
+      try { canvasMod.registerFont(fontPath, { family: 'Liberation Sans' }); } catch (_) { canvasMod.registerFont(fontPath, 'Liberation Sans'); }
+    }
+    const canvas = canvasMod.createCanvas(1400, 500);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'black';
+    ctx.font = '42px "Liberation Sans"';
+    ctx.fillText('VISURA CAMERALE ROSSI COSTRUZIONI SRL', 40, 150);
+    ctx.fillText('depositata il 12/03/2099 - P.IVA 01234567890', 40, 250);
+    const png = canvas.toBuffer('image/png');
+    const { PDFDocument } = require(path.join(ROOT, 'server', 'node_modules', 'pdf-lib'));
+    const pdf = await PDFDocument.create();
+    const pagina = pdf.addPage([1400, 500]);
+    const immagine = await pdf.embedPng(png);
+    pagina.drawImage(immagine, { x: 0, y: 0, width: 1400, height: 500 });
+    const pdfBytes = Buffer.from(await pdf.save());
+    const localeReale = vd.creaClientTesseractOcr({ lingua: 'ita', idleMs: 1000 });
+    let imgOcr;
+    let pdfOcr;
+    try {
+      imgOcr = await localeReale.ocrDocumento('prova.png', png);
+      pdfOcr = await localeReale.ocrDocumento('prova.pdf', pdfBytes);
+    } finally {
+      await localeReale.chiudi();
+    }
+    ok(imgOcr.ok === true && imgOcr.provider === 'tesseract' && /VISURA CAMERALE/.test(imgOcr.testo) && /12\/03\/2099/.test(imgOcr.testo),
+      'verifica doc: Tesseract locale legge un’immagine senza chiave o token');
+    ok(pdfOcr.ok === true && pdfOcr.provider === 'tesseract' && pdfOcr.metodo === 'ocr-pdf'
+      && /VISURA CAMERALE/.test(pdfOcr.testo) && /12\/03\/2099/.test(pdfOcr.testo),
+    'verifica doc: PDF scannerizzato viene rasterizzato e letto senza chiave');
+  }
 
   /* Proxy: la richiesta https parte dentro il tunnel CONNECT al proxy. */
   let tunnel = null;
@@ -5231,7 +5274,7 @@ const certificatoAsync = (async () => {
   }
 })();
 
-Promise.all([t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync, cassettoPdfAsync]).then(() => {
+Promise.all([ocrDocAsync, t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync, cassettoPdfAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

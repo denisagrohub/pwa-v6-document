@@ -5349,14 +5349,6 @@ async function handleGestioneCreditiImpostazioni(req, res) {
       salvaImpostazioniSistema();
       audit.append('operatore', 'crediti-ocr-chiave', { azione: k ? 'salvata' : 'rimossa' });
     }
-    if (payload && payload.paddleChiave !== undefined) {
-      const k = String(payload.paddleChiave || '').trim();
-      if (k && k.length < 16) return sendJson(res, 400, { ok: false, error: 'Il token PaddleOCR non sembra valido (troppo corto)' });
-      if (k) impostazioniSistema.paddleOcrChiave = k;
-      else delete impostazioniSistema.paddleOcrChiave;
-      salvaImpostazioniSistema();
-      audit.append('operatore', 'crediti-ocr-paddle-chiave', { azione: k ? 'salvata' : 'rimossa' });
-    }
     return sendJson(res, 200, { ok: true, ocr: sistemaOcrStato() });
   }
   return sendJson(res, 200, { ok: true, ocr: sistemaOcrStato() });
@@ -5514,7 +5506,7 @@ async function leggiFileDecifrato(spedId, fileId, tenant, byteMax) {
 
 /* Analisi automatica dei documenti del cedente: propone le associazioni
  * (KYC + checklist), prepara le bozze di report delle sue pratiche e, se
- * l'OCR e' configurato (PaddleOCR o Mistral), verifica il contenuto dei documenti
+ * l'OCR e' configurato (Tesseract.js locale o Mistral), verifica il contenuto dei documenti
  * appena collegati: ragione sociale, date reali per le scadenze. */
 const OCR_DOC_MAX = 6;
 /* Limite di documenti ambigui classificati col contenuto (OCR) per analisi:
@@ -6566,21 +6558,17 @@ let impostazioniSistema = persist.leggiJson(SISTEMA_FILE) || {};
 if (typeof impostazioniSistema !== 'object' || Array.isArray(impostazioniSistema) || !impostazioniSistema) impostazioniSistema = {};
 function salvaImpostazioniSistema() { persist.salvaJsonAtomico(SISTEMA_FILE, impostazioniSistema); }
 
-/* Chiave OCR per la verifica del contenuto (V6crediti): quella salvata dalle
- * impostazioni della console (impostazioniSistema.ocrChiave, mai restituita
- * via API) precede la variabile d'ambiente MISTRAL_API_KEY, cosi' si attiva
- * o si ruota dalla console senza toccare il deploy. V6_CREDITI_OCR=off la
- * disattiva del tutto. */
+/* OCR V6crediti: Tesseract.js locale e' attivo di default senza chiave;
+ * Mistral resta un fallback facoltativo, con chiave salvata in console o
+ * MISTRAL_API_KEY. V6_CREDITI_OCR=off disattiva tutto, V6_OCR_LOCAL=off
+ * disattiva solo il provider locale. */
 function chiaveOcr() {
   const base = verificaDoc.sceglieFonte(impostazioniSistema.ocrChiave, process.env.MISTRAL_API_KEY, process.env.V6_CREDITI_OCR === 'off');
   const off = base.off;
-  const paddleSalvata = String(impostazioniSistema.paddleOcrChiave || '').trim();
-  const paddleAmbiente = String(process.env.PADDLEOCR_ACCESS_TOKEN || '').trim();
   return Object.assign(base, {
-    paddleToken: off ? '' : paddleSalvata || paddleAmbiente,
-    paddleFonte: off ? null : paddleSalvata ? 'dashboard' : paddleAmbiente ? 'ambiente' : null,
-    paddleBaseUrl: off ? '' : String(process.env.PADDLEOCR_BASE_URL || '').trim(),
-    paddleModello: off ? '' : String(process.env.PADDLEOCR_MODEL || verificaDoc.PADDLE_MODEL_DEFAULT)
+    localeAttiva: !off && process.env.V6_OCR_LOCAL !== 'off',
+    lingua: String(process.env.V6_OCR_LANG || verificaDoc.LINGUA_DEFAULT).trim() || verificaDoc.LINGUA_DEFAULT,
+    paginePdfMax: Number(process.env.V6_OCR_PDF_PAGES_MAX) || verificaDoc.PDF_PAGINE_MAX_DEFAULT
   });
 }
 function clientOcrConfigurato() {
@@ -6589,24 +6577,20 @@ function clientOcrConfigurato() {
     apiKey: c.chiave,
     endpoint: process.env.V6_OCR_ENDPOINT,
     modello: process.env.V6_OCR_MODEL,
-    paddle: c.paddleToken ? {
-      token: c.paddleToken,
-      baseUrl: c.paddleBaseUrl,
-      modello: c.paddleModello
-    } : false
+    locale: c.localeAttiva ? { lingua: c.lingua, pagineMax: c.paginePdfMax } : false
   });
 }
 function sistemaOcrStato() {
   const c = chiaveOcr();
-  const paddle = !!c.paddleToken;
+  const locale = c.localeAttiva;
   return {
-    attiva: !!(c.chiave || paddle),
-    fonte: c.fonte || c.paddleFonte || null,
+    attiva: locale || !!c.chiave,
+    fonte: c.fonte,
     mistralFonte: c.fonte,
     off: c.off,
-    provider: paddle ? 'paddle' : c.chiave ? 'mistral' : null,
-    fallback: paddle && c.chiave ? 'mistral' : null,
-    paddle: { configurato: paddle, fonte: c.paddleFonte, modello: paddle ? c.paddleModello : null },
+    provider: locale ? 'tesseract' : c.chiave ? 'mistral' : null,
+    fallback: locale && c.chiave ? 'mistral' : null,
+    locale: {attiva: locale, lingua: locale ? c.lingua : null},
     pagine: Number(impostazioniSistema.ocrPagine) || 0,
     modello: process.env.V6_OCR_MODEL || verificaDoc.MODELLO_DEFAULT
   };

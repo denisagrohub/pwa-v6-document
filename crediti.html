@@ -121,17 +121,12 @@
     <div class="intestazione">
       <h2>⚙️ Impostazioni</h2>
     </div>
-    <p class="vuoto">Verifica del contenuto dei documenti con PaddleOCR e, se il testo non è leggibile, fallback su Mistral OCR: la ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. I token si salvano qui e hanno la precedenza su quelli d'ambiente: non vengono mai mostrati né restituiti dal server.</p>
+    <p class="vuoto">Verifica del contenuto dei documenti con Tesseract.js in locale, senza chiave o token; se configurato, Mistral OCR resta il fallback per i testi non leggibili. La ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. La chiave Mistral facoltativa si salva qui e non viene mai mostrata né restituita dal server.</p>
     <div class="riga" id="ocr-stato">
       <div class="principale"><strong>🧾 Verifica contenuti (OCR)</strong><span class="dettaglio" id="ocr-dettaglio">…</span></div>
     </div>
     <div class="modulo">
-      <label>Token PaddleOCR (nuovo) <input type="password" id="ocr-paddle-chiave" placeholder="token AI Studio" autocomplete="off"></label>
-      <button class="btn mini" id="ocr-paddle-salva" type="button">💾 Salva token</button>
-      <button class="btn mini ghost" id="ocr-paddle-rimuovi" type="button">Rimuovi</button>
-    </div>
-    <div class="modulo">
-      <label>Chiave Mistral (nuova) <input type="password" id="ocr-chiave" placeholder="sk-…" autocomplete="off"></label>
+      <label>Chiave Mistral facoltativa (fallback) <input type="password" id="ocr-chiave" placeholder="sk-…" autocomplete="off"></label>
       <button class="btn mini" id="ocr-salva" type="button">💾 Salva chiave</button>
       <button class="btn mini ghost" id="ocr-rimuovi" type="button">Rimuovi</button>
     </div>
@@ -331,14 +326,11 @@
     if (!d) return;
     if (!ocr) { d.textContent = 'Stato non disponibile.'; return; }
     if (ocr.off) { d.textContent = 'Verifica disattivata dal server (V6_CREDITI_OCR=off).'; return; }
-    var provider = ocr.provider === 'paddle' ? 'PaddleOCR' : ocr.provider === 'mistral' ? 'Mistral' : 'nessuno';
+    var provider = ocr.provider === 'tesseract' ? 'Tesseract.js locale' : ocr.provider === 'mistral' ? 'Mistral' : 'nessuno';
     var msg = ocr.attiva
       ? 'Attiva · provider principale: ' + provider
-      : 'Non attiva: serve il token PaddleOCR o la chiave Mistral.';
-    if (ocr.paddle && ocr.paddle.configurato) {
-      msg += ' · PaddleOCR ' + (ocr.paddle.fonte === 'dashboard' ? 'salvato qui' : 'da ambiente')
-        + ' · modello ' + (ocr.paddle.modello || 'PaddleOCR-VL-1.6');
-    }
+      : 'Non attiva: attiva il provider locale o configura Mistral.';
+    if (ocr.locale && ocr.locale.attiva) msg += ' · lingua ' + (ocr.locale.lingua || 'ita') + ' · nessuna chiave richiesta';
     if (ocr.fallback) msg += ' · fallback Mistral configurato';
     if (ocr.attiva && (ocr.mistralFonte || (ocr.provider === 'mistral' ? ocr.fonte : null)) === 'ambiente') msg += ' — la chiave Mistral salvata qui avrà la precedenza.';
     msg += ' · ' + (ocr.pagine || 0) + ' pagine processate in totale · modello Mistral ' + (ocr.modello || 'mistral-ocr-latest') + '.';
@@ -353,16 +345,6 @@
   });
   $('ocr-rimuovi').addEventListener('click', function () {
     inviaChiaveOcr({ chiave: '' }, '🗑 Chiave rimossa: se c\u2019è quella d\u2019ambiente, il sistema ripiega su di essa.');
-  });
-  $('ocr-paddle-salva').addEventListener('click', function () {
-    var k = ($('ocr-paddle-chiave').value || '').trim();
-    if (!k) { stato('❌ Incolla il token PaddleOCR (AI Studio).', true); return; }
-    inviaChiaveOcr({ paddleChiave: k }, '✅ Token PaddleOCR salvato: sarà il provider principale.').then(function () {
-      $('ocr-paddle-chiave').value = '';
-    });
-  });
-  $('ocr-paddle-rimuovi').addEventListener('click', function () {
-    inviaChiaveOcr({ paddleChiave: '' }, '🗑 Token PaddleOCR rimosso: se c\u2019è quello d\u2019ambiente, il sistema ripiega su di esso.');
   });
   function inviaChiaveOcr(corpo, msgOk) {
     return richiedi('/api/app/gestione/crediti-impostazioni', {
