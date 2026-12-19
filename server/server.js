@@ -5733,9 +5733,10 @@ async function handleOcrStudio(req, res) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
   if (!buffer.length) return sendJson(res, 400, { ok: false, error: 'File vuoto' });
-  const client = clientOcrConfigurato();
-  if (!client.attiva()) {
-    await Promise.resolve(client.chiudi()).catch(() => {});
+  const locale = url.searchParams.get('modalita') === 'locale';
+  const client = locale ? clientOcrLocale() : clientOcrConfigurato();
+  if (!client || !client.attiva()) {
+    if (client) await Promise.resolve(client.chiudi()).catch(() => {});
     return sendJson(res, 503, { ok: false, error: 'OCR V6 non attivo' });
   }
   try {
@@ -5747,7 +5748,11 @@ async function handleOcrStudio(req, res) {
       pagine: result.pagine,
       pagineTesto: result.pagineTesto || [result.testo],
       provider: result.provider || null,
-      fallback: result.fallback === true
+      fallback: result.fallback === true,
+      modalita: locale ? 'locale' : 'standard',
+      metodo: result.metodo || null,
+      pagineOcr: result.pagineOcr || [],
+      pagineSenzaTesto: (result.pagineTesto || []).map((testo, index) => String(testo || '').trim() ? null : index + 1).filter(Boolean)
     });
   } catch (err) {
     return sendJson(res, 502, { ok: false, error: err.message });
@@ -5812,11 +5817,12 @@ async function handleCoerenzaStudioAvvia(req, res, id) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
   const test = !!(payload && payload.modalita_test);
+  const modalitaLocale = !!(payload && payload.modalita_locale) || process.env.V6_EXTRACTION_MODE === 'locale';
   const autorizzato = !!(payload && payload.autorizzazione_dati_reali) || process.env.V6_ALLOW_REAL_DATA === '1';
   if (!test && !autorizzato) return sendJson(res, 403, { ok: false, error: 'Autorizzazione esplicita obbligatoria per i dati reali oppure modalita_test' });
   try {
     const execution = await chiamiStudio('/v1/workflows/v6-coerenza-documentale/execute', {
-      input: { pratica_id: id, modalita_test: test, autorizzazione_dati_reali: autorizzato },
+      input: { pratica_id: id, modalita_test: test, autorizzazione_dati_reali: autorizzato, modalita_locale: modalitaLocale },
       wait_for_result: false
     });
     const executionId = execution.execution_id || execution.id || execution.executionId;
@@ -5851,6 +5857,48 @@ async function handleCoerenzaStudioApprovazione(req, res, id) {
       input: { esito_id: esitoId, decisione, nota: String(payload.nota || '').slice(0, 2000) }
     });
     audit.append('operatore', 'coerenza-studio-approvata', { id, executionId, esitoId, decisione });
+    return sendJson(res, 200, { ok: true });
+  } catch (err) {
+    return sendJson(res, 502, { ok: false, error: err.message });
+  }
+}
+
+async function handleCoerenzaStudioCampo(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (!creditiStore.mio(id, null)) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const executionId = String(payload && payload.executionId || '').trim();
+  const campoId = String(payload && payload.campoId || '').trim();
+  const decisione = String(payload && payload.decisione || '').trim();
+  if (!executionId || executionId.length > 120 || !/^[a-f0-9]{20}$/.test(campoId) || !['confermato', 'respinto'].includes(decisione)) {
+    return sendJson(res, 400, { ok: false, error: 'executionId, campoId e decisione valido sono obbligatori' });
+  }
+  const registrato = creditiStore.coerenzaStudio(id, null);
+  if (!registrato.ok || registrato.executionId !== executionId) {
+    return sendJson(res, 409, { ok: false, error: 'Execution non associata a questa pratica' });
+  }
+  const campi = registrato.risultato && Array.isArray(registrato.risultato.campi_estratti) ? registrato.risultato.campi_estratti : [];
+  if (!campi.some((campo) => campo && campo.campo_id === campoId)) {
+    return sendJson(res, 409, { ok: false, error: 'Campo non associato a questo risultato' });
+  }
+  try {
+    await chiamiStudio('/v1/workflows/executions/' + encodeURIComponent(executionId) + '/signals', {
+      name: 'conferma_campo',
+      input: {
+        campo_id: campoId,
+        decisione,
+        nota: String(payload.nota || '').slice(0, 2000),
+        operatore: emailAzienda(req) || 'operatore',
+        data: new Date().toISOString()
+      }
+    });
+    audit.append('operatore', 'coerenza-studio-campo-confermato', { id, executionId, campoId, decisione });
     return sendJson(res, 200, { ok: true });
   } catch (err) {
     return sendJson(res, 502, { ok: false, error: err.message });
@@ -7239,6 +7287,11 @@ function clientOcrConfigurato() {
     modello: process.env.V6_OCR_MODEL,
     locale: c.localeAttiva ? { lingua: c.lingua, pagineMax: c.paginePdfMax } : false
   });
+}
+function clientOcrLocale() {
+  const c = chiaveOcr();
+  if (c.off || !c.localeAttiva) return null;
+  return verificaDoc.creaClientTesseractOcr({ lingua: c.lingua, pagineMax: c.paginePdfMax });
 }
 function sistemaOcrStato() {
   const c = chiaveOcr();
@@ -9167,6 +9220,10 @@ const server = http.createServer((req, res) => {
   const credStudioAvvia = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/avvia$/.exec(pathname);
   if (credStudioAvvia && req.method === 'POST') {
     return handleCoerenzaStudioAvvia(req, res, credStudioAvvia[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credStudioCampo = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/campi$/.exec(pathname);
+  if (credStudioCampo && req.method === 'POST') {
+    return handleCoerenzaStudioCampo(req, res, credStudioCampo[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credStudioApprovazione = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/approva$/.exec(pathname);
   if (credStudioApprovazione && req.method === 'POST') {

@@ -34,7 +34,8 @@ node tests/ocr-studio.js
 
 Copiare `.env.example` e impostare i valori nell'ambiente, mai nel repository:
 
-- `MISTRAL_API_KEY`, `MISTRAL_API_URL=https://api.eu.mistral.ai`.
+- `MISTRAL_API_KEY`, `MISTRAL_API_URL=https://api.eu.mistral.ai`: facoltativi in modalità locale.
+- `V6_EXTRACTION_MODE=locale` per l’estrattore locale; `modello` per conservare l’estrazione Mistral dopo l’accordo di trattamento dati.
 - `DEPLOYMENT_NAME=v6-coerenza-documentale` (Workflows SDK v4).
 - `V6_API_URL`, `V6_DOCUMENTI_TOKEN`, `V6_COERENZA_TOKEN`: l’URL deve esporre anche `/api/app/gestione/ocr`; il token di lettura serve per OCR e download, quello di scrittura solo per salvare i risultati.
 - `V6_BATCH_DOCUMENTI=10`, `V6_BATCH_PAGINE=200`.
@@ -44,6 +45,18 @@ Copiare `.env.example` e impostare i valori nell'ambiente, mai nel repository:
 L’OCR prova Mistral e, se fallisce o manca la chiave, usa Tesseract V6 tramite `/api/app/gestione/ocr`. Il file viaggia come body raw con limite di 20 MB; il server V6 deve avere l’OCR locale attivo. La risposta conserva `pagineTesto` per le citazioni pagina per pagina. Il token `V6_COERENZA_TOKEN` non è mai usato come fallback per la lettura.
 
 Senza `modalita_test: true` o `autorizzazione_dati_reali: true`, il workflow si ferma prima di leggere la pratica. Per i test usare soltanto dati sintetici o anonimizzati.
+
+## Modalità locale
+
+In modalità locale il worker non chiama Mistral. Per i PDF usa prima il testo digitale pagina per pagina e attiva Tesseract solo sulle pagine senza testo; le immagini passano direttamente all’OCR V6. Il file raw resta sul server V6, mentre il testo OCR transita nel worker Studio ed è incluso nel risultato JSON. `LocalExtractor` espone la stessa interfaccia di `MistralClient.estrai` e produce candidati con `campo_id`, valore, pagina e frammento.
+
+Sono supportate a regole visure, CIR, ENEA/asseverazioni/SAL, APE e polizze. Contratti, delibere e note di credito generano solo segnali da valutare dall’operatore; gli altri tipi sono segnalati come non supportati, senza valori inventati. L’operatore conferma o respinge ogni candidato dalla pagina Coerenza; solo i campi confermati entrano nei confronti delle regole. Il workflow salva i candidati, ricalcola gli esiti dopo le conferme e poi richiede l’approvazione degli esiti.
+
+Per misurare l’accuratezza su Mason serve un file JSON con `compilato_da`, `data` e l’elenco atteso compilato manualmente dall’operatore; consulta [MASON_ACCURACY.md](MASON_ACCURACY.md). Il comando è:
+
+```bash
+PYTHONPATH=src python3 -m coerenza.accuracy RISULTATO.json ATTESO_OPERATORE.json
+```
 
 ## Deploy
 

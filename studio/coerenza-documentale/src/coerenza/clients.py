@@ -122,13 +122,16 @@ class V6Client:
             path += "?" + urllib.parse.urlencode({"entry": entry})
         return self._request("GET", path, raw=True)
 
-    def ocr(self, nome, contenuto):
+    def ocr(self, nome, contenuto, modalita=None):
         mime = _mime(nome)
         if not mime:
             raise ClientError("OCR V6 supporta solo PDF e immagini")
         if not contenuto or len(contenuto) > 20 * 1024 * 1024:
             raise ClientError("File OCR V6 vuoto o oltre 20 MB")
-        path = "/api/app/gestione/ocr?" + urllib.parse.urlencode({"nome": nome})
+        parametri = {"nome": nome}
+        if modalita:
+            parametri["modalita"] = modalita
+        path = "/api/app/gestione/ocr?" + urllib.parse.urlencode(parametri)
         request = urllib.request.Request(
             self.base_url + path,
             data=contenuto,

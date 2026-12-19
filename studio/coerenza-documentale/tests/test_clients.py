@@ -61,11 +61,12 @@ class ClientTests(unittest.TestCase):
             return Response()
 
         with patch("urllib.request.urlopen", open_request):
-            pages = V6Client("https://v6.invalid", "token").ocr("doc.pdf", b"%PDF-test")
+            pages = V6Client("https://v6.invalid", "token").ocr("doc.pdf", b"%PDF-test", modalita="locale")
         request = captured["request"]
         self.assertEqual(request.data, b"%PDF-test")
         self.assertEqual(request.get_header("Authorization"), "Bearer token")
         self.assertIn("/api/app/gestione/ocr?", request.full_url)
+        self.assertIn("modalita=locale", request.full_url)
         self.assertEqual([page["testo"] for page in pages], ["pagina uno", "pagina due"])
 
     def test_ocr_fallback_uses_v6_when_mistral_fails(self):
