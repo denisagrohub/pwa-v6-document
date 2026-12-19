@@ -12,7 +12,7 @@ Non sono presenti agent autonomi, schedule, trigger o invii al cedente/acquirent
 | --- | --- | --- |
 | Lettura V6 | Pratica, KYC, riferimenti file, SHA-256, voce, entry archivio | API V6 autenticata, dentro l'attività del worker |
 | Download documento | PDF/immagine o payload estratto da `.p7m` | Solo attività worker; non nel payload della workflow execution |
-| OCR | File grezzo | `POST /v1/ocr` su `api.eu.mistral.ai` |
+| OCR | File grezzo | Mistral `POST /v1/ocr` su `api.eu.mistral.ai`; se fallisce o manca la chiave, fallback Tesseract V6 tramite endpoint servizio autenticato `/api/app/gestione/ocr` |
 | Estrazione campi, oltre OCR | Markdown delle pagine OCR, note libere, nome/tipo/voce documento e contesto richiesto | `POST /v1/chat/completions` sullo stesso endpoint EU |
 | Confronti | Campi normalizzati di tutti i batch | Codice nel worker, nessuna decisione del modello |
 | Risultato | JSON degli esiti, fonti, controlli non eseguibili e bozza report | API V6 autenticata; approvato poi dall'operatore con signal |
@@ -24,6 +24,10 @@ Il modello di estrazione **non riceve** PDF/immagini grezzi, base64 dei document
 - Il parser DER estrae il payload PDF dai `.p7m` CAdES e lo invia all'OCR. L'estrazione non equivale a validazione crittografica della firma: `verifica_firma` resta `non_eseguita` e il motivo è riportato tra i controlli non eseguibili.
 - Se il `.p7m` non contiene un PDF leggibile, il risultato indica il motivo e non inventa campi.
 - ZIP/RAR vengono riutilizzati dalla estrazione V6 esistente, fino a 3 livelli e con i limiti V6 di voci/byte decompressi. Gli entry arrivano come riferimenti con `entry`; non vengono inviati come archivio al modello.
+
+## Fallback OCR V6
+
+Il worker prova Mistral OCR e, in caso di chiave mancante o errore, chiama `/api/app/gestione/ocr` sul server V6 con token `V6_DOCUMENTI_TOKEN`. L’endpoint accetta solo PDF/immagini raw fino a 20 MB e restituisce `testo` e `pagineTesto`; il token `V6_COERENZA_TOKEN` resta esclusiva per la scrittura dei risultati. Il server V6 deve avere Tesseract locale attivo (`V6_CREDITI_OCR` non `off`, `V6_OCR_LOCAL` non `off`). Il fallback non cambia l’estrazione dei campi: anche quella richiede un modello Mistral valido o una revisione manuale. Quando il fallback V6 riesce, il costo OCR Mistral non viene generato.
 
 ## Catalogo delle 17 regole
 
@@ -66,7 +70,7 @@ I test inclusi usano dati anonimizzati. I documenti reali non vengono usati senz
 | --- | --- | --- |
 | Documenti originali V6/Drive | Storage corrente V6; regione non documentata nel repository | Retention storage V6 da verificare e documentare prima dei dati reali |
 | Worker managed Studio | Mistral Cloud `nl-north-1`, Paesi Bassi | Input/activity/result della execution secondo i limiti Studio |
-| OCR e estrazione campi | Endpoint EU `api.eu.mistral.ai` | ZDR per endpoint stateless se richiesto e attivo; Files API non usato |
+| OCR e estrazione campi | Mistral endpoint EU; fallback Tesseract nel server V6 | ZDR per endpoint stateless Mistral se richiesto e attivo; Files API non usato. Nel fallback il file raw resta nel perimetro V6 |
 | Execution Studio | Studio | Retention dichiarata di 30 giorni; cifratura payload configurabile |
 | Trace/observability | Studio, separatamente dalle execution | Possono essere conservati anche con ZDR; redaction o disattivazione المطلوبة |
 | Risultato JSON e audit V6 | Persistenza V6 | Retention da definire; il risultato può contenere valori e note con dati personali |

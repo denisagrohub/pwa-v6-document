@@ -201,7 +201,7 @@ def _r04(regola, oss):
     spese = [o for o in oss if o.get("campo") == "spesa_beneficiario"]
     basi = [o for o in oss if o.get("campo") == "base_ripartizione"]
     if not spese:
-        return [], [_non_eseguito(regola, "nessuna spesa per beneficiary estratta")]
+        return [], [_non_eseguito(regola, "nessuna spesa attribuita a beneficiari estratta")]
     if not basi:
         return [_esito(regola, "segnalazione", "Spesa attribuita a beneficiari senza base di ripartizione allegata.", [_fonte(o) for o in spese])], []
     return _conflitti_generici(regola, oss)

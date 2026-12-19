@@ -122,6 +122,33 @@ class V6Client:
             path += "?" + urllib.parse.urlencode({"entry": entry})
         return self._request("GET", path, raw=True)
 
+    def ocr(self, nome, contenuto):
+        mime = _mime(nome)
+        if not mime:
+            raise ClientError("OCR V6 supporta solo PDF e immagini")
+        if not contenuto or len(contenuto) > 20 * 1024 * 1024:
+            raise ClientError("File OCR V6 vuoto o oltre 20 MB")
+        path = "/api/app/gestione/ocr?" + urllib.parse.urlencode({"nome": nome})
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=contenuto,
+            method="POST",
+            headers={"Authorization": "Bearer " + self.token, "Content-Type": mime, "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                risultato = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise ClientError(f"V6 OCR HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise ClientError("V6 OCR non raggiungibile") from exc
+        if not risultato.get("ok"):
+            raise ClientError(str(risultato.get("error") or "OCR V6 non riuscito"))
+        pagine = risultato.get("pagineTesto")
+        if not isinstance(pagine, list) or not pagine:
+            pagine = [risultato.get("testo", "")]
+        return [{"numero": index + 1, "testo": str(testo or "")} for index, testo in enumerate(pagine)]
+
     def materiale_pratica(self, pratica_id, scarica=True):
         pratica = self.pratica(pratica_id)
         scheda = self.kyc(pratica.get("tenant"))
@@ -187,10 +214,10 @@ class MistralClient:
         self.modello_ocr = modello_ocr or os.environ.get("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
         self.modello_estrazione = modello_estrazione or os.environ.get("MISTRAL_EXTRACTION_MODEL", "mistral-small-4-0-26-03")
         self.timeout = timeout
-        if not self.api_key:
-            raise ClientError("MISTRAL_API_KEY mancante")
 
     def _post(self, path, payload):
+        if not self.api_key:
+            raise ClientError("MISTRAL_API_KEY mancante")
         request = urllib.request.Request(
             self.base_url + path,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -250,3 +277,15 @@ class MistralClient:
             return json.loads(contenuto or "{}")
         except json.JSONDecodeError as exc:
             raise ClientError("Il modello non ha restituito JSON valido") from exc
+
+
+def ocr_con_fallback(mistral, v6, nome, contenuto):
+    try:
+        return mistral.ocr(nome, contenuto)
+    except Exception as errore_mistral:
+        try:
+            return v6.ocr(nome, contenuto)
+        except Exception as errore_v6:
+            raise ClientError(
+                f"OCR Mistral non riuscito ({errore_mistral}); fallback V6 non riuscito ({errore_v6})"
+            ) from errore_v6

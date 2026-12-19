@@ -246,7 +246,7 @@ function creaClientOcr(opzioni) {
     const pagine = Array.isArray(out.pages) ? out.pages : [];
     const testo = pagine.map((p) => p && p.markdown).filter(Boolean).join('\n');
     if (!testo.trim()) return { ok: false, error: 'OCR senza testo riconosciuto' };
-    return { ok: true, testo, pagine: pagine.length };
+    return { ok: true, testo, pagine: pagine.length, pagineTesto: pagine.map((p) => String((p && p.markdown) || '')) };
   }
 
   return { ocrDocumento, attiva: () => !!apiKey };
@@ -299,17 +299,19 @@ async function testoPdfDiretto(buffer, maxPagine) {
     pdf = await task.promise;
     if (pdf.numPages > maxPagine) throw new Error('PDF oltre il limite di ' + maxPagine + ' pagine');
     const parti = [];
+    const pagineTesto = [];
     let conTesto = 0;
     for (let i = 1; i <= pdf.numPages; i++) {
       const pagina = await pdf.getPage(i);
       const contenuto = await pagina.getTextContent();
       const testo = contenuto.items.map((it) => String(it.str || '') + (it.hasEOL ? '\n' : ' ')).join('').trim();
+      pagineTesto.push(testo);
       if (testo) {
         conTesto++;
         parti.push(testo);
       }
     }
-    return { testo: parti.join('\n'), pagine: pdf.numPages, tutteConTesto: conTesto === pdf.numPages };
+    return { testo: parti.join('\n'), pagine: pdf.numPages, pagineTesto, tutteConTesto: conTesto === pdf.numPages };
   } finally {
     await chiudiPdf(pdf, task);
   }
@@ -330,6 +332,7 @@ async function ocrPdfScansionato(buffer, maxPagine, worker) {
     pdf = await task.promise;
     if (pdf.numPages > maxPagine) throw new Error('PDF oltre il limite di ' + maxPagine + ' pagine');
     const parti = [];
+    const pagineTesto = [];
     for (let i = 1; i <= pdf.numPages; i++) {
       const pagina = await pdf.getPage(i);
       const viewport = pagina.getViewport({ scale: 2 });
@@ -338,6 +341,7 @@ async function ocrPdfScansionato(buffer, maxPagine, worker) {
         await pagina.render({ canvasContext: pair.context, viewport }).promise;
         const result = await worker.recognize(pair.canvas.toBuffer('image/png'));
         const testo = result && result.data ? String(result.data.text || '') : '';
+        pagineTesto.push(testo.trim());
         if (testo.trim()) parti.push(testo.trim());
       } finally {
         factory.destroy(pair);
@@ -346,7 +350,7 @@ async function ocrPdfScansionato(buffer, maxPagine, worker) {
         }
       }
     }
-    return { testo: parti.join('\n'), pagine: pdf.numPages };
+    return { testo: parti.join('\n'), pagine: pdf.numPages, pagineTesto };
   } finally {
     await chiudiPdf(pdf, task);
   }
@@ -433,18 +437,18 @@ function creaClientTesseractOcr(opzioni) {
         let diretto = null;
         try { diretto = await testoPdfDiretto(buffer, pagineMax); } catch (_) { void 0; }
         if (diretto && diretto.tutteConTesto && diretto.testo.trim()) {
-          return { ok: true, testo: diretto.testo, pagine: diretto.pagine, provider: 'tesseract', metodo: 'testo-pdf' };
+          return { ok: true, testo: diretto.testo, pagine: diretto.pagine, pagineTesto: diretto.pagineTesto, provider: 'tesseract', metodo: 'testo-pdf' };
         }
         const risultato = await conWorker((worker) => ocrPdfScansionato(buffer, pagineMax, worker));
         if (!risultato.testo.trim()) return { ok: false, error: 'Tesseract senza testo riconosciuto', provider: 'tesseract' };
-        return { ok: true, testo: risultato.testo, pagine: risultato.pagine, provider: 'tesseract', metodo: 'ocr-pdf' };
+        return { ok: true, testo: risultato.testo, pagine: risultato.pagine, pagineTesto: risultato.pagineTesto, provider: 'tesseract', metodo: 'ocr-pdf' };
       }
       const testo = await conWorker(async (worker) => {
         const result = await worker.recognize(buffer);
         return result && result.data ? String(result.data.text || '') : '';
       });
       if (!testo.trim()) return { ok: false, error: 'Tesseract senza testo riconosciuto', provider: 'tesseract' };
-      return { ok: true, testo, pagine: 1, provider: 'tesseract', metodo: 'immagine' };
+      return { ok: true, testo, pagine: 1, pagineTesto: [testo], provider: 'tesseract', metodo: 'immagine' };
     } catch (err) {
       return { ok: false, error: 'Tesseract: ' + (err.message || 'non disponibile'), provider: 'tesseract' };
     }

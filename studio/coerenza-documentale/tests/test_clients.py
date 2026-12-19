@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from coerenza.clients import MistralClient, V6Client, _tipo_da_voce
+from coerenza.clients import ClientError, MistralClient, V6Client, _tipo_da_voce, ocr_con_fallback
 
 
 class ClientTests(unittest.TestCase):
@@ -41,6 +42,57 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(captured["payload"]["document"]["type"], "document_url")
         self.assertTrue(captured["payload"]["document"]["document_url"].startswith("data:application/pdf;base64,"))
         self.assertEqual(pagine[0]["testo"], "testo pagina")
+
+    def test_v6_ocr_uses_raw_body_and_preserves_pages(self):
+        captured = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"ok":true,"testo":"pagina uno pagina due","pagineTesto":["pagina uno","pagina due"]}'
+
+        def open_request(request, timeout):
+            captured["request"] = request
+            return Response()
+
+        with patch("urllib.request.urlopen", open_request):
+            pages = V6Client("https://v6.invalid", "token").ocr("doc.pdf", b"%PDF-test")
+        request = captured["request"]
+        self.assertEqual(request.data, b"%PDF-test")
+        self.assertEqual(request.get_header("Authorization"), "Bearer token")
+        self.assertIn("/api/app/gestione/ocr?", request.full_url)
+        self.assertEqual([page["testo"] for page in pages], ["pagina uno", "pagina due"])
+
+    def test_ocr_fallback_uses_v6_when_mistral_fails(self):
+        class Mistral:
+            def ocr(self, nome, contenuto):
+                raise ClientError("401")
+
+        class V6:
+            def __init__(self):
+                self.called = False
+
+            def ocr(self, nome, contenuto):
+                self.called = True
+                return [{"numero": 1, "testo": "testo locale"}]
+
+        v6 = V6()
+        pages = ocr_con_fallback(Mistral(), v6, "doc.pdf", b"%PDF-test")
+        self.assertTrue(v6.called)
+        self.assertEqual(pages[0]["testo"], "testo locale")
+
+    def test_ocr_fallback_works_without_mistral_key(self):
+        class V6:
+            def ocr(self, nome, contenuto):
+                return [{"numero": 1, "testo": "locale senza chiave"}]
+
+        pages = ocr_con_fallback(MistralClient(api_key=""), V6(), "doc.pdf", b"%PDF-test")
+        self.assertEqual(pages[0]["testo"], "locale senza chiave")
 
     def test_v6_references_do_not_download_files(self):
         class FakeV6(V6Client):

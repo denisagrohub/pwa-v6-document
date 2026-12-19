@@ -5429,6 +5429,59 @@ function serviceCoerenzaOk(req, res) {
   return true;
 }
 
+function serviceOcrOk(req, res) {
+  const atteso = String(process.env.V6_DOCUMENTI_TOKEN || '');
+  if (!atteso) {
+    sendJson(res, 503, { ok: false, error: 'OCR servizio non configurato: manca V6_DOCUMENTI_TOKEN' });
+    return false;
+  }
+  const fornito = Buffer.from(bearerToken(req));
+  const chiave = Buffer.from(atteso);
+  if (fornito.length !== chiave.length || !crypto.timingSafeEqual(fornito, chiave)) {
+    sendJson(res, 401, { ok: false, error: 'Token OCR servizio non valido' });
+    return false;
+  }
+  return true;
+}
+
+async function handleOcrStudio(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Metodo non consentito' });
+  if (!serviceOcrOk(req, res)) return;
+  const url = new URL(req.url, 'http://x');
+  const nome = String(url.searchParams.get('nome') || '').trim();
+  if (!nome || nome.length > 1000 || !verificaDoc.mimeDocumento(nome)) {
+    return sendJson(res, 400, { ok: false, error: 'Nome file PDF o immagine non valido' });
+  }
+  let buffer;
+  try {
+    buffer = await readBufferBody(req, 20 * 1024 * 1024);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!buffer.length) return sendJson(res, 400, { ok: false, error: 'File vuoto' });
+  const client = clientOcrConfigurato();
+  if (!client.attiva()) {
+    await Promise.resolve(client.chiudi()).catch(() => {});
+    return sendJson(res, 503, { ok: false, error: 'OCR V6 non attivo' });
+  }
+  try {
+    const result = await client.ocrDocumento(nome, buffer);
+    if (!result.ok) return sendJson(res, 422, { ok: false, error: result.error || 'OCR non riuscito' });
+    return sendJson(res, 200, {
+      ok: true,
+      testo: result.testo,
+      pagine: result.pagine,
+      pagineTesto: result.pagineTesto || [result.testo],
+      provider: result.provider || null,
+      fallback: result.fallback === true
+    });
+  } catch (err) {
+    return sendJson(res, 502, { ok: false, error: err.message });
+  } finally {
+    await Promise.resolve(client.chiudi()).catch(() => {});
+  }
+}
+
 async function chiamiStudio(path, body) {
   const chiave = String(process.env.MISTRAL_API_KEY || '');
   if (!chiave) throw new Error('MISTRAL_API_KEY non configurata');
@@ -8596,6 +8649,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti-riconferma' && req.method === 'POST') {
     return handleGestioneRiconferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/ocr' && req.method === 'POST') {
+    return handleOcrStudio(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credStudioAvvia = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/avvia$/.exec(pathname);
   if (credStudioAvvia && req.method === 'POST') {

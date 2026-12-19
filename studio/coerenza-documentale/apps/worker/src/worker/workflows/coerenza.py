@@ -4,15 +4,19 @@ from datetime import timedelta
 
 import mistralai.workflows as workflows
 
-from coerenza.clients import MistralClient, V6Client
+from coerenza.clients import MistralClient, V6Client, ocr_con_fallback
 from coerenza.pipeline import applica_decisioni, autorizza_dati, elaborare
 
 
 def _v6(scrittura=False):
-    token = os.environ.get("V6_COERENZA_TOKEN" if scrittura else "V6_DOCUMENTI_TOKEN", "")
+    variabile = "V6_COERENZA_TOKEN" if scrittura else "V6_DOCUMENTI_TOKEN"
+    token = os.environ.get(variabile, "")
     if not token:
-        token = os.environ.get("V6_DOCUMENTI_TOKEN", "")
-    return V6Client(os.environ["V6_API_URL"], token)
+        raise RuntimeError(f"{variabile} mancante")
+    base_url = os.environ.get("V6_API_URL", "")
+    if not base_url:
+        raise RuntimeError("V6_API_URL mancante")
+    return V6Client(base_url, token)
 
 
 def _mistral():
@@ -27,15 +31,16 @@ async def carica_riferimenti(input: dict) -> dict:
 
 @workflows.activity(name="v6_elabora_documenti")
 async def elabora_documenti(input: dict) -> dict:
+    v6 = _v6()
     pratica = input.get("riferimenti")
     if not pratica:
-        pratica = _v6().materiale_pratica(input["pratica_id"], scarica=False)
-    pratica = _v6().completa_riferimenti(pratica)
+        pratica = v6.materiale_pratica(input["pratica_id"], scarica=False)
+    pratica = v6.completa_riferimenti(pratica)
     mistral = _mistral()
     return elaborare(
         pratica,
         mistral,
-        ocr_callback=lambda contenuto, nome: mistral.ocr(nome, contenuto),
+        ocr_callback=lambda contenuto, nome: ocr_con_fallback(mistral, v6, nome, contenuto),
         max_documenti=int(os.environ.get("V6_BATCH_DOCUMENTI", "10")),
         max_pagine=int(os.environ.get("V6_BATCH_PAGINE", "200")),
     )
