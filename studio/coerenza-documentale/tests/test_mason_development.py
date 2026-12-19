@@ -8,8 +8,8 @@ ATTESE_MASON = [
 ]
 
 
-class MasonHoldoutTests(unittest.TestCase):
-    def test_mason_holdout_recall_false_alarms_and_citations(self):
+class MasonDevelopmentTests(unittest.TestCase):
+    def test_mason_development_recall_false_alarms_and_citations(self):
         pratica = {
             "pratica_id": "VC-2026-0007-anonimizzato",
             "documenti": [

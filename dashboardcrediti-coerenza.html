@@ -48,7 +48,12 @@
       <button class="btn ghost" id="aggiorna" type="button">↻ Aggiorna risultato</button>
     </div>
     <label class="check"><input type="checkbox" id="autorizza"> Autorizzo il trattamento dei dati reali della pratica per questo workflow</label>
+    <label class="check"><input type="checkbox" id="modalita-locale" checked> Modalità locale: testo digitale prima, OCR solo se manca, campi da confermare</label>
     <div class="kpi" id="kpi"></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Campi da confermare</h2><span class="dettaglio">Valore, pagina e frammento sono verificati dall’operatore</span></div>
+    <div id="lista-campi" class="sezione"></div>
   </section>
   <section class="sezione">
     <div class="intestazione"><h2>Esiti da validare</h2><span class="dettaglio" id="execution"></span></div>
@@ -136,6 +141,33 @@
       stato('');
     }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
   }
+  function campiInAttesa() {
+    var dati = risultato && risultato.risultato;
+    return dati ? (dati.campi_estratti || []).filter(function (c) {
+      return c.richiede_conferma && c.stato_conferma === 'in_attesa';
+    }) : [];
+  }
+  function renderCampi() {
+    var dati = risultato && risultato.risultato;
+    if (!dati) {
+      $('lista-campi').innerHTML = '<p class="vuoto">Avvia il controllo per vedere i campi da confermare.</p>';
+      return;
+    }
+    var campi = (dati.campi_estratti || []).filter(function (c) { return c.richiede_conferma; });
+    $('lista-campi').innerHTML = campi.map(function (c) {
+      var html = '<article class="esito" data-campo-id="' + esc(c.campo_id) + '"><h3>' + esc(c.campo + ' · ' + c.documento) + '</h3>' +
+        '<p><strong>Valore:</strong> ' + esc(c.valore) + '</p>' +
+        '<p><strong>Pagina:</strong> ' + esc(c.pagina == null ? 'non disponibile' : c.pagina) + '</p>' +
+        '<p><strong>Frammento:</strong> «' + esc(c.frammento || 'non disponibile') + '»</p>' +
+        '<p>Stato: ' + esc(c.stato_conferma) + (c.confermato_da ? ' · ' + esc(c.confermato_da) : '') + '</p>';
+      if (!TENANT && c.stato_conferma === 'in_attesa') {
+        html += '<div class="azioni-esito"><label>Nota <input data-nota-campo placeholder="Facoltativa"></label>' +
+          '<button class="btn" type="button" data-campo-decisione="confermato">✓ Conferma valore, pagina e frammento</button>' +
+          '<button class="btn ghost" type="button" data-campo-decisione="respinto">✕ Respingi</button></div>';
+      }
+      return html + '</article>';
+    }).join('') || '<p class="vuoto">Nessun campo richiede conferma in questa modalità.</p>';
+  }
   function renderFonti(fonti) {
     return '<div class="fonti">' + (fonti || []).map(function (f) {
       return '<div class="fonte"><strong>' + esc(f.documento) + '</strong> · pagina ' + esc(f.pagina == null ? 'non disponibile' : f.pagina) +
@@ -152,10 +184,12 @@
       var html = '<article class="esito" data-id="' + esc(e.id) + '"><h3 class="' + esc(e.esito) + '">' + esc(e.regola + ' · ' + e.nome + ' · ' + e.esito) + '</h3>' +
         '<p>' + esc(e.descrizione) + '</p>' + renderFonti(e.fonti) +
         '<p>Stato: ' + esc(e.stato) + (e.nota_operatore ? ' · nota: ' + esc(e.nota_operatore) : '') + '</p>';
-      if (!TENANT && e.stato === 'in_attesa_validazione') {
+      if (!TENANT && e.stato === 'in_attesa_validazione' && !campiInAttesa().length) {
         html += '<div class="azioni-esito"><label>Nota <input data-nota placeholder="Facoltativa"></label>' +
           '<button class="btn" type="button" data-decisione="approvata">✓ Approva</button>' +
           '<button class="btn ghost" type="button" data-decisione="respinta">✕ Respingi</button></div>';
+      } else if (!TENANT && e.stato === 'in_attesa_validazione' && campiInAttesa().length) {
+        html += '<p class="motivo">Conferma prima i campi in attesa; gli esiti si ricalcolano dopo.</p>';
       }
       return html + '</article>';
     }).join('') || '<p class="vuoto">Nessun esito automatico: controlla i controlli non eseguibili qui sotto.</p>';
@@ -169,7 +203,8 @@
   function render() {
     var dati = risultato && risultato.risultato;
     $('execution').textContent = executionId() ? 'Execution ' + executionId() : '';
-    $('kpi').innerHTML = dati ? '<span>' + (dati.anomalie || []).length + ' anomalie</span><span>' + (dati.segnalazioni || []).length + ' segnalazioni</span><span>' + (dati.da_verificare || []).length + ' da verificare</span><span>' + (dati.controlli_non_eseguibili || []).length + ' controlli non eseguibili</span>' : '';
+    $('kpi').innerHTML = dati ? '<span>' + (dati.anomalie || []).length + ' anomalie</span><span>' + (dati.segnalazioni || []).length + ' segnalazioni</span><span>' + (dati.segnalazioni_operatore || []).length + ' segnali operatore</span><span>' + (dati.da_verificare || []).length + ' da verificare</span><span>' + campiInAttesa().length + ' campi in attesa</span><span>' + (dati.controlli_non_eseguibili || []).length + ' controlli non eseguibili</span>' : '';
+    renderCampi();
     renderEsiti();
     renderNonEseguibili();
   }
@@ -178,10 +213,23 @@
   $('avvia').addEventListener('click', function () {
     if (!selezionata()) return stato('Scegli una pratica', true);
     $('avvia').disabled = true;
-    post('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio/avvia', { autorizzazione_dati_reali: $('autorizza').checked }).then(function (d) {
+    post('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio/avvia', { autorizzazione_dati_reali: $('autorizza').checked, modalita_locale: $('modalita-locale').checked }).then(function (d) {
       stato('✅ Workflow avviato: ' + d.executionId);
       return caricaRisultato();
     }).catch(function (err) { stato('❌ ' + err.message, true); }).then(function () { $('avvia').disabled = false; });
+  });
+  $('lista-campi').addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-campo-decisione]');
+    if (!b) return;
+    var card = b.closest('[data-campo-id]');
+    var nota = card.querySelector('[data-nota-campo]') ? card.querySelector('[data-nota-campo]').value : '';
+    b.disabled = true;
+    post('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio/campi', {
+      executionId: executionId(), campoId: card.getAttribute('data-campo-id'), decisione: b.getAttribute('data-campo-decisione'), nota: nota
+    }).then(function () {
+      stato('✅ Conferma inviata; il workflow ricalcola i controlli.');
+      setTimeout(caricaRisultato, 1500);
+    }).catch(function (err) { b.disabled = false; stato('❌ ' + err.message, true); });
   });
   $('lista-esiti').addEventListener('click', function (ev) {
     var b = ev.target.closest('[data-decisione]');

@@ -24,6 +24,35 @@ const { creaClientTesseractOcr } = require('../server/app-verifica-doc.js');
   } finally {
     await client.chiudi();
   }
+  const misto = await PDFDocument.create();
+  const fontMisto = await misto.embedFont(StandardFonts.Helvetica);
+  const paginaDigitale = misto.addPage([300, 144]);
+  paginaDigitale.drawText('Pagina digitale', { x: 20, y: 100, size: 14, font: fontMisto, color: rgb(0, 0, 0) });
+  misto.addPage([300, 144]);
+  const byteMisto = await misto.save();
+  let ocrChiamate = 0;
+  const clientLocale = creaClientTesseractOcr({
+    lingua: 'ita',
+    pagineMax: 5,
+    createWorker: async () => ({
+      recognize: async () => {
+        ocrChiamate++;
+        return { data: { text: 'Pagina due OCR' } };
+      },
+      terminate: async () => {}
+    })
+  });
+  try {
+    const result = await clientLocale.ocrDocumento('misto.pdf', byteMisto);
+    assert.strictEqual(result.ok, true, result.error);
+    assert.strictEqual(result.metodo, 'testo-digitale-ocr-pagine');
+    assert.deepStrictEqual(result.pagineOcr, [2]);
+    assert.strictEqual(ocrChiamate, 1);
+    assert.match(result.pagineTesto[0], /Pagina digitale/);
+    assert.match(result.pagineTesto[1], /Pagina due OCR/);
+  } finally {
+    await clientLocale.chiudi();
+  }
 })().catch((error) => {
   console.error(error.stack || error);
   process.exitCode = 1;
