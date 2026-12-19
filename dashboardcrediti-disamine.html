@@ -1,0 +1,126 @@
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Disamine</title>
+<meta name="description" content="Coda delle disamine V6crediti con avanzamento persistente.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/dashboardcrediti-pages.css">
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Disamine</span></div>
+  <div class="azioni">
+    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
+    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche</a>
+    <a class="btn ghost" href="/dashboardcrediti/validazione">Da validare</a>
+    <a class="btn ghost" href="/dashboardcrediti/impostazioni">Impostazioni</a>
+    <button class="btn ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+<main>
+  <div class="hero">
+    <div><h1>Disamine in coda</h1><p class="sotto">Avvia l’analisi dei documenti senza bloccare la pagina. Puoi chiudere il dettaglio: il job continua e riprende anche dopo un riavvio del server.</p></div>
+    <span class="badge neutro" id="ruolo">Operatore V6</span>
+  </div>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+  <section class="sezione">
+    <div class="intestazione"><h2>Nuova disamina</h2><span class="dettaglio">Analisi incrementale di default</span></div>
+    <div class="modulo">
+      <label>Cedente <select id="job-tenant"></select></label>
+      <label>Pratica (facoltativa) <select id="job-pratica"><option value="">Tutto il cedente</option></select></label>
+      <label class="check"><input type="checkbox" id="job-tutto"> Rianalisi completa</label>
+      <button class="btn" id="job-avvia" type="button">▶ Avvia disamina</button>
+    </div>
+  </section>
+  <section class="sezione" id="dettaglio-sezione" hidden>
+    <div class="intestazione"><h2 id="dettaglio-titolo">Dettaglio job</h2><button class="btn ghost" id="dettaglio-chiudi" type="button">Chiudi dettaglio</button></div>
+    <div id="dettaglio-corpo"></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Job persistenti</h2><span class="dettaglio" id="job-count">—</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Job</th><th>Cedente</th><th>Stato</th><th>Avanzamento</th><th>Fase</th><th>Azione</th></tr></thead><tbody id="lista-job"></tbody></table></div>
+    <p class="vuoto" id="vuoto-job" hidden>Nessuna disamina avviata.</p>
+  </section>
+</main>
+<footer>V6crediti · disamine asincrone · <a href="/verifica">Verifica certificati</a></footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token', RUOLO_KEY = 'v6-sign-ruolo';
+  var cedenti = [], pratiche = [], jobs = [], selected = null, timer = null;
+  function $(id) { return document.getElementById(id); }
+  function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruolo(t) {
+    try { var p = t.split('.'); if (p.length !== 2) return ''; var d = JSON.parse(atob(p[0].replace(/-/g, '+').replace(/_/g, '/'))); return d && typeof d.sub === 'string' && d.sub ? 'azienda' : 'operatore'; } catch (_) { return ''; }
+  }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function stato(msg, err) { var e = $('stato'); e.textContent = msg || ''; e.hidden = !msg; e.classList.toggle('err', !!err); }
+  function cancella() { try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(RUOLO_KEY); localStorage.removeItem('v6-sign-email'); } catch (_) {} }
+  function richiedi(path, opts) {
+    opts = opts || {}; opts.headers = Object.assign({ Authorization: 'Bearer ' + token() }, opts.headers || {});
+    return fetch(path, opts).then(function (res) { if (res.status === 401) { cancella(); location.replace('/myv6sign'); throw new Error('sessione scaduta'); } return res; });
+  }
+  async function json(res) { var d = await res.json().catch(function () { return {}; }); if (!res.ok) throw new Error(d.error || 'Richiesta non riuscita'); return d; }
+  async function get(path) { return json(await richiedi(path)); }
+  async function post(path, body) { return json(await richiedi(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })); }
+  function fmt(v) { if (!v) return '—'; var d = new Date(v); return isNaN(d.getTime()) ? String(v) : d.toLocaleString('it-IT'); }
+  function nomeTenant(t) { var c = cedenti.find(function (x) { return x.tenant === t; }); return c ? (c.azienda || c.email || c.tenant) : t; }
+  function renderSelect() {
+    var old = $('job-tenant').value;
+    $('job-tenant').innerHTML = '<option value="">Scegli…</option>' + cedenti.map(function (c) { return '<option value="' + esc(c.tenant) + '">' + esc(c.azienda || c.email || c.tenant) + '</option>'; }).join('');
+    if (old && cedenti.some(function (c) { return c.tenant === old; })) $('job-tenant').value = old;
+    var tenant = $('job-tenant').value, oldP = $('job-pratica').value;
+    var elenco = pratiche.filter(function (p) { return !tenant || p.tenant === tenant; });
+    $('job-pratica').innerHTML = '<option value="">Tutto il cedente</option>' + elenco.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.codice + ' · ' + p.etichetta) + '</option>'; }).join('');
+    if (oldP && elenco.some(function (p) { return p.id === oldP; })) $('job-pratica').value = oldP;
+  }
+  function renderJobs() {
+    $('job-count').textContent = jobs.length + ' job';
+    $('vuoto-job').hidden = !!jobs.length;
+    $('lista-job').innerHTML = jobs.map(function (j) {
+      return '<tr><td><strong>' + esc(j.id.slice(0, 10)) + '</strong><span class="sub">' + esc(fmt(j.createdAt)) + '</span></td><td>' + esc(nomeTenant(j.tenant)) + '</td><td>' + esc(j.stato) + '</td><td><progress max="100" value="' + esc(j.avanzamento || 0) + '"></progress><span class="sub">' + esc(j.avanzamento || 0) + '%</span></td><td>' + esc(j.faseCorrente || '—') + '<span class="sub">' + esc(j.dettaglio || '') + '</span></td><td><button class="btn ghost" data-job="' + esc(j.id) + '" type="button">Apri</button></td></tr>';
+    }).join('');
+    $('lista-job').querySelectorAll('[data-job]').forEach(function (b) { b.addEventListener('click', function () { apri(b.getAttribute('data-job')); }); });
+  }
+  function renderDettaglio() {
+    if (!selected) { $('dettaglio-sezione').hidden = true; return; }
+    $('dettaglio-sezione').hidden = false;
+    $('dettaglio-titolo').textContent = 'Job ' + selected.id.slice(0, 10) + ' · ' + selected.stato;
+    $('dettaglio-corpo').innerHTML = '<p><progress max="100" value="' + esc(selected.avanzamento || 0) + '"></progress> <strong>' + esc(selected.avanzamento || 0) + '%</strong></p><p class="dettaglio">' + esc(selected.dettaglio || selected.error || '') + '</p><ol>' + (selected.passi || []).map(function (p) { return '<li>' + esc(p.etichetta) + ' — ' + esc(p.stato) + '</li>'; }).join('') + '</ol><p class="dettaglio">Creato ' + esc(fmt(selected.createdAt)) + ' · aggiornato ' + esc(fmt(selected.aggiornataAt)) + '</p>';
+  }
+  async function apri(id) {
+    var d = await get('/api/app/gestione/crediti-disamine/' + encodeURIComponent(id)); selected = d.job; renderDettaglio(); programma();
+  }
+  function programma() {
+    if (timer) clearTimeout(timer); timer = null;
+    if (!selected || !['in_coda', 'in_lavorazione'].includes(selected.stato)) return;
+    timer = setTimeout(async function () { try { var d = await get('/api/app/gestione/crediti-disamine/' + encodeURIComponent(selected.id)); selected = d.job; renderDettaglio(); renderJobs(); programma(); } catch (_) {} }, 1500);
+  }
+  async function carica() {
+    try {
+      var r = await Promise.all([get('/api/app/gestione/crediti-cedenti'), get('/api/app/gestione/crediti'), get('/api/app/gestione/crediti-disamine')]);
+      cedenti = r[0].cedenti || []; pratiche = r[1].registro || r[1].miei || []; jobs = r[2].jobs || [];
+      renderSelect(); renderJobs(); if (selected) { var updated = jobs.find(function (j) { return j.id === selected.id; }); if (updated) { selected = updated; renderDettaglio(); } }
+      stato('');
+    } catch (e) { if (e.message !== 'sessione scaduta') stato(e.message, true); }
+  }
+  $('job-tenant').addEventListener('change', renderSelect);
+  $('job-avvia').addEventListener('click', async function () {
+    try {
+      var tenant = $('job-tenant').value; if (!tenant) throw new Error('Scegli il cedente.');
+      var d = await post('/api/app/gestione/crediti-disamine', { tenant: tenant, praticaId: $('job-pratica').value || null, tutto: $('job-tutto').checked, origine: 'dashboard' });
+      selected = d.job; renderDettaglio(); await carica(); stato('✅ Disamina in coda: puoi chiudere questa pagina.'); programma();
+    } catch (e) { stato(e.message, true); }
+  });
+  $('dettaglio-chiudi').addEventListener('click', function () { selected = null; if (timer) clearTimeout(timer); timer = null; renderDettaglio(); });
+  $('esci').addEventListener('click', function () { cancella(); location.href = '/myv6sign'; });
+  var t = token(), r = ruolo(t);
+  if (!t || !r) { cancella(); location.replace('/myv6sign'); return; }
+  if (r === 'azienda') { location.replace('/dashboardcrediti'); return; }
+  carica(); setInterval(carica, 5000);
+})();
+</script>
+</body>
+</html>

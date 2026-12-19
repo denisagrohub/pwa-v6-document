@@ -14,6 +14,8 @@
   <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Pratiche e dataroom</span></div>
   <div class="azioni">
     <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
+    <a class="btn ghost operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="btn ghost operatore-only" href="/dashboardcrediti/validazione">Da validare</a>
     <a class="btn ghost operatore-only" id="link-impostazioni" href="/dashboardcrediti/impostazioni">Impostazioni</a>
     <button class="btn ghost" id="esci" type="button">Esci</button>
   </div>
@@ -305,10 +307,10 @@
   async function chiudiDataroom() {
     var s = selezionata();
     if (!s) throw new Error('Seleziona prima un dataroom aperto.');
-    stato('⏳ Chiusura, hash, marca temporale e analisi…');
-    var d = await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/chiudi', {});
+    stato('⏳ Chiusura, hash e marca temporale… la disamina parte in background.');
+    var d = await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/chiudi?asincrono=1', {});
     await carica();
-    stato('✅ Dataroom chiuso' + (d.spedizione && d.spedizione.cid ? ' · ' + d.spedizione.cid : '') + '. La disamina è pronta per la revisione.');
+    stato('✅ Dataroom chiuso' + (d.spedizione && d.spedizione.cid ? ' · ' + d.spedizione.cid : '') + '. Disamina in coda: apri la pagina Disamine per seguirla.');
   }
 
   $('pratica-cedente').addEventListener('change', mostraNuovaAziendaPratica);
