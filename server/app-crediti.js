@@ -1037,6 +1037,8 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       reportCid: p.reportCid,
       reportHash: p.reportHash,
       reportAt: p.reportAt,
+      coerenzaStudioExecutionId: p.coerenzaStudioExecutionId || null,
+      coerenzaStudioAt: p.coerenzaStudioAt || null,
       createdAt: p.createdAt,
       aggiornataAt: p.aggiornataAt
     };
@@ -2961,6 +2963,30 @@ function logoV6creditiBuf() {
     return true;
   }
 
+  function salvaCoerenzaStudio(id, tenant, risultato) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    if (!risultato || typeof risultato !== 'object' || Array.isArray(risultato)) return { ok: false, error: 'Risultato coerenza non valido' };
+    p.coerenzaStudio = risultato;
+    p.coerenzaStudioAt = now();
+    p.aggiornataAt = now();
+    return { ok: true, pratica: view(p) };
+  }
+
+  function coerenzaStudio(id, tenant) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    return { ok: true, risultato: p.coerenzaStudio || null, executionId: p.coerenzaStudioExecutionId || null, aggiornataAt: p.coerenzaStudioAt || null };
+  }
+
+  function registraCoerenzaStudioExecution(id, tenant, executionId) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    p.coerenzaStudioExecutionId = pulisci(executionId, 120) || null;
+    p.aggiornataAt = now();
+    return { ok: true, executionId: p.coerenzaStudioExecutionId };
+  }
+
   /* Analisi automatica: prende l'elenco dei file delle spedizioni del
    * cedente e collega ciascuno alla voce giusta (KYC prima, poi checklist).
    * Il nome e l'INTERO percorso del file parlano: le cartelle di un archivio
@@ -4249,6 +4275,7 @@ function logoV6creditiBuf() {
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     shaAssociatePratiche, archiviEstratti, segnaArchivioEstratto,
     reportPdf, listaRichiestaDocumentiPdf, registraReport, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
+    salvaCoerenzaStudio, coerenzaStudio, registraCoerenzaStudioExecution,
     serialize, hydrate, stats, leggiZip, leggiArchivio
   };
 }

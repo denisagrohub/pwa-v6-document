@@ -1,0 +1,257 @@
+<html lang="it">
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Coerenza documentale</title>
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/dashboardcrediti-pages.css">
+<style>
+  .kpi { display: flex; flex-wrap: wrap; gap: 8px; }
+  .kpi span { border: 1px solid var(--linea); border-radius: 8px; padding: 7px 10px; color: var(--testo-soft); font-size: 12px; }
+  .esito { border: 1px solid var(--linea); border-radius: 11px; padding: 14px; background: rgba(7,13,26,.45); }
+  .esito h3 { margin-bottom: 7px; }
+  .esito p, .fonte, .motivo { color: var(--testo-soft); font-size: 12.5px; line-height: 1.5; }
+  .fonti { display: grid; gap: 6px; margin: 10px 0; }
+  .fonte { border-left: 2px solid var(--oro); padding-left: 9px; }
+  .azioni-esito { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 10px; }
+  .azioni-esito label { flex: 1 1 240px; }
+  .anomalia { color: #ff8b8b; }
+  .segnalazione { color: #e6b45c; }
+  .da_verificare { color: var(--testo-soft); }
+</style>
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Coerenza documentale</span></div>
+  <div class="azioni">
+    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
+    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <button class="btn ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+<main>
+  <div class="hero">
+    <div>
+      <h1>Coerenza documentale</h1>
+      <p class="sotto">Workflow a passaggi fissi: il codice confronta i campi estratti da tutti i batch. L’operatore approva ogni esito.</p>
+    </div>
+    <span class="badge neutro" id="ruolo">Sessione V6</span>
+  </div>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+  <section class="sezione">
+    <div class="intestazione"><h2>Pratica</h2><span class="dettaglio">Nessun documento grezzo viene visualizzato qui</span></div>
+    <div class="modulo">
+      <label>Pratica <select id="pratica"></select></label>
+      <button class="btn" id="avvia" type="button">▶ Avvia controllo di coerenza</button>
+      <button class="btn ghost" id="aggiorna" type="button">↻ Aggiorna risultato</button>
+    </div>
+    <label class="check"><input type="checkbox" id="autorizza"> Autorizzo il trattamento dei dati reali della pratica per questo workflow</label>
+    <label class="check"><input type="checkbox" id="modalita-locale" checked> Modalità locale: testo digitale prima, OCR solo se manca, campi da confermare</label>
+    <div class="kpi" id="kpi"></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Campi da confermare</h2><span class="dettaglio">Valore, pagina e frammento sono verificati dall’operatore</span></div>
+    <div id="lista-campi" class="sezione"></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Esiti da validare</h2><span class="dettaglio" id="execution"></span></div>
+    <div id="lista-esiti" class="sezione"></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Controlli non eseguibili</h2><span class="dettaglio">Motivo sempre esplicito</span></div>
+    <div id="non-eseguibili"></div>
+  </section>
+</main>
+<footer>V6crediti · segnala, non certifica la conformità fiscale</footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_KEY = 'v6-sign-ruolo';
+  var TENANT = false;
+  var pratiche = [];
+  var risultato = null;
+
+  function $(id) { return document.getElementById(id); }
+  function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruolo(t) {
+    try {
+      var parti = t.split('.');
+      if (parti.length !== 2) return '';
+      var payload = parti[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (payload.length % 4) payload += '=';
+      var dati = JSON.parse(atob(payload));
+      return dati && typeof dati.sub === 'string' && dati.sub ? 'azienda' : 'operatore';
+    } catch (_) { return ''; }
+  }
+  function cancella() {
+    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(RUOLO_KEY); localStorage.removeItem('v6-sign-email'); } catch (_) { return; }
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function stato(msg, err) {
+    var el = $('stato');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+    el.classList.toggle('err', !!err);
+  }
+  function richiedi(percorso, opzioni) {
+    var opts = opzioni || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + token() }, opts.headers || {});
+    return fetch(percorso, opts).then(function (res) {
+      if (res.status === 401) { cancella(); location.replace('/myv6sign'); throw new Error('sessione scaduta'); }
+      return res;
+    });
+  }
+  function jsonOk(res) {
+    return res.json().catch(function () { return {}; }).then(function (d) {
+      if (!res.ok) throw new Error(d.error || 'Richiesta non riuscita (' + res.status + ')');
+      return d;
+    });
+  }
+  function post(percorso, corpo) {
+    return richiedi(percorso, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo || {}) }).then(jsonOk);
+  }
+  function selezionata() { return $('pratica').value; }
+  function executionId() {
+    if (risultato && risultato.executionId) return risultato.executionId;
+    var pratica = pratiche.find(function (p) { return p.id === selezionata(); });
+    return pratica && pratica.coerenzaStudioExecutionId ? pratica.coerenzaStudioExecutionId : '';
+  }
+  function caricaPratiche() {
+    return richiedi('/api/app/gestione/crediti').then(jsonOk).then(function (d) {
+      pratiche = TENANT ? (d.miei || []) : (d.registro || []);
+      $('pratica').innerHTML = '<option value="">Scegli una pratica…</option>' + pratiche.map(function (p) {
+        return '<option value="' + esc(p.id) + '">' + esc(p.codice + ' · ' + (p.etichetta || p.azienda)) + '</option>';
+      }).join('');
+      if (pratiche.length === 1) { $('pratica').value = pratiche[0].id; return caricaRisultato(); }
+    });
+  }
+  function caricaRisultato() {
+    if (!selezionata()) { risultato = null; render(); return Promise.resolve(); }
+    stato('⏳ Carico il risultato…');
+    return richiedi('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio').then(jsonOk).then(function (d) {
+      risultato = d;
+      render();
+      stato('');
+    }).catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+  }
+  function campiInAttesa() {
+    var dati = risultato && risultato.risultato;
+    return dati ? (dati.campi_estratti || []).filter(function (c) {
+      return c.richiede_conferma && c.stato_conferma === 'in_attesa';
+    }) : [];
+  }
+  function renderCampi() {
+    var dati = risultato && risultato.risultato;
+    if (!dati) {
+      $('lista-campi').innerHTML = '<p class="vuoto">Avvia il controllo per vedere i campi da confermare.</p>';
+      return;
+    }
+    var campi = (dati.campi_estratti || []).filter(function (c) { return c.richiede_conferma; });
+    $('lista-campi').innerHTML = campi.map(function (c) {
+      var html = '<article class="esito" data-campo-id="' + esc(c.campo_id) + '"><h3>' + esc(c.campo + ' · ' + c.documento) + '</h3>' +
+        '<p><strong>Valore:</strong> ' + esc(c.valore) + '</p>' +
+        '<p><strong>Pagina:</strong> ' + esc(c.pagina == null ? 'non disponibile' : c.pagina) + '</p>' +
+        '<p><strong>Frammento:</strong> «' + esc(c.frammento || 'non disponibile') + '»</p>' +
+        '<p>Stato: ' + esc(c.stato_conferma) + (c.confermato_da ? ' · ' + esc(c.confermato_da) : '') + '</p>';
+      if (!TENANT && c.stato_conferma === 'in_attesa') {
+        html += '<div class="azioni-esito"><label>Nota <input data-nota-campo placeholder="Facoltativa"></label>' +
+          '<button class="btn" type="button" data-campo-decisione="confermato">✓ Conferma valore, pagina e frammento</button>' +
+          '<button class="btn ghost" type="button" data-campo-decisione="respinto">✕ Respingi</button></div>';
+      }
+      return html + '</article>';
+    }).join('') || '<p class="vuoto">Nessun campo richiede conferma in questa modalità.</p>';
+  }
+  function renderFonti(fonti) {
+    return '<div class="fonti">' + (fonti || []).map(function (f) {
+      return '<div class="fonte"><strong>' + esc(f.documento) + '</strong> · pagina ' + esc(f.pagina == null ? 'non disponibile' : f.pagina) +
+        '<br>' + esc(f.campo) + ': ' + esc(f.valore) + '</div>';
+    }).join('') + '</div>';
+  }
+  function renderEsiti() {
+    if (!risultato || !risultato.risultato) {
+      $('lista-esiti').innerHTML = '<p class="vuoto">Nessun risultato ancora. Avvia il controllo di coerenza per una pratica.</p>';
+      return;
+    }
+    var dati = risultato.risultato;
+    $('lista-esiti').innerHTML = (dati.esiti || []).map(function (e) {
+      var html = '<article class="esito" data-id="' + esc(e.id) + '"><h3 class="' + esc(e.esito) + '">' + esc(e.regola + ' · ' + e.nome + ' · ' + e.esito) + '</h3>' +
+        '<p>' + esc(e.descrizione) + '</p>' + renderFonti(e.fonti) +
+        '<p>Stato: ' + esc(e.stato) + (e.nota_operatore ? ' · nota: ' + esc(e.nota_operatore) : '') + '</p>';
+      if (!TENANT && e.stato === 'in_attesa_validazione' && !campiInAttesa().length) {
+        html += '<div class="azioni-esito"><label>Nota <input data-nota placeholder="Facoltativa"></label>' +
+          '<button class="btn" type="button" data-decisione="approvata">✓ Approva</button>' +
+          '<button class="btn ghost" type="button" data-decisione="respinta">✕ Respingi</button></div>';
+      } else if (!TENANT && e.stato === 'in_attesa_validazione' && campiInAttesa().length) {
+        html += '<p class="motivo">Conferma prima i campi in attesa; gli esiti si ricalcolano dopo.</p>';
+      }
+      return html + '</article>';
+    }).join('') || '<p class="vuoto">Nessun esito automatico: controlla i controlli non eseguibili qui sotto.</p>';
+  }
+  function renderNonEseguibili() {
+    var elenco = risultato && risultato.risultato ? (risultato.risultato.controlli_non_eseguibili || []) : [];
+    $('non-eseguibili').innerHTML = elenco.map(function (c) {
+      return '<p class="motivo"><strong>' + esc(c.regola || c.nome || 'Controllo') + ':</strong> ' + esc(c.motivo) + '</p>';
+    }).join('') || '<p class="vuoto">Nessun controllo non eseguibile.</p>';
+  }
+  function render() {
+    var dati = risultato && risultato.risultato;
+    $('execution').textContent = executionId() ? 'Execution ' + executionId() : '';
+    $('kpi').innerHTML = dati ? '<span>' + (dati.anomalie || []).length + ' anomalie</span><span>' + (dati.segnalazioni || []).length + ' segnalazioni</span><span>' + (dati.segnalazioni_operatore || []).length + ' segnali operatore</span><span>' + (dati.da_verificare || []).length + ' da verificare</span><span>' + campiInAttesa().length + ' campi in attesa</span><span>' + (dati.controlli_non_eseguibili || []).length + ' controlli non eseguibili</span>' : '';
+    renderCampi();
+    renderEsiti();
+    renderNonEseguibili();
+  }
+  $('pratica').addEventListener('change', caricaRisultato);
+  $('aggiorna').addEventListener('click', caricaRisultato);
+  $('avvia').addEventListener('click', function () {
+    if (!selezionata()) return stato('Scegli una pratica', true);
+    $('avvia').disabled = true;
+    post('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio/avvia', { autorizzazione_dati_reali: $('autorizza').checked, modalita_locale: $('modalita-locale').checked }).then(function (d) {
+      stato('✅ Workflow avviato: ' + d.executionId);
+      return caricaRisultato();
+    }).catch(function (err) { stato('❌ ' + err.message, true); }).then(function () { $('avvia').disabled = false; });
+  });
+  $('lista-campi').addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-campo-decisione]');
+    if (!b) return;
+    var card = b.closest('[data-campo-id]');
+    var nota = card.querySelector('[data-nota-campo]') ? card.querySelector('[data-nota-campo]').value : '';
+    b.disabled = true;
+    post('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio/campi', {
+      executionId: executionId(), campoId: card.getAttribute('data-campo-id'), decisione: b.getAttribute('data-campo-decisione'), nota: nota
+    }).then(function () {
+      stato('✅ Conferma inviata; il workflow ricalcola i controlli.');
+      setTimeout(caricaRisultato, 1500);
+    }).catch(function (err) { b.disabled = false; stato('❌ ' + err.message, true); });
+  });
+  $('lista-esiti').addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-decisione]');
+    if (!b) return;
+    var card = b.closest('[data-id]');
+    var nota = card.querySelector('[data-nota]') ? card.querySelector('[data-nota]').value : '';
+    b.disabled = true;
+    post('/api/app/gestione/crediti/' + encodeURIComponent(selezionata()) + '/coerenza-studio/approva', {
+      executionId: executionId(), esitoId: card.getAttribute('data-id'), decisione: b.getAttribute('data-decisione'), nota: nota
+    }).then(function () {
+      stato('✅ Decisione inviata al workflow.');
+      return caricaRisultato();
+    }).catch(function (err) { b.disabled = false; stato('❌ ' + err.message, true); });
+  });
+  $('esci').addEventListener('click', function () { cancella(); location.href = '/myv6sign'; });
+  var avatar = ruolo(token());
+  if (!avatar) { cancella(); location.replace('/myv6sign'); return; }
+  TENANT = avatar === 'azienda';
+  $('ruolo').textContent = TENANT ? 'Azienda · sola lettura' : 'Operatore V6';
+  if (TENANT) { $('avvia').hidden = true; }
+  caricaPratiche().catch(function (err) { if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true); });
+})();
+</script>
+</body>
+</html>

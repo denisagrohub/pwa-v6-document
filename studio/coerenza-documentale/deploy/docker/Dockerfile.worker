@@ -1,0 +1,15 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY studio/coerenza-documentale/pyproject.toml /app/studio/coerenza-documentale/pyproject.toml
+COPY studio/coerenza-documentale/src /app/studio/coerenza-documentale/src
+COPY studio/coerenza-documentale/apps/worker/src /app/apps/worker/src
+
+RUN pip install --no-cache-dir /app/studio/coerenza-documentale
+
+ENV PYTHONPATH=/app/apps/worker/src:/app/studio/coerenza-documentale/src
+ENV DEPLOYMENT_NAME=v6-coerenza-documentale
+ENV OTEL_REDACTION=strict
+
+CMD ["python", "-m", "worker.entrypoints.worker"]

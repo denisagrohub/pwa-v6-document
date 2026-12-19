@@ -5688,6 +5688,223 @@ async function handleGestioneCreditoDettaglio(req, res, id) {
   return sendJson(res, 200, { ok: true, pratica: vista });
 }
 
+function serviceCoerenzaOk(req, res) {
+  const atteso = String(process.env.V6_COERENZA_TOKEN || '');
+  if (!atteso) {
+    sendJson(res, 503, { ok: false, error: 'Worker coerenza non configurato: manca V6_COERENZA_TOKEN' });
+    return false;
+  }
+  const fornito = Buffer.from(bearerToken(req));
+  const chiave = Buffer.from(atteso);
+  if (fornito.length !== chiave.length || !crypto.timingSafeEqual(fornito, chiave)) {
+    sendJson(res, 401, { ok: false, error: 'Token worker coerenza non valido' });
+    return false;
+  }
+  return true;
+}
+
+function serviceOcrOk(req, res) {
+  const atteso = String(process.env.V6_DOCUMENTI_TOKEN || '');
+  if (!atteso) {
+    sendJson(res, 503, { ok: false, error: 'OCR servizio non configurato: manca V6_DOCUMENTI_TOKEN' });
+    return false;
+  }
+  const fornito = Buffer.from(bearerToken(req));
+  const chiave = Buffer.from(atteso);
+  if (fornito.length !== chiave.length || !crypto.timingSafeEqual(fornito, chiave)) {
+    sendJson(res, 401, { ok: false, error: 'Token OCR servizio non valido' });
+    return false;
+  }
+  return true;
+}
+
+async function handleOcrStudio(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Metodo non consentito' });
+  if (!serviceOcrOk(req, res)) return;
+  const url = new URL(req.url, 'http://x');
+  const nome = String(url.searchParams.get('nome') || '').trim();
+  if (!nome || nome.length > 1000 || !verificaDoc.mimeDocumento(nome)) {
+    return sendJson(res, 400, { ok: false, error: 'Nome file PDF o immagine non valido' });
+  }
+  let buffer;
+  try {
+    buffer = await readBufferBody(req, 20 * 1024 * 1024);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  if (!buffer.length) return sendJson(res, 400, { ok: false, error: 'File vuoto' });
+  const locale = url.searchParams.get('modalita') === 'locale';
+  const client = locale ? clientOcrLocale() : clientOcrConfigurato();
+  if (!client || !client.attiva()) {
+    if (client) await Promise.resolve(client.chiudi()).catch(() => {});
+    return sendJson(res, 503, { ok: false, error: 'OCR V6 non attivo' });
+  }
+  try {
+    const result = await client.ocrDocumento(nome, buffer);
+    if (!result.ok) return sendJson(res, 422, { ok: false, error: result.error || 'OCR non riuscito' });
+    return sendJson(res, 200, {
+      ok: true,
+      testo: result.testo,
+      pagine: result.pagine,
+      pagineTesto: result.pagineTesto || [result.testo],
+      provider: result.provider || null,
+      fallback: result.fallback === true,
+      modalita: locale ? 'locale' : 'standard',
+      metodo: result.metodo || null,
+      pagineOcr: result.pagineOcr || [],
+      pagineSenzaTesto: (result.pagineTesto || []).map((testo, index) => String(testo || '').trim() ? null : index + 1).filter(Boolean)
+    });
+  } catch (err) {
+    return sendJson(res, 502, { ok: false, error: err.message });
+  } finally {
+    await Promise.resolve(client.chiudi()).catch(() => {});
+  }
+}
+
+async function chiamiStudio(path, body) {
+  const chiave = String(process.env.MISTRAL_API_KEY || '');
+  if (!chiave) throw new Error('MISTRAL_API_KEY non configurata');
+  const base = String(process.env.MISTRAL_API_URL || 'https://api.eu.mistral.ai').replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 120000);
+  try {
+    const response = await fetch(base + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + chiave, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error('Mistral Studio HTTP ' + response.status);
+    const testo = await response.text();
+    return testo ? JSON.parse(testo) : {};
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function handleCoerenzaStudioRisultato(req, res, id) {
+  if (req.method === 'POST') {
+    if (!serviceCoerenzaOk(req, res)) return;
+    let payload;
+    try {
+      payload = await readJsonBody(req);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+    const risultato = payload && payload.risultato ? payload.risultato : payload;
+    const esito = creditiStore.salvaCoerenzaStudio(id, null, risultato);
+    if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
+    salvaCrediti();
+    audit.append('worker-coerenza', 'coerenza-studio-salvata', { id, schema: risultato && risultato.schema });
+    return sendJson(res, 200, { ok: true });
+  }
+  if (!accessOk(req, res)) return;
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const esito = creditiStore.coerenzaStudio(id, !isTenant(req) ? null : t.tenant);
+  if (!esito.ok) return sendJson(res, 404, { ok: false, error: esito.error });
+  return sendJson(res, 200, { ok: true, ...esito });
+}
+
+async function handleCoerenzaStudioAvvia(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (!creditiStore.mio(id, null)) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const test = !!(payload && payload.modalita_test);
+  const modalitaLocale = !!(payload && payload.modalita_locale) || process.env.V6_EXTRACTION_MODE === 'locale';
+  const autorizzato = !!(payload && payload.autorizzazione_dati_reali) || process.env.V6_ALLOW_REAL_DATA === '1';
+  if (!test && !autorizzato) return sendJson(res, 403, { ok: false, error: 'Autorizzazione esplicita obbligatoria per i dati reali oppure modalita_test' });
+  try {
+    const execution = await chiamiStudio('/v1/workflows/v6-coerenza-documentale/execute', {
+      input: { pratica_id: id, modalita_test: test, autorizzazione_dati_reali: autorizzato, modalita_locale: modalitaLocale },
+      wait_for_result: false
+    });
+    const executionId = execution.execution_id || execution.id || execution.executionId;
+    if (!executionId) throw new Error('Execution ID mancante');
+    creditiStore.registraCoerenzaStudioExecution(id, null, executionId);
+    salvaCrediti();
+    audit.append('operatore', 'coerenza-studio-avviata', { id, executionId });
+    return sendJson(res, 200, { ok: true, executionId, stato: 'avviata' });
+  } catch (err) {
+    return sendJson(res, 502, { ok: false, error: err.message });
+  }
+}
+
+async function handleCoerenzaStudioApprovazione(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const executionId = String(payload && payload.executionId || '').trim();
+  const esitoId = String(payload && payload.esitoId || '').trim();
+  const decisione = String(payload && payload.decisione || '').trim();
+  if (!executionId || !esitoId || !['approvata', 'respinta'].includes(decisione)) {
+    return sendJson(res, 400, { ok: false, error: 'executionId, esitoId e decisione validi sono obbligatori' });
+  }
+  try {
+    await chiamiStudio('/v1/workflows/executions/' + encodeURIComponent(executionId) + '/signals', {
+      name: 'valuta_esito',
+      input: { esito_id: esitoId, decisione, nota: String(payload.nota || '').slice(0, 2000) }
+    });
+    audit.append('operatore', 'coerenza-studio-approvata', { id, executionId, esitoId, decisione });
+    return sendJson(res, 200, { ok: true });
+  } catch (err) {
+    return sendJson(res, 502, { ok: false, error: err.message });
+  }
+}
+
+async function handleCoerenzaStudioCampo(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (!creditiStore.mio(id, null)) return sendJson(res, 404, { ok: false, error: 'Pratica non trovata' });
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message });
+  }
+  const executionId = String(payload && payload.executionId || '').trim();
+  const campoId = String(payload && payload.campoId || '').trim();
+  const decisione = String(payload && payload.decisione || '').trim();
+  if (!executionId || executionId.length > 120 || !/^[a-f0-9]{20}$/.test(campoId) || !['confermato', 'respinto'].includes(decisione)) {
+    return sendJson(res, 400, { ok: false, error: 'executionId, campoId e decisione valido sono obbligatori' });
+  }
+  const registrato = creditiStore.coerenzaStudio(id, null);
+  if (!registrato.ok || registrato.executionId !== executionId) {
+    return sendJson(res, 409, { ok: false, error: 'Execution non associata a questa pratica' });
+  }
+  const campi = registrato.risultato && Array.isArray(registrato.risultato.campi_estratti) ? registrato.risultato.campi_estratti : [];
+  if (!campi.some((campo) => campo && campo.campo_id === campoId)) {
+    return sendJson(res, 409, { ok: false, error: 'Campo non associato a questo risultato' });
+  }
+  try {
+    await chiamiStudio('/v1/workflows/executions/' + encodeURIComponent(executionId) + '/signals', {
+      name: 'conferma_campo',
+      input: {
+        campo_id: campoId,
+        decisione,
+        nota: String(payload.nota || '').slice(0, 2000),
+        operatore: emailAzienda(req) || 'operatore',
+        data: new Date().toISOString()
+      }
+    });
+    audit.append('operatore', 'coerenza-studio-campo-confermato', { id, executionId, campoId, decisione });
+    return sendJson(res, 200, { ok: true });
+  } catch (err) {
+    return sendJson(res, 502, { ok: false, error: err.message });
+  }
+}
+
 async function handleGestioneCreditoAggiorna(req, res, id) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
@@ -7071,6 +7288,11 @@ function clientOcrConfigurato() {
     locale: c.localeAttiva ? { lingua: c.lingua, pagineMax: c.paginePdfMax } : false
   });
 }
+function clientOcrLocale() {
+  const c = chiaveOcr();
+  if (c.off || !c.localeAttiva) return null;
+  return verificaDoc.creaClientTesseractOcr({ lingua: c.lingua, pagineMax: c.paginePdfMax });
+}
 function sistemaOcrStato() {
   const c = chiaveOcr();
   const locale = c.localeAttiva;
@@ -8386,6 +8608,7 @@ function serveStatic(req, res) {
   if (urlPath === '/crediti') urlPath = '/crediti.html';
   if (urlPath === '/dashboardcrediti') urlPath = '/dashboardcrediti.html';
   if (urlPath === '/dashboardcrediti/pratiche') urlPath = '/dashboardcrediti-pratiche.html';
+  if (urlPath === '/dashboardcrediti/coerenza') urlPath = '/dashboardcrediti-coerenza.html';
   if (urlPath === '/dashboardcrediti/disamine') urlPath = '/dashboardcrediti-disamine.html';
   if (urlPath === '/dashboardcrediti/validazione') urlPath = '/dashboardcrediti-validazione.html';
   if (urlPath === '/dashboardcrediti/impostazioni') urlPath = '/dashboardcrediti-impostazioni.html';
@@ -8990,6 +9213,25 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti-riconferma' && req.method === 'POST') {
     return handleGestioneRiconferma(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/ocr' && req.method === 'POST') {
+    return handleOcrStudio(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credStudioAvvia = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/avvia$/.exec(pathname);
+  if (credStudioAvvia && req.method === 'POST') {
+    return handleCoerenzaStudioAvvia(req, res, credStudioAvvia[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credStudioCampo = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/campi$/.exec(pathname);
+  if (credStudioCampo && req.method === 'POST') {
+    return handleCoerenzaStudioCampo(req, res, credStudioCampo[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credStudioApprovazione = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio\/approva$/.exec(pathname);
+  if (credStudioApprovazione && req.method === 'POST') {
+    return handleCoerenzaStudioApprovazione(req, res, credStudioApprovazione[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credStudioRisultato = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/coerenza-studio$/.exec(pathname);
+  if (credStudioRisultato && (req.method === 'GET' || req.method === 'POST')) {
+    return handleCoerenzaStudioRisultato(req, res, credStudioRisultato[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credVoce = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/voci\/([a-z0-9-]{3,60})(?:\/(associa|rimuovi))?$/.exec(pathname);
   if (credVoce && req.method === 'POST') {
