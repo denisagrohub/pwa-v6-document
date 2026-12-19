@@ -1702,7 +1702,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
    * restano all'operatore, che deve guardarle. */
   function voceVerificataOk(v) {
     const verifiche = (v.files || []).map((f) => f.verifica).filter(Boolean);
-    return !verifiche.length || verifiche.every((x) => x.esito === 'ok');
+    return !verifiche.length || verifiche.every((x) => x.esito === 'ok' && !x.ocrDaRevisionare);
   }
 
   function autoConferma(tenant) {
@@ -1777,7 +1777,11 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
         controlli: Array.isArray(verifica.controlli) ? verifica.controlli : [],
         date: Array.isArray(verifica.date) ? verifica.date : [],
         coperturaAl: verifica.coperturaAl || null,
-        verificatoAt: verifica.verificatoAt || null
+        verificatoAt: verifica.verificatoAt || null,
+        ocrProvider: verifica.ocrProvider || null,
+        ocrFallback: verifica.ocrFallback === true,
+        ocrErrore: verifica.ocrErrore || null,
+        ocrDaRevisionare: verifica.ocrDaRevisionare === true
       };
       if (dataDoc) v.dataDocumento = dataDoc;
       toccate++;

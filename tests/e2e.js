@@ -67,6 +67,7 @@ ocrSrv.listen(4199);
 process.env.V6_TSA_URL = 'http://127.0.0.1:4199/tsa';
 process.env.MISTRAL_API_KEY = 'chiave-ocr-test';
 process.env.V6_OCR_ENDPOINT = 'http://127.0.0.1:4199/ocr';
+process.env.V6_OCR_LOCAL = 'off';
 process.env.V6_NORME_INGEST_TOKEN = 'norme-e2e-token';
 
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1211,6 +1212,8 @@ function assert(cond, msg) {
   const verDurc = spedDurcChiudi.json().analisi && spedDurcChiudi.json().analisi.verifiche;
   assert(spedDurcChiudi.status === 200 && verDurc && verDurc.attiva === true && verDurc.pagine >= 1,
     'crediti impostazioni: l\u2019analisi alla chiusura usa la chiave salvata e conta le pagine OCR');
+  assert(verDurc.esiti.some((x) => x.ocrProvider === 'mistral' && x.ocrFallback === false),
+    'crediti OCR e2e: con il locale disattivato Mistral legge il documento e registra il provider');
   const ocrDopo = await req('GET', '/api/app/gestione/crediti-impostazioni', null, tok);
   assert(ocrDopo.status === 200 && ocrDopo.json().ocr.pagine > paginePrima,
     'crediti impostazioni: il contatore di pagine OCR cresce con le analisi');

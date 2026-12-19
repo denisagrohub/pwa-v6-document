@@ -1,14 +1,16 @@
 /* ── Verifica del contenuto dei documenti (fase 2 dell'analisi V6crediti) ──
  * Il riconoscimento dal nome file (fase 1) propone l'associazione; qui il
- * contenuto viene letto con l'OCR (Mistral OCR, chiave MISTRAL_API_KEY) e
+ * contenuto viene letto con Tesseract.js in locale e, come fallback, Mistral OCR, poi
  * controllato in modo deterministico: la ragione sociale del cedente compare
  * davvero nel documento? ci sono date utili per le scadenze reali?
- * Tutto fail-open: senza chiave, con errore di rete o formato non supportato
- * la due diligence continua con il solo riconoscimento dal nome file. */
+ * Senza provider la due diligence continua con il nome file; se tutti i
+ * provider falliscono il documento resta in revisione umana. */
 
 const https = require('https');
 const OCR_URL_DEFAULT = 'https://api.mistral.ai/v1/ocr';
 const MODELLO_DEFAULT = 'mistral-ocr-latest';
+const LINGUA_DEFAULT = 'ita';
+const PDF_PAGINE_MAX_DEFAULT = 20;
 /* Oltre questa dimensione il file non va in OCR: il costo per pagina non
  * giustifica documenti enormi, l'operatore li classifica a mano. */
 const BYTE_MAX_DEFAULT = 20 * 1024 * 1024;
@@ -250,4 +252,272 @@ function creaClientOcr(opzioni) {
   return { ocrDocumento, attiva: () => !!apiKey };
 }
 
-module.exports = { creaClientOcr, verificaTesto, trovaDate, nomeTrovato, normalizza, mimeDocumento, sceglieFonte, OCR_URL_DEFAULT, MODELLO_DEFAULT, BYTE_MAX_DEFAULT };
+function moduloCanvasPdf() {
+  const canvas = require('@napi-rs/canvas');
+  if (!global.DOMMatrix) global.DOMMatrix = canvas.DOMMatrix;
+  if (!global.Path2D) global.Path2D = canvas.Path2D;
+  return canvas;
+}
+
+function factoryCanvasPdf() {
+  const { createCanvas } = moduloCanvasPdf();
+  return {
+    create(width, height) {
+      const canvas = createCanvas(Math.max(1, Math.ceil(width)), Math.max(1, Math.ceil(height)));
+      return { canvas, context: canvas.getContext('2d') };
+    },
+    reset(pair, width, height) {
+      pair.canvas.width = Math.max(1, Math.ceil(width));
+      pair.canvas.height = Math.max(1, Math.ceil(height));
+    },
+    destroy(pair) {
+      pair.canvas.width = 0;
+      pair.canvas.height = 0;
+    }
+  };
+}
+
+async function chiudiPdf(pdf, task) {
+  try {
+    if (pdf && typeof pdf.destroy === 'function') await pdf.destroy();
+    else if (task && typeof task.destroy === 'function') await task.destroy();
+  } catch (_) { void 0; }
+}
+
+async function testoPdfDiretto(buffer, maxPagine) {
+  const factory = factoryCanvasPdf();
+  const pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    canvasFactory: factory,
+    isEvalSupported: false,
+    useSystemFonts: false,
+    disableFontFace: true
+  });
+  let pdf = null;
+  try {
+    pdf = await task.promise;
+    if (pdf.numPages > maxPagine) throw new Error('PDF oltre il limite di ' + maxPagine + ' pagine');
+    const parti = [];
+    let conTesto = 0;
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const pagina = await pdf.getPage(i);
+      const contenuto = await pagina.getTextContent();
+      const testo = contenuto.items.map((it) => String(it.str || '') + (it.hasEOL ? '\n' : ' ')).join('').trim();
+      if (testo) {
+        conTesto++;
+        parti.push(testo);
+      }
+    }
+    return { testo: parti.join('\n'), pagine: pdf.numPages, tutteConTesto: conTesto === pdf.numPages };
+  } finally {
+    await chiudiPdf(pdf, task);
+  }
+}
+
+async function ocrPdfScansionato(buffer, maxPagine, worker) {
+  const factory = factoryCanvasPdf();
+  const pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    canvasFactory: factory,
+    isEvalSupported: false,
+    useSystemFonts: false,
+    disableFontFace: true
+  });
+  let pdf = null;
+  try {
+    pdf = await task.promise;
+    if (pdf.numPages > maxPagine) throw new Error('PDF oltre il limite di ' + maxPagine + ' pagine');
+    const parti = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const pagina = await pdf.getPage(i);
+      const viewport = pagina.getViewport({ scale: 2 });
+      const pair = factory.create(viewport.width, viewport.height);
+      try {
+        await pagina.render({ canvasContext: pair.context, viewport }).promise;
+        const result = await worker.recognize(pair.canvas.toBuffer('image/png'));
+        const testo = result && result.data ? String(result.data.text || '') : '';
+        if (testo.trim()) parti.push(testo.trim());
+      } finally {
+        factory.destroy(pair);
+        if (typeof pagina.cleanup === 'function') {
+          try { pagina.cleanup(); } catch (_) { void 0; }
+        }
+      }
+    }
+    return { testo: parti.join('\n'), pagine: pdf.numPages };
+  } finally {
+    await chiudiPdf(pdf, task);
+  }
+}
+
+function creaClientTesseractOcr(opzioni) {
+  const o = opzioni || {};
+  const lingua = String(o.lingua || process.env.V6_OCR_LANG || LINGUA_DEFAULT).trim() || LINGUA_DEFAULT;
+  const byteMax = Number(o.byteMax || BYTE_MAX_DEFAULT);
+  const pagineMax = Math.max(1, Math.floor(Number(o.pagineMax || process.env.V6_OCR_PDF_PAGES_MAX) || PDF_PAGINE_MAX_DEFAULT));
+  const idleMs = Math.max(1000, Number(o.idleMs) || 60000);
+  let workerPromise = null;
+  let coda = Promise.resolve();
+  let timerIdle = null;
+  let attivo = 0;
+
+  function opzioniWorker() {
+    let langPath = o.langPath;
+    let gzip = o.gzip;
+    if (!langPath) {
+      const dati = require('@tesseract.js-data/' + lingua);
+      langPath = dati.langPath;
+      gzip = dati.gzip;
+    }
+    return Object.assign({
+      langPath,
+      gzip: gzip !== false,
+      cacheMethod: 'none'
+    }, o.workerOptions || {});
+  }
+
+  async function ottieniWorker() {
+    if (!workerPromise) {
+      const factory = o.createWorker || require('tesseract.js').createWorker;
+      workerPromise = factory(lingua, 1, opzioniWorker(), Object.assign({ user_words_suffix: '' }, o.config || {}));
+      workerPromise.catch(() => { workerPromise = null; });
+    }
+    return workerPromise;
+  }
+
+  function programmaIdle() {
+    if (timerIdle) clearTimeout(timerIdle);
+    if (attivo || o.attiva === false) return;
+    timerIdle = setTimeout(() => { chiudi().catch(() => {}); }, idleMs);
+    if (timerIdle.unref) timerIdle.unref();
+  }
+
+  async function chiudi() {
+    if (timerIdle) clearTimeout(timerIdle);
+    timerIdle = null;
+    if (o.client && typeof o.client.chiudi === 'function') await o.client.chiudi();
+    await coda.catch(() => {});
+    const pending = workerPromise;
+    workerPromise = null;
+    if (pending) {
+      const worker = await pending.catch(() => null);
+      if (worker && typeof worker.terminate === 'function') await worker.terminate();
+    }
+  }
+
+  function conWorker(fn) {
+    const risultato = coda.then(async () => {
+      attivo++;
+      try {
+        const worker = await ottieniWorker();
+        return await fn(worker);
+      } finally {
+        attivo--;
+        programmaIdle();
+      }
+    });
+    coda = risultato.catch(() => {});
+    return risultato;
+  }
+
+  async function ocrDocumento(nome, buffer) {
+    if (o.client) return o.client.ocrDocumento(nome, buffer);
+    const mime = mimeDocumento(nome);
+    if (!mime) return { ok: false, error: 'Formato non supportato dall\u2019OCR (solo PDF e immagini)', provider: 'tesseract' };
+    if (!buffer || !buffer.length) return { ok: false, error: 'File vuoto', provider: 'tesseract' };
+    if (buffer.length > byteMax) return { ok: false, error: 'File oltre il limite OCR di ' + Math.round(byteMax / 1024 / 1024) + ' MB', provider: 'tesseract' };
+    try {
+      if (mime === 'application/pdf') {
+        let diretto = null;
+        try { diretto = await testoPdfDiretto(buffer, pagineMax); } catch (_) { void 0; }
+        if (diretto && diretto.tutteConTesto && diretto.testo.trim()) {
+          return { ok: true, testo: diretto.testo, pagine: diretto.pagine, provider: 'tesseract', metodo: 'testo-pdf' };
+        }
+        const risultato = await conWorker((worker) => ocrPdfScansionato(buffer, pagineMax, worker));
+        if (!risultato.testo.trim()) return { ok: false, error: 'Tesseract senza testo riconosciuto', provider: 'tesseract' };
+        return { ok: true, testo: risultato.testo, pagine: risultato.pagine, provider: 'tesseract', metodo: 'ocr-pdf' };
+      }
+      const testo = await conWorker(async (worker) => {
+        const result = await worker.recognize(buffer);
+        return result && result.data ? String(result.data.text || '') : '';
+      });
+      if (!testo.trim()) return { ok: false, error: 'Tesseract senza testo riconosciuto', provider: 'tesseract' };
+      return { ok: true, testo, pagine: 1, provider: 'tesseract', metodo: 'immagine' };
+    } catch (err) {
+      return { ok: false, error: 'Tesseract: ' + (err.message || 'non disponibile'), provider: 'tesseract' };
+    }
+  }
+
+  return { ocrDocumento, attiva: () => o.attiva !== false, chiudi };
+}
+
+function creaClientOcrChain(opzioni) {
+  const o = opzioni || {};
+  const localeConf = o.locale === false ? null : o.locale || (o.apiKey ? null : {});
+  const locale = localeConf ? creaClientTesseractOcr(localeConf) : null;
+  const mistral = o.apiKey ? creaClientOcr({
+    apiKey: o.apiKey,
+    endpoint: o.endpoint,
+    modello: o.modello,
+    byteMax: o.byteMax,
+    httpsMod: o.httpsMod,
+    httpMod: o.httpMod,
+    proxy: o.proxy
+  }) : null;
+  const catena = [];
+  if (locale && locale.attiva()) catena.push({ provider: 'tesseract', client: locale });
+  if (mistral && mistral.attiva()) catena.push({ provider: 'mistral', client: mistral });
+
+  return {
+    attiva: () => catena.length > 0,
+    async ocrDocumento(nome, buffer) {
+      const errori = [];
+      let localeTentato = false;
+      for (const item of catena) {
+        if (item.provider === 'tesseract') localeTentato = true;
+        let result;
+        try { result = await item.client.ocrDocumento(nome, buffer); } catch (err) {
+          result = { ok: false, error: err.message || 'provider non disponibile' };
+        }
+        if (result && result.ok && String(result.testo || '').trim()) {
+          return Object.assign({}, result, {
+            provider: item.provider,
+            fallback: item.provider === 'mistral' && localeTentato
+          });
+        }
+        errori.push({ provider: item.provider, error: (result && result.error) || 'OCR senza testo riconosciuto' });
+      }
+      return {
+        ok: false,
+        error: errori.map((e) => e.provider + ': ' + e.error).join('; ') || 'OCR non configurato',
+        errori,
+        provider: null,
+        fallback: false
+      };
+    },
+    async chiudi() {
+      for (const item of catena) {
+        if (typeof item.client.chiudi === 'function') await Promise.resolve(item.client.chiudi()).catch(() => {});
+      }
+    }
+  };
+}
+
+module.exports = {
+  creaClientOcr,
+  creaClientTesseractOcr,
+  creaClientOcrChain,
+  verificaTesto,
+  trovaDate,
+  nomeTrovato,
+  normalizza,
+  mimeDocumento,
+  sceglieFonte,
+  OCR_URL_DEFAULT,
+  MODELLO_DEFAULT,
+  LINGUA_DEFAULT,
+  PDF_PAGINE_MAX_DEFAULT,
+  BYTE_MAX_DEFAULT
+};

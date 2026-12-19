@@ -122,12 +122,12 @@
     <div class="intestazione">
       <h2>⚙️ Impostazioni</h2>
     </div>
-    <p class="vuoto">Verifica del contenuto dei documenti con l'OCR (Mistral): la ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. La chiave si salva qui e ha la precedenza su quella d'ambiente: non viene mai mostrata né restituita dal server.</p>
+    <p class="vuoto">Verifica del contenuto dei documenti con Tesseract.js in locale, senza chiave o token; se configurato, Mistral OCR resta il fallback per i testi non leggibili. La ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. La chiave Mistral facoltativa si salva qui e non viene mai mostrata né restituita dal server.</p>
     <div class="riga" id="ocr-stato">
       <div class="principale"><strong>🧾 Verifica contenuti (OCR)</strong><span class="dettaglio" id="ocr-dettaglio">…</span></div>
     </div>
     <div class="modulo">
-      <label>Chiave Mistral (nuova) <input type="password" id="ocr-chiave" placeholder="sk-…" autocomplete="off"></label>
+      <label>Chiave Mistral facoltativa (fallback) <input type="password" id="ocr-chiave" placeholder="sk-…" autocomplete="off"></label>
       <button class="btn mini" id="ocr-salva" type="button">💾 Salva chiave</button>
       <button class="btn mini ghost" id="ocr-rimuovi" type="button">Rimuovi</button>
     </div>
@@ -327,11 +327,14 @@
     if (!d) return;
     if (!ocr) { d.textContent = 'Stato non disponibile.'; return; }
     if (ocr.off) { d.textContent = 'Verifica disattivata dal server (V6_CREDITI_OCR=off).'; return; }
+    var provider = ocr.provider === 'tesseract' ? 'Tesseract.js locale' : ocr.provider === 'mistral' ? 'Mistral' : 'nessuno';
     var msg = ocr.attiva
-      ? 'Attiva · chiave da ' + (ocr.fonte === 'dashboard' ? 'impostazioni (questa pagina)' : 'variabile d\u2019ambiente')
-      : 'Non attiva: serve una chiave Mistral, salvabile qui sotto.';
-    if (ocr.attiva && ocr.fonte === 'ambiente') msg += ' — salvandone una qui avrà la precedenza.';
-    msg += ' · ' + (ocr.pagine || 0) + ' pagine processate in totale · modello ' + (ocr.modello || 'mistral-ocr-latest') + '.';
+      ? 'Attiva · provider principale: ' + provider
+      : 'Non attiva: attiva il provider locale o configura Mistral.';
+    if (ocr.locale && ocr.locale.attiva) msg += ' · lingua ' + (ocr.locale.lingua || 'ita') + ' · nessuna chiave richiesta';
+    if (ocr.fallback) msg += ' · fallback Mistral configurato';
+    if (ocr.attiva && (ocr.mistralFonte || (ocr.provider === 'mistral' ? ocr.fonte : null)) === 'ambiente') msg += ' — la chiave Mistral salvata qui avrà la precedenza.';
+    msg += ' · ' + (ocr.pagine || 0) + ' pagine processate in totale · modello Mistral ' + (ocr.modello || 'mistral-ocr-latest') + '.';
     d.textContent = msg;
   }
   $('ocr-salva').addEventListener('click', function () {
