@@ -130,6 +130,8 @@
   <nav class="azioni" aria-label="Azioni V6crediti">
     <a class="btn" href="/dashboardcrediti/pratiche">➕ Pratiche e dataroom</a>
     <a class="btn ghost" id="link-coerenza" href="/dashboardcrediti/coerenza">☑ Coerenza documentale</a>
+    <a class="btn ghost operatore-only" href="/dashboardcrediti/disamine">▶ Disamine</a>
+    <a class="btn ghost operatore-only" href="/dashboardcrediti/validazione">✅ Da validare</a>
     <a class="btn ghost" id="link-impostazioni" href="/dashboardcrediti/impostazioni">⚙️ Impostazioni e cassetti</a>
   </nav>
   <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
@@ -164,6 +166,11 @@
     </div>
     <p class="vuoto" id="vuoto-spedizioni" hidden>Nessuna spedizione visibile.</p>
   </section>
+  <section class="sezione operatore-only">
+    <div class="intestazione"><h2>Report azienda e lotti</h2><span class="dettaglio">Versioni e stato Drive</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Report</th><th>Azienda</th><th>Stato</th><th>Emesso</th><th>Drive</th></tr></thead><tbody id="lista-report-generici"></tbody></table></div>
+    <p class="vuoto" id="vuoto-report-generici" hidden>Nessun report generale emesso.</p>
+  </section>
   <section class="sezione">
     <div class="intestazione"><h2>Scadenze di rimedio</h2><span class="dettaglio">Dai piani di rimedio delle pratiche visibili</span></div>
     <div class="scadenze" id="lista-scadenze"></div>
@@ -177,7 +184,7 @@
   var TOKEN_KEY = 'v6-sign-access-token';
   var RUOLO_KEY = 'v6-sign-ruolo';
   var TENANT = false;
-  var pratiche = [], spedizioni = [];
+  var pratiche = [], spedizioni = [], reportGenerici = [];
   var ESITI = [
     ['completo', 'Completo', 'esito-completo'],
     ['incompleto', 'Incompleto', 'esito-incompleto'],
@@ -371,6 +378,14 @@
     }).join('');
     $('vuoto-scadenze').hidden = !!elenco.length;
   }
+  function renderReportGenerici() {
+    var elenco = reportGenerici.slice().reverse().slice(0, 12);
+    $('vuoto-report-generici').hidden = !!elenco.length;
+    $('lista-report-generici').innerHTML = elenco.map(function (r) {
+      var drive = r.drive || {};
+      return '<tr><td><strong>' + esc(r.tipo + ' · ' + (r.codice || r.refId || r.id)) + '</strong><span class="sub">' + esc(r.nome || '') + '</span></td><td>' + esc(r.azienda || r.tenant || '—') + '</td><td>' + esc(r.stato) + '</td><td>' + esc(fmtData(r.creatoAt)) + '</td><td>' + (drive.ok ? '<a href="' + esc(drive.url || '#') + '" target="_blank" rel="noopener">Apri file</a>' : esc(drive.motivo || drive.error || 'non configurato')) + '</td></tr>';
+    }).join('');
+  }
   function render() {
     var complete = pratiche.filter(function (p) { return p.pronta === true; }).length;
     var certificate = spedizioni.filter(function (s) { return s.stato === 'chiusa'; }).length;
@@ -384,18 +399,22 @@
     renderPratiche();
     renderSpedizioni();
     renderScadenze();
+    renderReportGenerici();
   }
   function carica() {
     if (!leggiToken()) { location.replace('/myv6sign'); return; }
     $('aggiorna').disabled = true;
     stato('⏳ Carico i dati V6crediti…');
-    Promise.all([
+    var richieste = [
       richiedi('/api/app/gestione/crediti').then(leggiJsonOk),
       richiedi('/api/app/gestione/spedizioni').then(leggiJsonOk)
-    ]).then(function (risultati) {
+    ];
+    if (!TENANT) richieste.push(richiedi('/api/app/gestione/crediti-report-generici').then(leggiJsonOk));
+    Promise.all(richieste).then(function (risultati) {
       var c = risultati[0] || {}, s = risultati[1] || {};
       pratiche = TENANT ? (c.miei || []) : (c.registro || []);
       spedizioni = TENANT ? (s.miei || []) : (s.registro || []);
+      reportGenerici = TENANT ? [] : ((risultati[2] && risultati[2].report) || []);
       render();
       stato('');
     }).catch(function (err) {
@@ -419,6 +438,7 @@
     $('link-console').hidden = true;
     $('link-pratiche').hidden = true;
     $('link-impostazioni').hidden = true;
+    document.querySelectorAll('.operatore-only').forEach(function (el) { el.hidden = true; });
   }
   carica();
 })();

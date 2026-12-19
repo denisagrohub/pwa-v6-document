@@ -39,6 +39,28 @@
     </div>
   </section>
 
+  <section class="sezione" id="sezione-drive">
+    <div class="intestazione"><h2>Google Drive per i report</h2><span class="dettaglio">Credenziali cifrate sul server</span></div>
+    <p class="vuoto">Inserisci qui le credenziali reali quando sei in produzione. La pagina non le rilegge: client secret e refresh token restano cifrati. Il salvataggio avvia automaticamente la verifica della connessione; poi scegli la cartella radice dei report V6crediti. Il colore di stato è nel prefisso emoji del nome cartella (🟢 validato, 🟠 in attesa/integrazione, 🔴 refuso o errore), perché l’API Drive non espone un colore nativo.</p>
+    <div class="avviso" id="drive-stato">Carico lo stato Drive…</div>
+    <div class="modulo">
+      <label>Client ID <input type="text" id="drive-client-id" autocomplete="off" placeholder="Lascia vuoto per conservare"></label>
+      <label>Client secret <input type="password" id="drive-client-secret" autocomplete="new-password" placeholder="Lascia vuoto per conservare"></label>
+      <label>Refresh token <input type="password" id="drive-refresh-token" autocomplete="new-password" placeholder="Lascia vuoto per conservare"></label>
+      <button class="btn" id="drive-salva" type="button">💾 Salva e verifica</button>
+      <button class="btn ghost" id="drive-verifica" type="button">↻ Verifica connessione</button>
+      <button class="btn ghost" id="drive-rimuovi" type="button">Rimuovi credenziali</button>
+    </div>
+    <div class="modulo">
+      <label>Cartella radice <select id="drive-cartella"><option value="">Scegli una cartella</option></select></label>
+      <button class="btn ghost" id="drive-cartelle" type="button">↻ Elenca cartelle</button>
+      <button class="btn" id="drive-seleziona" type="button">📁 Usa cartella selezionata</button>
+      <label>Nuova cartella <input type="text" id="drive-nuova-cartella" placeholder="Es. V6crediti"></label>
+      <button class="btn ghost" id="drive-crea-cartella" type="button">＋ Crea cartella</button>
+    </div>
+    <p class="dettaglio" id="drive-connessione"></p>
+  </section>
+
   <section class="sezione">
     <div class="intestazione"><h2>Aziende e cassetti da valutare</h2><span class="dettaglio" id="aziende-count">—</span></div>
     <p class="vuoto">Le aziende registrate o inserite a mano compaiono qui. I cassetti CSV/PDF arrivano dalle spedizioni del dataroom; la riconciliazione e la valutazione per la vendita restano all’operatore.</p>
@@ -62,7 +84,7 @@
   'use strict';
   var TOKEN_KEY = 'v6-sign-access-token';
   var RUOLO_KEY = 'v6-sign-ruolo';
-  var cedenti = [], cassetti = [], ocr = null;
+  var cedenti = [], cassetti = [], ocr = null, drive = null, driveCartelle = [];
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -148,6 +170,66 @@
       : 'OCR non attivo: salva una chiave Mistral qui sotto.';
     $('ocr-stato').textContent = testo + ' · ' + (ocr.pagine || 0) + ' pagine processate.';
   }
+  function renderDrive() {
+    if (!drive) { $('drive-stato').textContent = 'Stato Drive non disponibile.'; return; }
+    var mancanti = drive.mancanti || [];
+    var testo = drive.configurato ? 'Drive configurato.' : (drive.parziale ? 'Configurazione incompleta.' : 'Drive non configurato.') + (mancanti.length ? ' Mancanti: ' + mancanti.join(', ') + '.' : '');
+    if (drive.rootFolderNome) testo += ' Cartella radice: ' + drive.rootFolderNome + '.';
+    $('drive-stato').textContent = testo;
+    var connessione = drive.ultimaConnessione;
+    $('drive-connessione').textContent = connessione ? (connessione.ok ? 'Ultima verifica: connessione riuscita' + (connessione.email ? ' · ' + connessione.email : '') : 'Ultima verifica: ' + (connessione.error || 'non riuscita')) + ' · ' + fmtData(connessione.at) : 'Nessuna verifica ancora registrata.';
+    var vecchia = $('drive-cartella').value;
+    $('drive-cartella').innerHTML = '<option value="">Scegli una cartella</option>' + driveCartelle.map(function (f) { return '<option value="' + esc(f.id) + '">' + esc(f.nome) + '</option>'; }).join('');
+    if (vecchia && driveCartelle.some(function (f) { return f.id === vecchia; })) $('drive-cartella').value = vecchia;
+  }
+  async function caricaDrive() {
+    var d = await richiedi('/api/app/gestione/crediti-drive').then(leggiJsonOk);
+    drive = d.drive || null;
+    renderDrive();
+  }
+  async function salvaDrive() {
+    var d = await post('/api/app/gestione/crediti-drive', {
+      clientId: ($('drive-client-id').value || '').trim(),
+      clientSecret: ($('drive-client-secret').value || '').trim(),
+      refreshToken: ($('drive-refresh-token').value || '').trim()
+    });
+    drive = d.drive || drive;
+    ['drive-client-id', 'drive-client-secret', 'drive-refresh-token'].forEach(function (id) { $(id).value = ''; });
+    renderDrive();
+    if (d.connessione && d.connessione.ok) {
+      stato('✅ Credenziali salvate e connessione Drive verificata.');
+      if (drive && !drive.rootFolderId) caricaCartelle().catch(function () {});
+    } else stato('✅ Credenziali salvate, ma verifica non riuscita: ' + (d.connessione && d.connessione.error || 'controlla la configurazione'), true);
+  }
+  async function verificaDrive() {
+    var d = await post('/api/app/gestione/crediti-drive/verifica', {});
+    drive = (d.connessione && d.connessione.stato) || drive;
+    renderDrive();
+    stato(d.connessione && d.connessione.ok ? '✅ Connessione Drive verificata.' : '❌ ' + (d.connessione && d.connessione.error || 'Verifica non riuscita'), !(d.connessione && d.connessione.ok));
+  }
+  async function eliminaDrive() {
+    var res = await richiedi('/api/app/gestione/crediti-drive', { method: 'DELETE' });
+    var d = await leggiJsonOk(res);
+    drive = d.drive; driveCartelle = []; renderDrive(); stato('🗑 Credenziali Drive rimosse dal server.');
+  }
+  async function caricaCartelle() {
+    var d = await richiedi('/api/app/gestione/crediti-drive/cartelle').then(leggiJsonOk);
+    driveCartelle = d.cartelle || []; renderDrive();
+    stato(driveCartelle.length ? '✅ Cartelle Drive caricate.' : 'Nessuna cartella trovata: crea la cartella radice.', !driveCartelle.length);
+  }
+  async function selezionaCartella() {
+    var id = $('drive-cartella').value;
+    if (!id) throw new Error('Scegli una cartella Drive.');
+    var d = await post('/api/app/gestione/crediti-drive/cartella', { id: id });
+    drive = d.drive || drive; renderDrive(); stato('✅ Cartella radice Drive salvata.');
+  }
+  async function creaCartellaDrive() {
+    var nome = ($('drive-nuova-cartella').value || '').trim();
+    if (!nome) throw new Error('Inserisci il nome della nuova cartella.');
+    await post('/api/app/gestione/crediti-drive/cartelle', { nome: nome });
+    $('drive-nuova-cartella').value = '';
+    await caricaCartelle();
+  }
   function renderAziende() {
     var tenants = [];
     cedenti.forEach(function (c) { if (!tenants.some(function (x) { return x.tenant === c.tenant; })) tenants.push(c); });
@@ -175,13 +257,23 @@
       var risultati = await Promise.all([
         richiedi('/api/app/gestione/crediti-impostazioni').then(leggiJsonOk),
         richiedi('/api/app/gestione/crediti-cedenti').then(leggiJsonOk),
-        richiedi('/api/app/gestione/crediti-cassetti').then(leggiJsonOk)
+        richiedi('/api/app/gestione/crediti-cassetti').then(leggiJsonOk),
+        richiedi('/api/app/gestione/crediti-drive').then(leggiJsonOk)
       ]);
       ocr = (risultati[0] && risultati[0].ocr) || null;
       cedenti = (risultati[1] && risultati[1].cedenti) || [];
       cassetti = (risultati[2] && risultati[2].cassetti) || [];
+      drive = (risultati[3] && risultati[3].drive) || null;
       renderOcr();
+      renderDrive();
       renderAziende();
+      if (drive && drive.configurato) {
+        post('/api/app/gestione/crediti-drive/verifica', {}).then(function (d) {
+          drive = (d.connessione && d.connessione.stato) || drive;
+          renderDrive();
+          if (d.connessione && d.connessione.ok && drive && !drive.rootFolderId) caricaCartelle().catch(function () {});
+        }).catch(function () {});
+      }
       stato('');
     } catch (err) { gestisci(err); }
   }
@@ -211,6 +303,12 @@
   $('ocr-rimuovi').addEventListener('click', function () {
     salvaOcr('', '🗑 Chiave salvata rimossa: resta attivo eventuale fallback d’ambiente.').catch(gestisci);
   });
+  $('drive-salva').addEventListener('click', function () { salvaDrive().catch(gestisci); });
+  $('drive-verifica').addEventListener('click', function () { verificaDrive().catch(gestisci); });
+  $('drive-rimuovi').addEventListener('click', function () { eliminaDrive().catch(gestisci); });
+  $('drive-cartelle').addEventListener('click', function () { caricaCartelle().catch(gestisci); });
+  $('drive-seleziona').addEventListener('click', function () { selezionaCartella().catch(gestisci); });
+  $('drive-crea-cartella').addEventListener('click', function () { creaCartellaDrive().catch(gestisci); });
   $('azienda-crea').addEventListener('click', function () { creaAzienda().catch(gestisci); });
   $('esci').addEventListener('click', function () { cancellaSessione(); location.href = '/myv6sign'; });
 

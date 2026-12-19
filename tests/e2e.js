@@ -13,6 +13,7 @@ process.env.APP_LOGIN_EMAIL = 'denis@e2e.it';
 process.env.APP_EMAIL_CODE_ECHO = '1';
 /* Hook test-only: niente chiamate reali a VIES (il registro IVA UE) nei test. */
 process.env.V6_VIES_OFF = '1';
+process.env.V6_CREDITI_DRIVE_OFF = '1';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -30,6 +31,8 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-impostazioni-sistema.json'), { force: 
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-depositi.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-spedizioni.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-crediti.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-crediti-drive.json'), { force: true });
+fs.rmSync(path.join(os.tmpdir(), 'v6-crediti-disamine.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-spedizioni.json.tmp-x'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
   if (f.startsWith('v6-spedizioni-')) fs.rmSync(path.join(os.tmpdir(), f), { recursive: true, force: true });
@@ -40,7 +43,7 @@ fs.rmSync(path.join(os.tmpdir(), 'v6-sign-session-epoch.json'), { force: true })
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-totp.json'), { force: true });
 fs.rmSync(path.join(os.tmpdir(), 'v6-sign-audit.json'), { force: true });
 for (const f of fs.readdirSync(os.tmpdir())) {
-  if (f.startsWith('v6-sign-doc-')) fs.rmSync(path.join(os.tmpdir(), f), { force: true });
+  if (f.startsWith('v6-sign-doc-') || f.startsWith('v6-report-')) fs.rmSync(path.join(os.tmpdir(), f), { recursive: true, force: true });
 }
 
 /* OCR finto (fase 2): al posto di Mistral OCR risponde un mini-server locale
@@ -1037,6 +1040,14 @@ function assert(cond, msg) {
     { tenant: 'email:cedente@e2e.it', file: { spedizioneId: spedCedId, fileId: spedCedReg.json().file.id }, esito: 'ok' }, tok);
   assert(kycCedVoce.status === 200 && kycCedVoce.json().scheda.voci.find((v) => v.codice === 'kyc-visura').stato === 'certificata',
     'crediti console: voce KYC del cedente con documento certificato');
+  const kycValidazioneGet = await req('GET', '/api/app/gestione/crediti-validazione-kyc?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
+  assert(kycValidazioneGet.status === 200 && kycValidazioneGet.json().scheda && Array.isArray(kycValidazioneGet.json().pending),
+    'crediti validazione KYC: lo stato e i documenti in attesa sono leggibili');
+  const kycValidazioneFile = await req('POST', '/api/app/gestione/crediti-cedente/kyc-visura/validazione', {
+    tenant: 'email:cedente@e2e.it', fileId: spedCedReg.json().file.id, spedizioneId: spedCedId, esito: 'ok', note: 'KYC e2e'
+  }, tok);
+  assert(kycValidazioneFile.status === 200 && kycValidazioneFile.json().scheda.voci.find((v) => v.codice === 'kyc-visura').files[0].validazioneOperatore,
+    'crediti validazione KYC: l’esito operatore è salvato sul documento');
   const pratCed = await req('POST', '/api/app/gestione/crediti',
     { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', multiutenza: false, annoCredito: 2023, importi: { snRiconosciuto: 120000, prezzoRichiesto: 95000 } }, tok);
   assert(pratCed.status === 200 && pratCed.json().pratica.azienda === 'Rossi Costruzioni Srl',
@@ -1100,6 +1111,41 @@ function assert(cond, msg) {
   const voceCedAssoc = pratCedAssoc.json().pratica && pratCedAssoc.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre');
   assert(pratCedAssoc.status === 200 && voceCedAssoc && voceCedAssoc.files[0].sha256 && voceCedAssoc.files[0].cid,
     'crediti console: documento della spedizione del cedente associato con sha256 e cid');
+  const disaminaAsync = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it', praticaId: pratCed.json().pratica.id, asincrono: true }, tok);
+  assert(disaminaAsync.status === 202 && disaminaAsync.json().job && disaminaAsync.json().job.id,
+    'crediti disamine: l’analisi asincrona restituisce un job in coda');
+  let jobDisamina = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const dettaglio = await req('GET', '/api/app/gestione/crediti-disamine/' + disaminaAsync.json().job.id, null, tok);
+    if (dettaglio.status === 200 && ['completata', 'errore'].includes(dettaglio.json().job.stato)) { jobDisamina = dettaglio.json().job; break; }
+  }
+  assert(jobDisamina && jobDisamina.stato === 'completata' && jobDisamina.avanzamento === 100,
+    'crediti disamine: il job continua in background e completa la disamina');
+  const validazioneLista = await req('GET', '/api/app/gestione/crediti-validazione?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
+  const praticaValidazione = validazioneLista.status === 200 && validazioneLista.json().pratiche.find((p) => p.id === pratCed.json().pratica.id);
+  assert(praticaValidazione && ['da_validare', 'da_integrare'].includes(praticaValidazione.flussoStato) && Array.isArray(praticaValidazione.pending),
+    'crediti validazione: la pagina API espone flusso e documenti in attesa');
+  const fileDaValidare = praticaValidazione && (praticaValidazione.voci.find((v) => v.codice === 'sb-visura-pre') || {}).files;
+  const validazioneFile = fileDaValidare && fileDaValidare[0] ? await req('POST', '/api/app/gestione/crediti/' + pratCed.json().pratica.id + '/validazione/file', {
+    codice: 'sb-visura-pre', fileId: fileDaValidare[0].fileId, spedizioneId: fileDaValidare[0].spedizioneId, esito: 'ok', note: 'verificato e2e'
+  }, tok) : null;
+  assert(validazioneFile && validazioneFile.status === 200 && validazioneFile.json().pratica.voci.find((v) => v.codice === 'sb-visura-pre').files[0].validazioneOperatore,
+    'crediti validazione: l’esito operatore viene salvato sul documento');
+  const versioniPrima = validazioneFile.json().pratica.reportVersioni.length;
+  const validazioneFinalizza = await req('POST', '/api/app/gestione/crediti/' + pratCed.json().pratica.id + '/validazione/finalizza', {}, tok);
+  const praticaFinalizzata = validazioneFinalizza.status === 200 ? (await req('GET', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok)).json().pratica : null;
+  assert(validazioneFinalizza.status === 200 && praticaFinalizzata && ['da_integrare', 'validata', 'disamina_manuale'].includes(praticaFinalizzata.flussoStato)
+    && praticaFinalizzata.reportVersioni.length > versioniPrima,
+    'crediti validazione: la chiusura crea una nuova versione report senza cancellare lo storico');
+  const driveStato = await req('GET', '/api/app/gestione/crediti-drive', null, tok);
+  assert(driveStato.status === 200 && driveStato.json().drive && !('clientSecret' in driveStato.json().drive) && !('refreshToken' in driveStato.json().drive),
+    'crediti drive: lo stato non espone le credenziali');
+  const pagDisamine = await req('GET', '/dashboardcrediti/disamine');
+  const pagValidazione = await req('GET', '/dashboardcrediti/validazione');
+  assert(pagDisamine.status === 200 && pagDisamine.buf.toString().includes('Disamine in coda') && pagValidazione.status === 200 && pagValidazione.buf.toString().includes('Pratiche da validare'),
+    'crediti console: le pagine Disamine e Validazione sono servite');
+
   const pratCedElim = await req('DELETE', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok);
   assert(pratCedElim.status === 200, 'crediti console: pulizia pratica di prova');
 
@@ -1407,8 +1453,8 @@ function assert(cond, msg) {
   assert(repAzAzienda.status === 403, 'crediti report azienda: l\u2019azienda non genera il report del portafoglio');
   const repAz = await req('POST', '/api/app/gestione/crediti-report-azienda',
     { tenant: 'email:cedente@e2e.it' }, tok);
-  assert(repAz.status === 200 && repAz.json().ok && repAz.json().reportPdf.length > 1000,
-    'crediti report azienda: il PDF del portafoglio azienda si genera e si certifica nel deposito');
+  assert(repAz.status === 200 && repAz.json().ok && repAz.json().reportPdf.length > 1000 && repAz.json().reportVersione,
+    'crediti report azienda: il PDF del portafoglio azienda si genera, si certifica e registra la versione Drive');
 
   /* Lotto: solo quote di crediti completi, sconto implicito, report PDF. */
   const pLotto = await req('POST', '/api/app/gestione/crediti',
@@ -1436,7 +1482,7 @@ function assert(cond, msg) {
   assert(lottiLista.status === 200 && lottiLista.json().lotti.some((l) => l.id === lottoOk.json().lotto.id),
     'crediti lotti: la lista include il lotto creato');
   const lottoRep = await req('POST', '/api/app/gestione/crediti-lotti/' + lottoOk.json().lotto.id + '/report', {}, tok);
-  assert(lottoRep.status === 200 && lottoRep.json().ok && lottoRep.json().reportPdf
+  assert(lottoRep.status === 200 && lottoRep.json().ok && lottoRep.json().reportPdf && lottoRep.json().reportVersione
     && Buffer.from(lottoRep.json().reportPdf, 'base64').subarray(0, 5).toString() === '%PDF-',
     'crediti lotti: il report del lotto e\u2019 un PDF' + (lottoRep.json().cid ? ' certificato (' + lottoRep.json().cid + ')' : ''));
   const lottoElim = await req('DELETE', '/api/app/gestione/crediti-lotti/' + lottoOk.json().lotto.id, null, tok);

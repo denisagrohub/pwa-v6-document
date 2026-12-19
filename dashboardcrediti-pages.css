@@ -68,6 +68,10 @@ td strong { display: block; font-size: 13px; }
 .azioni-tabella { white-space: nowrap; }
 .azioni-tabella .btn { padding: 5px 8px; font-size: 11px; }
 footer { padding: 22px 18px 30px; text-align: center; color: var(--testo-soft); font-size: 12px; border-top: 1px solid var(--linea); }
+progress { width: min(280px, 100%); height: 12px; accent-color: var(--oro); }
+.voce-validazione, .file-validazione { border: 1px solid var(--linea); border-radius: 10px; padding: 12px; background: rgba(7,13,26,.35); display: grid; gap: 10px; }
+.file-validazione .modulo { margin-top: 8px; }
+#dettaglio-corpo ol { padding-left: 22px; line-height: 1.8; }
 @media (max-width: 650px) {
   .testa { padding: 14px; }
   main { padding: 20px 12px 45px; }
