@@ -209,7 +209,9 @@
       riempiSelect($('pratica-tipologia'), tipologie.map(function (t) { return { value: t.id, nome: t.nome || t.id }; }), function (t) { return t.nome; }, 'Scegli la tipologia');
       riempiSelect($('dataroom-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant }; }), function (c) { return c.nome; }, 'Scegli il cedente');
     }
-    riempiSelect($('dataroom-spedizione'), aperte().map(function (s) { return { value: s.id, nome: s.nome, tenant: s.tenant }; }), function (s) { return s.nome + ' · ' + nomeCedente(s.tenant); }, 'Nessun dataroom aperto');
+    var dataroomAperti = aperte();
+    riempiSelect($('dataroom-spedizione'), dataroomAperti.map(function (s) { return { value: s.id, nome: s.nome, tenant: s.tenant }; }), function (s) { return s.nome + ' · ' + nomeCedente(s.tenant); }, 'Nessun dataroom aperto');
+    if (dataroomAperti.length && !$('dataroom-spedizione').value) $('dataroom-spedizione').value = String(dataroomAperti[0].id);
     renderAperte();
     renderDettaglio();
   }
