@@ -18,6 +18,23 @@ jobs:
         working-directory: server
       - name: Sintassi e test
         run: node tests/run-tests.js
+      - name: Test persistenza coerenza Studio
+        run: node tests/coerenza-studio.js
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Installa SDK workflow coerenza documentale
+        run: python3 -m pip install ./studio/coerenza-documentale
+      - name: Test workflow coerenza documentale
+        run: python3 -m unittest discover -s tests -v
+        working-directory: studio/coerenza-documentale
+        env:
+          PYTHONPATH: src
+      - name: Verifica import worker coerenza documentale
+        run: python3 -c "from worker.entrypoints.worker import workflow_classes; assert workflow_classes"
+        working-directory: studio/coerenza-documentale
+        env:
+          PYTHONPATH: src:apps/worker/src
       - name: Test end-to-end HTTP
         run: node tests/e2e.js
       - name: Test end-to-end firma da V6 Chat
