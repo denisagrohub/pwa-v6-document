@@ -5388,14 +5388,19 @@ async function handleGestioneCreditiCrea(req, res) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
   const tenant = String((payload && payload.tenant) || '').trim();
-  if (!tenant) return sendJson(res, 400, { ok: false, error: 'Scegli l\u2019azienda cedente: la pratica vive sul suo tenant' });
+  const azienda = String((payload && payload.azienda) || '').trim();
+  if (!tenant && !azienda) return sendJson(res, 400, { ok: false, error: 'Scegli un cedente esistente oppure inserisci il nome dell\u2019azienda: non serve registrarla' });
+  const nomeRegistrato = tenant ? nomeAziendaTenant(tenant) : '';
+  const nomeFinale = tenant
+    ? (nomeRegistrato !== tenant ? nomeRegistrato : (azienda || tenant))
+    : azienda;
   const esito = creditiStore.creaPratica(Object.assign({}, payload || {}, {
-    tenant,
-    azienda: nomeAziendaTenant(tenant) !== tenant ? nomeAziendaTenant(tenant) : ((payload && payload.azienda) || tenant)
+    tenant: tenant || undefined,
+    azienda: nomeFinale
   }));
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
   salvaCrediti();
-  audit.append('operatore', 'credito-creato', { id: esito.pratica.id, codice: esito.pratica.codice, tipologia: esito.pratica.tipologia, tenant });
+  audit.append('operatore', 'credito-creato', { id: esito.pratica.id, codice: esito.pratica.codice, tipologia: esito.pratica.tipologia, tenant: esito.pratica.tenant });
   return sendJson(res, 200, { ok: true, pratica: esito.pratica });
 }
 

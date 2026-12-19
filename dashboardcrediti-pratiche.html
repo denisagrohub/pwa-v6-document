@@ -30,9 +30,10 @@
 
   <section class="sezione operatore-only" id="sezione-pratica">
     <div class="intestazione"><h2>Nuova pratica di due diligence</h2><span class="dettaglio">Solo operativa V6</span></div>
-    <p class="vuoto">Scegli l’azienda cedente e il template del credito. La checklist si apre subito; i documenti arrivano poi dal dataroom e vengono associati alle voci.</p>
+    <p class="vuoto">Seleziona un’azienda esistente oppure scrivi il nome di una nuova, senza registrarla. La checklist si apre subito; la scheda KYC viene generata solo quando esamini i documenti.</p>
     <div class="modulo">
       <label>Cedente <select id="pratica-cedente"></select></label>
+      <label id="pratica-nuova-azienda" hidden>Nome azienda <input type="text" id="pratica-nuova-nome" placeholder="Es. Rossi Building Srl"></label>
       <label>Tipologia <select id="pratica-tipologia"></select></label>
       <label>Nome pratica <input type="text" id="pratica-nome" placeholder="Es. Superbonus Rossi 2024"></label>
       <label class="check"><input type="checkbox" id="pratica-multiutenza"> Multiutenza / condomino</label>
@@ -154,12 +155,19 @@
     var c = cedenti.find(function (x) { return x.tenant === tenant; });
     return c ? (c.azienda || c.email || c.tenant) : tenant;
   }
-  function riempiSelect(sel, elementi, etichetta, segnaposto) {
+  function riempiSelect(sel, elementi, etichetta, segnaposto, nuovaAzienda) {
     var precedente = sel.value;
-    sel.innerHTML = '<option value="">' + esc(segnaposto || 'Scegli…') + '</option>' + elementi.map(function (x) {
+    var prima = nuovaAzienda
+      ? '<option value="__nuova__">＋ Nuova azienda (solo nome)</option>'
+      : '<option value="">' + esc(segnaposto || 'Scegli…') + '</option>';
+    sel.innerHTML = prima + elementi.map(function (x) {
       return '<option value="' + esc(x.value) + '">' + esc(etichetta(x)) + '</option>';
     }).join('');
-    if (precedente && elementi.some(function (x) { return String(x.value) === precedente; })) sel.value = precedente;
+    if (nuovaAzienda && (!precedente || precedente === '__nuova__')) sel.value = '__nuova__';
+    else if (precedente && elementi.some(function (x) { return String(x.value) === precedente; })) sel.value = precedente;
+  }
+  function mostraNuovaAziendaPratica() {
+    $('pratica-nuova-azienda').hidden = $('pratica-cedente').value !== '__nuova__';
   }
   function aperte() { return spedizioni.filter(function (s) { return s.stato === 'aperta'; }); }
   function selezionata() {
@@ -193,7 +201,8 @@
   }
   function render() {
     if (!TENANT) {
-      riempiSelect($('pratica-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant, registrata: c.registrata }; }), function (c) { return c.nome + (c.registrata ? ' · registrata' : ''); }, 'Scegli il cedente');
+      riempiSelect($('pratica-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant, registrata: c.registrata, daPratica: c.daPratica }; }), function (c) { return c.nome + (c.registrata ? ' · registrata' : c.daPratica ? ' · da pratica' : ''); }, 'Scegli il cedente', true);
+      mostraNuovaAziendaPratica();
       riempiSelect($('pratica-tipologia'), tipologie.map(function (t) { return { value: t.id, nome: t.nome || t.id }; }), function (t) { return t.nome; }, 'Scegli la tipologia');
       riempiSelect($('dataroom-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant }; }), function (c) { return c.nome; }, 'Scegli il cedente');
     }
@@ -220,14 +229,22 @@
     } catch (err) { gestisci(err); }
   }
   async function creaPratica() {
-    var tenant = $('pratica-cedente').value, tipologia = $('pratica-tipologia').value;
+    var selezione = $('pratica-cedente').value, tipologia = $('pratica-tipologia').value;
+    var nuovaAzienda = selezione === '__nuova__';
+    var nomeAzienda = ($('pratica-nuova-nome').value || '').trim();
     var etichetta = ($('pratica-nome').value || '').trim();
-    if (!tenant || !tipologia || !etichetta) throw new Error('Scegli cedente, tipologia e nome della pratica.');
-    await post('/api/app/gestione/crediti', { tenant: tenant, tipologia: tipologia, etichetta: etichetta, multiutenza: $('pratica-multiutenza').checked });
+    if (nuovaAzienda && !nomeAzienda) throw new Error('Inserisci il nome dell’azienda: non serve registrarla.');
+    if (!nuovaAzienda && !selezione) throw new Error('Scegli un cedente esistente oppure inserisci una nuova azienda.');
+    if (!tipologia || !etichetta) throw new Error('Scegli la tipologia e dai un nome alla pratica.');
+    var corpo = { tipologia: tipologia, etichetta: etichetta, multiutenza: $('pratica-multiutenza').checked };
+    if (nuovaAzienda) corpo.azienda = nomeAzienda;
+    else corpo.tenant = selezione;
+    await post('/api/app/gestione/crediti', corpo);
+    $('pratica-nuova-nome').value = '';
     $('pratica-nome').value = '';
     $('pratica-multiutenza').checked = false;
     await carica();
-    stato('✅ Pratica aperta: ora carica i documenti nel dataroom.');
+    stato('✅ Pratica aperta: la scheda KYC si genererà quando esamini i documenti.');
   }
   async function creaDataroom() {
     var nome = ($('dataroom-nome').value || '').trim();
@@ -294,6 +311,7 @@
     stato('✅ Dataroom chiuso' + (d.spedizione && d.spedizione.cid ? ' · ' + d.spedizione.cid : '') + '. La disamina è pronta per la revisione.');
   }
 
+  $('pratica-cedente').addEventListener('change', mostraNuovaAziendaPratica);
   $('pratica-crea').addEventListener('click', function () { creaPratica().catch(gestisci); });
   $('dataroom-crea').addEventListener('click', function () { creaDataroom().catch(gestisci); });
   $('dataroom-spedizione').addEventListener('change', renderDettaglio);

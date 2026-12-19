@@ -706,6 +706,11 @@ function pulisci(t, max) {
   return String(t === undefined || t === null ? '' : t).trim().slice(0, max || 200);
 }
 
+function tenantDaAzienda(nome) {
+  const chiave = pulisci(nome, 120).toLowerCase().replace(/\s+/g, ' ');
+  return 'pratica:' + sha256hex(Buffer.from(chiave, 'utf8')).slice(0, 16);
+}
+
 function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
   const now = typeof clock === 'function' ? clock : Date.now;
   const trovaFile = typeof spedizioni === 'object' && spedizioni
@@ -893,7 +898,11 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
   function creaPratica(dati) {
     const t = template(dati && dati.tipologia);
     if (!t) return { ok: false, error: 'Tipologia di credito non valida (disponibili: ' + Object.keys(TEMPLATES).join(', ') + ')' };
-    if (!dati.tenant || typeof dati.tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
+    const azienda = pulisci(dati.azienda, 120);
+    const tenantRichiesto = typeof dati.tenant === 'string' ? dati.tenant.trim() : dati.tenant;
+    if (tenantRichiesto !== undefined && tenantRichiesto !== null && typeof tenantRichiesto !== 'string') return { ok: false, error: 'Tenant non valido' };
+    if (!tenantRichiesto && !azienda) return { ok: false, error: 'Tenant mancante' };
+    const tenant = tenantRichiesto || tenantDaAzienda(azienda);
     const etichetta = pulisci(dati.etichetta, 120);
     if (!etichetta) return { ok: false, error: 'Dai un nome alla pratica (es. "Superbonus Rossi")' };
     const sottotipologia = pulisci(dati.sottotipologia, 40);
@@ -919,8 +928,8 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     const rec = {
       id: generaId(),
       codice: nuovoCodice(),
-      tenant: dati.tenant,
-      azienda: pulisci(dati.azienda, 120) || dati.tenant,
+      tenant,
+      azienda: azienda || tenant,
       tipologia: t.id,
       etichetta,
       sottotipologia: sottotipologia || null,
@@ -1469,7 +1478,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     const viste = new Map();
     for (const c of cedenti) viste.set(c.tenant, { tenant: c.tenant, azienda: c.azienda, email: c.email || null, manuale: true, createdAt: c.createdAt });
     for (const p of pratiche) {
-      if (!viste.has(p.tenant)) viste.set(p.tenant, { tenant: p.tenant, azienda: p.azienda, email: p.tenant.startsWith('email:') ? p.tenant.slice(6) : null, manuale: false, createdAt: p.createdAt });
+      if (!viste.has(p.tenant)) viste.set(p.tenant, { tenant: p.tenant, azienda: p.azienda, email: p.tenant.startsWith('email:') ? p.tenant.slice(6) : null, manuale: false, daPratica: true, createdAt: p.createdAt });
     }
     return Array.from(viste.values()).sort((a, b) => b.createdAt - a.createdAt);
   }
