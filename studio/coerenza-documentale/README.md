@@ -10,7 +10,7 @@ Workflow Mistral Studio per il secondo livello di due diligence V6crediti: estra
 - `src/coerenza/pipeline.py`: orchestrazione locale, JSON, approvazioni e metriche.
 - `src/coerenza/clients.py`: adapter V6 e Mistral con endpoint EU.
 - `apps/worker`: workflow, activities, signal `valuta_esito` e query di stato.
-- `tests`: test delle regole, pipeline, `.p7m`, adapter e holdout Mason.
+- `tests`: test delle regole, pipeline, `.p7m`, adapter e set di sviluppo Mason con dati sintetici.
 
 La documentazione completa, incluse Privacy, DPA, retention e stime costo/tempo, è in `docs/COERENZA-STUDIO.md`.
 
@@ -52,7 +52,7 @@ In modalità locale il worker non chiama Mistral. Per i PDF usa prima il testo d
 
 Sono supportate a regole visure, CIR, ENEA/asseverazioni/SAL, APE e polizze. Contratti, delibere e note di credito generano solo segnali da valutare dall’operatore; gli altri tipi sono segnalati come non supportati, senza valori inventati. L’operatore conferma o respinge ogni candidato dalla pagina Coerenza; solo i campi confermati entrano nei confronti delle regole. Il workflow salva i candidati, ricalcola gli esiti dopo le conferme e poi richiede l’approvazione degli esiti.
 
-Per misurare l’accuratezza su Mason serve un file JSON con `compilato_da`, `data` e l’elenco atteso compilato manualmente dall’operatore; consulta [MASON_ACCURACY.md](MASON_ACCURACY.md). Il comando è:
+Mason è nel set di sviluppo, non è un holdout indipendente. Per misurare l’accuratezza sul futuro holdout serve un file JSON con `compilato_da`, `data` e l’elenco atteso compilato manualmente dall’operatore; consulta [mason_accuracy.md](mason_accuracy.md). Il comando è:
 
 ```bash
 PYTHONPATH=src python3 -m coerenza.accuracy RISULTATO.json ATTESO_OPERATORE.json

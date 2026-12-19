@@ -35,7 +35,7 @@ Con `V6_EXTRACTION_MODE=locale` o `modalita_locale: true` il worker non chiama M
 
 Il workflow salva subito i candidati. L’operatore conferma o respinge valore, pagina e frammento dalla pagina Coerenza; solo i campi confermati entrano nei confronti. Dopo le conferme il workflow ricalcola le regole e salva i nuovi esiti, quindi richiede l’approvazione separata di ciascun esito. Le decisioni riferite a esiti superati dal ricalcolo sono segnate come non applicate.
 
-Per misurare l’accuratezza per tipo documento su Mason serve un ground truth con autore e data compilato manualmente dall’operatore; vedere [MASON_ACCURACY.md](../studio/coerenza-documentale/MASON_ACCURACY.md). Il comando è `PYTHONPATH=src python3 -m coerenza.accuracy RISULTATO.json ATTESO_OPERATORE.json`.
+Mason è nel set di sviluppo, non è un holdout indipendente. Per misurare l’accuratezza per tipo documento sul futuro holdout serve un ground truth con autore e data compilato manualmente dall’operatore; vedere [mason_accuracy.md](../studio/coerenza-documentale/mason_accuracy.md). Il comando è `PYTHONPATH=src python3 -m coerenza.accuracy RISULTATO.json ATTESO_OPERATORE.json`.
 
 ## Catalogo delle 17 regole
 
@@ -65,8 +65,8 @@ I confronti vengono eseguiti dopo tutti i batch, non separatamente per batch. Il
 
 ## Set di prova e metriche
 
-- **Scrittura delle regole**: Manduca-Salamone, Montegrappa, Marsilio, Sartor, con casi sintetici/anonimizzati derivati dalle richieste dell'acquirente.
-- **Holdout finale**: Mason Gino-Silvia (`VC-2026-0007`), non usato per scrivere le regole. L'elenco atteso è compilato separatamente dall'operatore prima dell'esecuzione; il test è `test_mason_holdout.py`.
+- **Set di sviluppo**: Manduca-Salamone, Montegrappa, Marsilio, Sartor e Mason Gino-Silvia, con casi sintetici/anonimizzati derivati dalle richieste dell'acquirente. Mason non è più un holdout indipendente; il test sintetico è `test_mason_development.py`.
+- **Holdout finale proposto**: BHR S.r.l. — cassetto 7719 (rate 2027–2029), da validare come pratica distinta solo tramite metadati e senza aprirne i documenti. Se non esiste come pratica separata, si userà una nuova pratica anonimizzata non presente nel development set. L'elenco atteso è compilato separatamente dall'operatore prima dell'esecuzione.
 - **Metriche**: recall = attese trovate / attese; falsi allarmi = esiti non presenti nel ground truth; accuratezza citazioni = fonti con documento, pagina, campo e valore completi / fonti totali.
 - Gli esiti in più sono elencati in `extra_da_valutare`: un operatore li classifica come anomalie vere o falsi allarmi, senza scartarli automaticamente.
 
