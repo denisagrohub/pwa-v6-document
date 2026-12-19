@@ -3633,6 +3633,49 @@ console.log('\n[39d] V6crediti: verifica del contenuto dei documenti (OCR)');
   ok(o3.ok === false && /Formato/.test(o3.error),
     'verifica doc: formato non supportato rifiutato senza chiamate di rete');
 
+  let paddleFileOk = false;
+  const chainPaddle = vd.creaClientOcrChain({
+    paddle: { client: { parseDocument: async (req) => {
+      paddleFileOk = fs.readFileSync(req.filePath, 'utf8') === '%PDF-paddle';
+      return { pages: [{ markdownText: 'testo paddle' }, { markdownText: 'seconda pagina' }] };
+    } } },
+    apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'mistral' }] })
+  });
+  const op = await chainPaddle.ocrDocumento('visura.pdf', Buffer.from('%PDF-paddle'));
+  ok(op.ok === true && op.provider === 'paddle' && op.fallback === false && op.testo === 'testo paddle\nseconda pagina' && op.pagine === 2 && paddleFileOk,
+    'verifica doc: PaddleOCR legge il file temporaneo e ha precedenza sul fallback');
+
+  const chainVuoto = vd.creaClientOcrChain({
+    paddle: { client: { parseDocument: async () => ({ pages: [{ markdownText: '   ' }] }) } },
+    apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'testo mistral' }] })
+  });
+  const ov = await chainVuoto.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(ov.ok === true && ov.provider === 'mistral' && ov.fallback === true && ov.testo === 'testo mistral',
+    'verifica doc: testo PaddleOCR vuoto attiva il fallback Mistral');
+
+  const chainErrore = vd.creaClientOcrChain({
+    paddle: { client: { parseDocument: async () => { throw new Error('indisponibile'); } } },
+    apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ pages: [{ markdown: 'fallback errore' }] })
+  });
+  const oe = await chainErrore.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(oe.ok === true && oe.provider === 'mistral' && oe.fallback === true && oe.testo === 'fallback errore',
+    'verifica doc: errore PaddleOCR attiva il fallback Mistral');
+
+  const chainFallito = vd.creaClientOcrChain({
+    paddle: { client: { parseDocument: async () => { throw new Error('indisponibile'); } } },
+    apiKey: 'k', endpoint: 'https://ocr.test/v1', httpsMod: httpsFinto({ message: 'quota esaurita' }, 429)
+  });
+  const of = await chainFallito.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(of.ok === false && of.errori.length === 2 && of.errori[0].provider === 'paddle' && of.errori[1].provider === 'mistral',
+    'verifica doc: entrambi i provider falliti restituiscono gli errori senza lanciare');
+
+  const chainSoloPaddle = vd.creaClientOcrChain({
+    paddle: { client: { parseDocument: async () => ({ pages: [{ markdownText: 'solo paddle' }] }) } }
+  });
+  const osp = await chainSoloPaddle.ocrDocumento('visura.pdf', Buffer.from('%PDF'));
+  ok(chainSoloPaddle.attiva() && osp.ok === true && osp.provider === 'paddle' && osp.fallback === false,
+    'verifica doc: PaddleOCR funziona anche senza chiave Mistral');
+
   /* Proxy: la richiesta https parte dentro il tunnel CONNECT al proxy. */
   let tunnel = null;
   const httpFinto = { request: (opts) => {
@@ -4269,6 +4312,25 @@ console.log('\n[39g] V6crediti: il sistema compila gli esiti, l\u2019operatore r
   ok(vKyc2.esito === 'ok' && vKyc2.esitoAuto === false && vKyc2.riconfermatoAt === tempo, 'crediti riconferma: la voce riconfermata mantiene l\u2019esito con la firma umana');
   const ric2 = storeAu.riconfermaTutto('tAuto');
   ok(ric2.ok === true && ric2.riconfermate === 0, 'crediti riconferma: riconfermare due volte non fa nulla la seconda');
+
+  const storeRev = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti,
+    spedizioni: { mio: (id, tenant) => (id === 'spRev' && tenant === 'tRev')
+      ? { id: 'spRev', tenant: 'tRev', cid: 'V6X-REV', nome: 'Revisione OCR', files: [
+        { id: 'r1', nome: 'visura-illeggibile.pdf', sha256: '4'.repeat(64), dimensione: 10 }] }
+      : null },
+    clock: () => tempo
+  });
+  const prRev = storeRev.creaPratica({ tenant: 'tRev', azienda: 'Rev S.r.l.', tipologia: 'superbonus110', etichetta: 'Revisione OCR', multiutenza: false });
+  storeRev.associaFile(prRev.pratica.id, 'tRev', 'sb-visura-pre', { spedizioneId: 'spRev', fileId: 'r1' });
+  storeRev.registraVerifica('tRev', 'spRev', 'r1', {
+    esito: 'avviso', aziendaTrovata: false, controlli: [], date: [], verificatoAt: 'x',
+    ocrProvider: null, ocrFallback: false, ocrErrore: 'entrambi i provider falliti', ocrDaRevisionare: true
+  });
+  const autoRev = storeRev.autoConferma('tRev');
+  const voceRev = storeRev.listaPratiche('tRev')[0].voci.find((v) => v.codice === 'sb-visura-pre');
+  ok(autoRev.ritenuti >= 1 && voceRev.esito !== 'ok' && voceRev.files[0].verifica.ocrDaRevisionare === true
+    && voceRev.files[0].verifica.ocrErrore === 'entrambi i provider falliti',
+  'crediti OCR: documento irlegibile dopo entrambi i provider resta in revisione umana');
 })();
 
 /* ---------- 39h. V6crediti fase 6: crediti IVA e 5.0, riconferme in portafoglio, lotto NPL ---------- */

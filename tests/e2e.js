@@ -55,6 +55,24 @@ const ocrSrv = require('http').createServer((rq, rs) => {
       rs.end(RESP_TSA);
       return;
     }
+    if (rq.method === 'POST' && rq.url === '/api/v2/ocr/jobs') {
+      rs.setHeader('Content-Type', 'application/json');
+      rs.end(JSON.stringify({ code: 0, data: { jobId: 'paddle-e2e' } }));
+      return;
+    }
+    if (rq.method === 'GET' && rq.url === '/api/v2/ocr/jobs/paddle-e2e') {
+      rs.setHeader('Content-Type', 'application/json');
+      rs.end(JSON.stringify({ code: 0, data: {
+        state: 'done',
+        resultUrl: { jsonUrl: 'http://127.0.0.1:4199/paddle-result.jsonl' }
+      } }));
+      return;
+    }
+    if (rq.url === '/paddle-result.jsonl') {
+      rs.setHeader('Content-Type', 'application/x-ndjson');
+      rs.end(JSON.stringify({ result: { layoutParsingResults: [{ markdown: { text: '' } }] } }) + '\n');
+      return;
+    }
     rs.setHeader('Content-Type', 'application/json');
     rs.end(JSON.stringify({ pages: [{ markdown: 'VISURA CAMERALE — ROSSI COSTRUZIONI SRL — depositata il 12/03/2099 — P.IVA 01234567890' }] }));
   });
@@ -67,6 +85,9 @@ ocrSrv.listen(4199);
 process.env.V6_TSA_URL = 'http://127.0.0.1:4199/tsa';
 process.env.MISTRAL_API_KEY = 'chiave-ocr-test';
 process.env.V6_OCR_ENDPOINT = 'http://127.0.0.1:4199/ocr';
+process.env.PADDLEOCR_ACCESS_TOKEN = '';
+process.env.PADDLEOCR_BASE_URL = 'http://127.0.0.1:4199';
+process.env.PADDLEOCR_MODEL = 'PaddleOCR-VL-1.6';
 process.env.V6_NORME_INGEST_TOKEN = 'norme-e2e-token';
 
 const srv = spawn(process.execPath, ['server/server.js'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1185,6 +1206,13 @@ function assert(cond, msg) {
   const ocrSalva = await req('POST', '/api/app/gestione/crediti-impostazioni', { chiave: 'chiave-dash-e2e-12345678' }, tok);
   assert(ocrSalva.status === 200 && ocrSalva.json().ocr.fonte === 'dashboard' && !JSON.stringify(ocrSalva.json()).includes('chiave-dash-e2e'),
     'crediti impostazioni: chiave salvata dalla console con precedenza sull\u2019ambiente, mai restituita nella risposta');
+  const ocrPaddleCorta = await req('POST', '/api/app/gestione/crediti-impostazioni', { paddleChiave: 'corta' }, tok);
+  assert(ocrPaddleCorta.status === 400, 'crediti impostazioni: token PaddleOCR troppo corto rifiutato');
+  const ocrPaddleSalva = await req('POST', '/api/app/gestione/crediti-impostazioni', { paddleChiave: 'paddle-e2e-token-1234567890' }, tok);
+  assert(ocrPaddleSalva.status === 200 && ocrPaddleSalva.json().ocr.paddle.configurato === true
+    && ocrPaddleSalva.json().ocr.paddle.fonte === 'dashboard' && ocrPaddleSalva.json().ocr.provider === 'paddle'
+    && ocrPaddleSalva.json().ocr.fallback === 'mistral' && !JSON.stringify(ocrPaddleSalva.json()).includes('paddle-e2e-token'),
+    'crediti impostazioni: token PaddleOCR salvato, provider e fallback esposti senza restituire il token');
   const paginePrima = ocrSalva.json().ocr.pagine;
   const spedDurc = await req('POST', '/api/app/gestione/spedizioni',
     { nome: 'durc-rossi', dichiarati: 1, conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
@@ -1198,9 +1226,15 @@ function assert(cond, msg) {
   const verDurc = spedDurcChiudi.json().analisi && spedDurcChiudi.json().analisi.verifiche;
   assert(spedDurcChiudi.status === 200 && verDurc && verDurc.attiva === true && verDurc.pagine >= 1,
     'crediti impostazioni: l\u2019analisi alla chiusura usa la chiave salvata e conta le pagine OCR');
+  assert(verDurc.esiti.some((x) => x.ocrProvider === 'mistral' && x.ocrFallback === true),
+    'crediti OCR e2e: testo PaddleOCR vuoto passa a Mistral e registra provider e fallback');
   const ocrDopo = await req('GET', '/api/app/gestione/crediti-impostazioni', null, tok);
   assert(ocrDopo.status === 200 && ocrDopo.json().ocr.pagine > paginePrima,
     'crediti impostazioni: il contatore di pagine OCR cresce con le analisi');
+  const ocrPaddleRim = await req('POST', '/api/app/gestione/crediti-impostazioni', { paddleChiave: '' }, tok);
+  assert(ocrPaddleRim.status === 200 && ocrPaddleRim.json().ocr.paddle.configurato === false
+    && ocrPaddleRim.json().ocr.provider === 'mistral' && ocrPaddleRim.json().ocr.fallback === null,
+    'crediti impostazioni: token PaddleOCR rimosso, resta il fallback Mistral');
   const ocrRim = await req('POST', '/api/app/gestione/crediti-impostazioni', { chiave: '' }, tok);
   assert(ocrRim.status === 200 && ocrRim.json().ocr.fonte === 'ambiente',
     'crediti impostazioni: chiave rimossa -> il sistema ripiega sulla variabile d\u2019ambiente');

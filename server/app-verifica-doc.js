@@ -1,14 +1,18 @@
 /* ── Verifica del contenuto dei documenti (fase 2 dell'analisi V6crediti) ──
  * Il riconoscimento dal nome file (fase 1) propone l'associazione; qui il
- * contenuto viene letto con l'OCR (Mistral OCR, chiave MISTRAL_API_KEY) e
+ * contenuto viene letto con PaddleOCR e, come fallback, Mistral OCR, poi
  * controllato in modo deterministico: la ragione sociale del cedente compare
  * davvero nel documento? ci sono date utili per le scadenze reali?
- * Tutto fail-open: senza chiave, con errore di rete o formato non supportato
- * la due diligence continua con il solo riconoscimento dal nome file. */
+ * Senza provider la due diligence continua con il nome file; se tutti i
+ * provider falliscono il documento resta in revisione umana. */
 
 const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const OCR_URL_DEFAULT = 'https://api.mistral.ai/v1/ocr';
 const MODELLO_DEFAULT = 'mistral-ocr-latest';
+const PADDLE_MODEL_DEFAULT = 'PaddleOCR-VL-1.6';
 /* Oltre questa dimensione il file non va in OCR: il costo per pagina non
  * giustifica documenti enormi, l'operatore li classifica a mano. */
 const BYTE_MAX_DEFAULT = 20 * 1024 * 1024;
@@ -250,4 +254,135 @@ function creaClientOcr(opzioni) {
   return { ocrDocumento, attiva: () => !!apiKey };
 }
 
-module.exports = { creaClientOcr, verificaTesto, trovaDate, nomeTrovato, normalizza, mimeDocumento, sceglieFonte, OCR_URL_DEFAULT, MODELLO_DEFAULT, BYTE_MAX_DEFAULT };
+function creaClientPaddleOcr(opzioni) {
+  const o = opzioni || {};
+  const token = String(o.token || o.apiKey || process.env.PADDLEOCR_ACCESS_TOKEN || '').trim();
+  const baseUrl = String(o.baseUrl || process.env.PADDLEOCR_BASE_URL || '').trim();
+  const modello = String(o.modello || o.model || process.env.PADDLEOCR_MODEL || PADDLE_MODEL_DEFAULT);
+  const byteMax = Number(o.byteMax || BYTE_MAX_DEFAULT);
+  let client = o.client || null;
+  let erroreClient = null;
+  if (!client && token) {
+    try {
+      const { PaddleOCRClient } = require('@paddleocr/api-sdk');
+      client = new PaddleOCRClient({
+        token,
+        ...(baseUrl ? { baseUrl } : {}),
+        requestTimeout: Number(o.requestTimeout || process.env.PADDLEOCR_REQUEST_TIMEOUT_MS) || 300000,
+        pollTimeout: Number(o.pollTimeout || process.env.PADDLEOCR_POLL_TIMEOUT_MS) || 600000,
+        ...(o.fetch ? { fetch: o.fetch } : {})
+      });
+    } catch (err) {
+      erroreClient = err;
+    }
+  }
+  if (client && typeof client.parseDocument !== 'function') {
+    client = null;
+    erroreClient = new Error('Client PaddleOCR senza parseDocument');
+  }
+
+  async function ocrDocumento(nome, buffer) {
+    const mime = mimeDocumento(nome);
+    if (!mime) return { ok: false, error: 'Formato non supportato dall\u2019OCR (solo PDF e immagini)', provider: 'paddle' };
+    if (!buffer || !buffer.length) return { ok: false, error: 'File vuoto', provider: 'paddle' };
+    if (buffer.length > byteMax) return { ok: false, error: 'File oltre il limite OCR di ' + Math.round(byteMax / 1024 / 1024) + ' MB', provider: 'paddle' };
+    if (!client) {
+      return {
+        ok: false,
+        error: erroreClient ? 'PaddleOCR: ' + (erroreClient.message || 'client non disponibile') : 'PaddleOCR non configurato',
+        provider: 'paddle'
+      };
+    }
+    const parte = /\.(pdf|png|jpe?g|webp)$/i.exec(String(nome || ''));
+    const est = parte ? '.' + parte[1].toLowerCase() : '.bin';
+    let dir = null;
+    try {
+      dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'v6-paddle-'));
+      const filePath = path.join(dir, 'documento' + est);
+      await fs.promises.writeFile(filePath, buffer, { mode: 0o600 });
+      const result = await client.parseDocument({
+        filePath,
+        model: modello,
+        options: o.options || { prettifyMarkdown: true }
+      });
+      const pages = result && Array.isArray(result.pages) ? result.pages : [];
+      const testo = pages.map((p) => {
+        if (!p) return '';
+        if (typeof p.markdownText === 'string') return p.markdownText;
+        return p.markdown && typeof p.markdown.text === 'string' ? p.markdown.text : '';
+      }).filter(Boolean).join('\n') || String((result && (result.markdownText || result.text)) || '');
+      if (!testo.trim()) return { ok: false, error: 'PaddleOCR senza testo riconosciuto', provider: 'paddle' };
+      return { ok: true, testo, pagine: pages.length || 1, provider: 'paddle' };
+    } catch (err) {
+      return { ok: false, error: 'PaddleOCR: ' + (err.message || 'non raggiungibile'), provider: 'paddle' };
+    } finally {
+      if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => null);
+    }
+  }
+
+  return { ocrDocumento, attiva: () => !!token || !!client };
+}
+
+function creaClientOcrChain(opzioni) {
+  const o = opzioni || {};
+  const paddleConf = o.paddle === false ? null : o.paddle || (o.paddleToken ? {
+    token: o.paddleToken,
+    baseUrl: o.paddleBaseUrl,
+    modello: o.paddleModello
+  } : null);
+  const paddle = paddleConf ? creaClientPaddleOcr(paddleConf) : null;
+  const mistral = o.apiKey ? creaClientOcr({
+    apiKey: o.apiKey,
+    endpoint: o.endpoint,
+    modello: o.modello,
+    byteMax: o.byteMax,
+    httpsMod: o.httpsMod,
+    httpMod: o.httpMod,
+    proxy: o.proxy
+  }) : null;
+  const catena = [];
+  if (paddle && paddle.attiva()) catena.push({ provider: 'paddle', client: paddle });
+  if (mistral && mistral.attiva()) catena.push({ provider: 'mistral', client: mistral });
+
+  return {
+    attiva: () => catena.length > 0,
+    async ocrDocumento(nome, buffer) {
+      const errori = [];
+      let paddleTentato = false;
+      for (const item of catena) {
+        if (item.provider === 'paddle') paddleTentato = true;
+        const result = await item.client.ocrDocumento(nome, buffer);
+        if (result && result.ok && String(result.testo || '').trim()) {
+          return Object.assign({}, result, {
+            provider: item.provider,
+            fallback: item.provider === 'mistral' && paddleTentato
+          });
+        }
+        errori.push({ provider: item.provider, error: (result && result.error) || 'OCR senza testo riconosciuto' });
+      }
+      return {
+        ok: false,
+        error: errori.map((e) => e.provider + ': ' + e.error).join('; ') || 'OCR non configurato',
+        errori,
+        provider: null,
+        fallback: false
+      };
+    }
+  };
+}
+
+module.exports = {
+  creaClientOcr,
+  creaClientPaddleOcr,
+  creaClientOcrChain,
+  verificaTesto,
+  trovaDate,
+  nomeTrovato,
+  normalizza,
+  mimeDocumento,
+  sceglieFonte,
+  OCR_URL_DEFAULT,
+  MODELLO_DEFAULT,
+  PADDLE_MODEL_DEFAULT,
+  BYTE_MAX_DEFAULT
+};

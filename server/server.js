@@ -5349,6 +5349,14 @@ async function handleGestioneCreditiImpostazioni(req, res) {
       salvaImpostazioniSistema();
       audit.append('operatore', 'crediti-ocr-chiave', { azione: k ? 'salvata' : 'rimossa' });
     }
+    if (payload && payload.paddleChiave !== undefined) {
+      const k = String(payload.paddleChiave || '').trim();
+      if (k && k.length < 16) return sendJson(res, 400, { ok: false, error: 'Il token PaddleOCR non sembra valido (troppo corto)' });
+      if (k) impostazioniSistema.paddleOcrChiave = k;
+      else delete impostazioniSistema.paddleOcrChiave;
+      salvaImpostazioniSistema();
+      audit.append('operatore', 'crediti-ocr-paddle-chiave', { azione: k ? 'salvata' : 'rimossa' });
+    }
     return sendJson(res, 200, { ok: true, ocr: sistemaOcrStato() });
   }
   return sendJson(res, 200, { ok: true, ocr: sistemaOcrStato() });
@@ -5506,7 +5514,7 @@ async function leggiFileDecifrato(spedId, fileId, tenant, byteMax) {
 
 /* Analisi automatica dei documenti del cedente: propone le associazioni
  * (KYC + checklist), prepara le bozze di report delle sue pratiche e, se
- * l'OCR e' configurato (MISTRAL_API_KEY), verifica il contenuto dei documenti
+ * l'OCR e' configurato (PaddleOCR o Mistral), verifica il contenuto dei documenti
  * appena collegati: ragione sociale, date reali per le scadenze. */
 const OCR_DOC_MAX = 6;
 /* Limite di documenti ambigui classificati col contenuto (OCR) per analisi:
@@ -5661,50 +5669,37 @@ async function analizzaCedente(tenant, opzioni) {
    * quel che si riconosce entra in KYC e checklist con le stesse regole
    * (instradamento per cantiere e dedup compresi), il resto resta in
    * attesa dell'analisi successiva (limite OCR_AMB_MAX per passata). */
-  const ocrConf = chiaveOcr();
-  analisi.ocr = { attiva: false, esaminate: 0, riconosciuti: 0, saltati: 0, esiti: [] };
-  if (ocrConf.chiave && (analisi.ambigui || []).length) {
-    const clientOcr = verificaDoc.creaClientOcr({
-      apiKey: ocrConf.chiave,
-      endpoint: process.env.V6_OCR_ENDPOINT,
-      modello: process.env.V6_OCR_MODEL
-    });
-    analisi.ocr.attiva = clientOcr.attiva();
-    if (analisi.ocr.attiva) {
-      const daLeggere = analisi.ambigui.filter((a) => a.spedizioneId && a.fileId && !/\.p7m$/i.test(a.nome)).slice(0, OCR_AMB_MAX);
-      const colTesto = [];
-      for (const a of daLeggere) {
-        analisi.ocr.esaminate++;
-        const buffer = await leggiContenuto(a);
-        if (!buffer) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' }); continue; }
-        const ocr = await clientOcr.ocrDocumento(a.nome, buffer);
-        if (!ocr.ok || !ocr.testo) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: ocr.error || 'Testo non estratto' }); continue; }
-        analisi.ocr.pagine = (analisi.ocr.pagine || 0) + (Number(ocr.pagine) || 0);
-        colTesto.push({ spedizioneId: a.spedizioneId, spedizioneNome: a.spedizioneNome, fileId: a.fileId, nome: a.nome, sha256: a.sha256, testo: ocr.testo });
-      }
-      if (colTesto.length) {
-        const seconda = creditiStore.proponiAnalisi(tenant, colTesto);
-        if (seconda.ok) {
-          analisi.associazioni.push(...(seconda.analisi.associazioni || []).map((x) => Object.assign({ daOcr: true }, x)));
-          analisi.kyc.push(...(seconda.analisi.kyc || []).map((x) => Object.assign({ daOcr: true }, x)));
-          analisi.ambigui = analisi.ambigui.filter((a) => !colTesto.some((c) => c.fileId === a.fileId && c.spedizioneId === a.spedizioneId)
-            || seconda.analisi.ambigui.some((b) => b.fileId === a.fileId && b.spedizioneId === a.spedizioneId));
-          analisi.ocr.riconosciuti = (seconda.analisi.associazioni || []).length + (seconda.analisi.kyc || []).length;
-        }
+  const clientOcr = clientOcrConfigurato();
+  analisi.ocr = { attiva: clientOcr.attiva(), esaminate: 0, riconosciuti: 0, saltati: 0, esiti: [] };
+  if (analisi.ocr.attiva && (analisi.ambigui || []).length) {
+    const daLeggere = analisi.ambigui.filter((a) => a.spedizioneId && a.fileId && !/\.p7m$/i.test(a.nome)).slice(0, OCR_AMB_MAX);
+    const colTesto = [];
+    for (const a of daLeggere) {
+      analisi.ocr.esaminate++;
+      const buffer = await leggiContenuto(a);
+      if (!buffer) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' }); continue; }
+      const ocr = await clientOcr.ocrDocumento(a.nome, buffer);
+      if (!ocr.ok || !ocr.testo) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: ocr.error || 'Testo non estratto', ocrProvider: ocr.provider || null, ocrFallback: ocr.fallback === true }); continue; }
+      analisi.ocr.pagine = (analisi.ocr.pagine || 0) + (Number(ocr.pagine) || 0);
+      colTesto.push({ spedizioneId: a.spedizioneId, spedizioneNome: a.spedizioneNome, fileId: a.fileId, nome: a.nome, sha256: a.sha256, testo: ocr.testo, ocrProvider: ocr.provider, ocrFallback: ocr.fallback === true });
+    }
+    if (colTesto.length) {
+      const seconda = creditiStore.proponiAnalisi(tenant, colTesto);
+      if (seconda.ok) {
+        analisi.associazioni.push(...(seconda.analisi.associazioni || []).map((x) => Object.assign({ daOcr: true }, x)));
+        analisi.kyc.push(...(seconda.analisi.kyc || []).map((x) => Object.assign({ daOcr: true }, x)));
+        analisi.ambigui = analisi.ambigui.filter((a) => !colTesto.some((c) => c.fileId === a.fileId && c.spedizioneId === a.spedizioneId)
+          || seconda.analisi.ambigui.some((b) => b.fileId === a.fileId && b.spedizioneId === a.spedizioneId));
+        analisi.ocr.riconosciuti = (seconda.analisi.associazioni || []).length + (seconda.analisi.kyc || []).length;
       }
     }
   }
 
-  /* Fase 2: verifica del contenuto con l'OCR (fail-open: senza chiave o con
-   * errori la due diligence continua col solo riconoscimento dal nome file). */
-  analisi.verifiche = { attiva: false, esaminate: 0, ok: 0, avvisi: 0, esiti: [], pagine: 0, pagineTotali: 0 };
-  if (ocrConf.chiave) {
-    const client = verificaDoc.creaClientOcr({
-      apiKey: ocrConf.chiave,
-      endpoint: process.env.V6_OCR_ENDPOINT,
-      modello: process.env.V6_OCR_MODEL
-    });
-    analisi.verifiche.attiva = client.attiva();
+  /* Fase 2: verifica del contenuto con la catena OCR. Senza provider la due
+   * diligence continua col riconoscimento dal nome; se tutti i provider
+   * falliscono il documento resta in revisione umana. */
+  analisi.verifiche = { attiva: clientOcr.attiva(), esaminate: 0, ok: 0, avvisi: 0, esiti: [], pagine: 0, pagineTotali: 0 };
+  if (analisi.verifiche.attiva) {
     const nomeAzienda = creditiStore.nomeCedente(tenant);
     const bersagli = [];
     for (const k of analisi.kyc || []) bersagli.push(k);
@@ -5724,20 +5719,42 @@ async function analizzaCedente(tenant, opzioni) {
         analisi.verifiche.esiti.push({ file: b.file, voce: b.voce, esito: 'saltato', dettaglio: 'File non leggibile (serve la modalita\u2019 conservazione)' });
         continue;
       }
-      const ocr = await client.ocrDocumento(b.file, buffer);
+      const ocr = await clientOcr.ocrDocumento(b.file, buffer);
       if (!ocr.ok) {
+        const dettaglio = ocr.error || 'Testo non estratto';
+        const esitoErrore = {
+          esito: 'avviso',
+          aziendaTrovata: false,
+          date: [],
+          controlli: [{ id: 'ocr', esito: 'avviso', dettaglio: 'OCR non riuscito: ' + dettaglio }],
+          verificatoAt: new Date().toISOString(),
+          ocrProvider: ocr.provider || null,
+          ocrFallback: ocr.fallback === true,
+          ocrErrore: dettaglio,
+          ocrDaRevisionare: true
+        };
+        const regErrore = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoErrore);
+        if (regErrore.ok) salvaCrediti();
         analisi.verifiche.avvisi++;
-        analisi.verifiche.esiti.push({ file: b.file, voce: b.voce, esito: 'saltato', dettaglio: ocr.error });
+        analisi.verifiche.esiti.push({
+          file: b.file, voce: b.voce, esito: 'saltato', dettaglio,
+          ocrProvider: ocr.provider || null, ocrFallback: ocr.fallback === true, ocrDaRevisionare: true
+        });
         continue;
       }
-      const esitoV = verificaDoc.verificaTesto(b.file, ocr.testo, { azienda: nomeAzienda });
+      const esitoV = Object.assign(verificaDoc.verificaTesto(b.file, ocr.testo, { azienda: nomeAzienda }), {
+        ocrProvider: ocr.provider || null,
+        ocrFallback: ocr.fallback === true,
+        ocrDaRevisionare: false
+      });
       const reg = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoV);
       if (reg.ok) salvaCrediti();
       if (esitoV.esito === 'ok') analisi.verifiche.ok++;
       else analisi.verifiche.avvisi++;
       analisi.verifiche.esiti.push({
         file: b.file, voce: b.voce, esito: esitoV.esito,
-        aziendaTrovata: esitoV.aziendaTrovata, date: esitoV.date, pagine: ocr.pagine
+        aziendaTrovata: esitoV.aziendaTrovata, date: esitoV.date, pagine: ocr.pagine,
+        ocrProvider: esitoV.ocrProvider, ocrFallback: esitoV.ocrFallback
       });
       analisi.verifiche.pagine += Number(ocr.pagine) || 0;
     }
@@ -5959,18 +5976,12 @@ async function handleGestioneCassetto(req, res, id) {
   }
   let testo = buffer.toString('utf8');
   let ocr = false;
+  let ocrEsito = null;
   if (!parse) {
-    const ocrConf = chiaveOcr();
-    if (ocrConf.chiave) {
-      const client = verificaDoc.creaClientOcr({
-        apiKey: ocrConf.chiave,
-        endpoint: process.env.V6_OCR_ENDPOINT,
-        modello: process.env.V6_OCR_MODEL
-      });
-      if (client.attiva()) {
-        const esitoOcr = await client.ocrDocumento(f.nome, buffer);
-        if (esitoOcr.ok) { testo = esitoOcr.testo; ocr = true; }
-      }
+    const client = clientOcrConfigurato();
+    if (client.attiva()) {
+      ocrEsito = await client.ocrDocumento(f.nome, buffer);
+      if (ocrEsito.ok) { testo = ocrEsito.testo; ocr = true; }
     }
     parse = creditiStore.parsaCassetto(testo);
   }
@@ -5978,11 +5989,17 @@ async function handleGestioneCassetto(req, res, id) {
   if (!ric.ok) return sendJson(res, 400, { ok: false, error: ric.error });
   audit.append('operatore', 'credito-cassetto-proposta', {
     id, codice: recOp.codice, righe: parse.righe.length, discrepanze: ric.discrepanze.length, ocr,
+    ocrProvider: ocrEsito ? ocrEsito.provider : null, ocrFallback: ocrEsito ? ocrEsito.fallback === true : false,
     piattaforma: piattaforma ? { codici: piattaforma.sezioni.map((s) => s.codiceTributo), righe: piattaforma.righe.length, controlli: piattaforma.controlli.length } : null
   });
   return sendJson(res, 200, {
     ok: true, righe: parse.righe, discrepanze: ric.discrepanze,
-    fonte: { spedizioneId, fileId, nome: f.nome, ocr },
+    fonte: {
+      spedizioneId, fileId, nome: f.nome, ocr,
+      ocrProvider: ocrEsito ? ocrEsito.provider : null,
+      ocrFallback: ocrEsito ? ocrEsito.fallback === true : false,
+      ocrErrore: ocrEsito && !ocrEsito.ok ? ocrEsito.error : null
+    },
     piattaforma: piattaforma ? {
       intestazione: piattaforma.intestazione,
       sezioni: piattaforma.sezioni.map((s) => ({ codiceTributo: s.codiceTributo, descrizione: s.descrizione, righe: s.righe, totale: s.totale })),
@@ -6555,14 +6572,41 @@ function salvaImpostazioniSistema() { persist.salvaJsonAtomico(SISTEMA_FILE, imp
  * o si ruota dalla console senza toccare il deploy. V6_CREDITI_OCR=off la
  * disattiva del tutto. */
 function chiaveOcr() {
-  return verificaDoc.sceglieFonte(impostazioniSistema.ocrChiave, process.env.MISTRAL_API_KEY, process.env.V6_CREDITI_OCR === 'off');
+  const base = verificaDoc.sceglieFonte(impostazioniSistema.ocrChiave, process.env.MISTRAL_API_KEY, process.env.V6_CREDITI_OCR === 'off');
+  const off = base.off;
+  const paddleSalvata = String(impostazioniSistema.paddleOcrChiave || '').trim();
+  const paddleAmbiente = String(process.env.PADDLEOCR_ACCESS_TOKEN || '').trim();
+  return Object.assign(base, {
+    paddleToken: off ? '' : paddleSalvata || paddleAmbiente,
+    paddleFonte: off ? null : paddleSalvata ? 'dashboard' : paddleAmbiente ? 'ambiente' : null,
+    paddleBaseUrl: off ? '' : String(process.env.PADDLEOCR_BASE_URL || '').trim(),
+    paddleModello: off ? '' : String(process.env.PADDLEOCR_MODEL || verificaDoc.PADDLE_MODEL_DEFAULT)
+  });
+}
+function clientOcrConfigurato() {
+  const c = chiaveOcr();
+  return verificaDoc.creaClientOcrChain({
+    apiKey: c.chiave,
+    endpoint: process.env.V6_OCR_ENDPOINT,
+    modello: process.env.V6_OCR_MODEL,
+    paddle: c.paddleToken ? {
+      token: c.paddleToken,
+      baseUrl: c.paddleBaseUrl,
+      modello: c.paddleModello
+    } : false
+  });
 }
 function sistemaOcrStato() {
   const c = chiaveOcr();
+  const paddle = !!c.paddleToken;
   return {
-    attiva: !!c.chiave,
-    fonte: c.fonte,
+    attiva: !!(c.chiave || paddle),
+    fonte: c.fonte || c.paddleFonte || null,
+    mistralFonte: c.fonte,
     off: c.off,
+    provider: paddle ? 'paddle' : c.chiave ? 'mistral' : null,
+    fallback: paddle && c.chiave ? 'mistral' : null,
+    paddle: { configurato: paddle, fonte: c.paddleFonte, modello: paddle ? c.paddleModello : null },
     pagine: Number(impostazioniSistema.ocrPagine) || 0,
     modello: process.env.V6_OCR_MODEL || verificaDoc.MODELLO_DEFAULT
   };

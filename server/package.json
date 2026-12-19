@@ -12,6 +12,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@paddleocr/api-sdk": "^0.2.3",
     "node-unrar-js": "^2.0.2",
     "nodemailer": "^6.9.14",
     "pdf-lib": "^1.17.1",

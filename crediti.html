@@ -121,9 +121,14 @@
     <div class="intestazione">
       <h2>⚙️ Impostazioni</h2>
     </div>
-    <p class="vuoto">Verifica del contenuto dei documenti con l'OCR (Mistral): la ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. La chiave si salva qui e ha la precedenza su quella d'ambiente: non viene mai mostrata né restituita dal server.</p>
+    <p class="vuoto">Verifica del contenuto dei documenti con PaddleOCR e, se il testo non è leggibile, fallback su Mistral OCR: la ragione sociale del cedente e le date reali vengono lette dai documenti, per le scadenze e i controlli KYC. I token si salvano qui e hanno la precedenza su quelli d'ambiente: non vengono mai mostrati né restituiti dal server.</p>
     <div class="riga" id="ocr-stato">
       <div class="principale"><strong>🧾 Verifica contenuti (OCR)</strong><span class="dettaglio" id="ocr-dettaglio">…</span></div>
+    </div>
+    <div class="modulo">
+      <label>Token PaddleOCR (nuovo) <input type="password" id="ocr-paddle-chiave" placeholder="token AI Studio" autocomplete="off"></label>
+      <button class="btn mini" id="ocr-paddle-salva" type="button">💾 Salva token</button>
+      <button class="btn mini ghost" id="ocr-paddle-rimuovi" type="button">Rimuovi</button>
     </div>
     <div class="modulo">
       <label>Chiave Mistral (nuova) <input type="password" id="ocr-chiave" placeholder="sk-…" autocomplete="off"></label>
@@ -326,11 +331,17 @@
     if (!d) return;
     if (!ocr) { d.textContent = 'Stato non disponibile.'; return; }
     if (ocr.off) { d.textContent = 'Verifica disattivata dal server (V6_CREDITI_OCR=off).'; return; }
+    var provider = ocr.provider === 'paddle' ? 'PaddleOCR' : ocr.provider === 'mistral' ? 'Mistral' : 'nessuno';
     var msg = ocr.attiva
-      ? 'Attiva · chiave da ' + (ocr.fonte === 'dashboard' ? 'impostazioni (questa pagina)' : 'variabile d\u2019ambiente')
-      : 'Non attiva: serve una chiave Mistral, salvabile qui sotto.';
-    if (ocr.attiva && ocr.fonte === 'ambiente') msg += ' — salvandone una qui avrà la precedenza.';
-    msg += ' · ' + (ocr.pagine || 0) + ' pagine processate in totale · modello ' + (ocr.modello || 'mistral-ocr-latest') + '.';
+      ? 'Attiva · provider principale: ' + provider
+      : 'Non attiva: serve il token PaddleOCR o la chiave Mistral.';
+    if (ocr.paddle && ocr.paddle.configurato) {
+      msg += ' · PaddleOCR ' + (ocr.paddle.fonte === 'dashboard' ? 'salvato qui' : 'da ambiente')
+        + ' · modello ' + (ocr.paddle.modello || 'PaddleOCR-VL-1.6');
+    }
+    if (ocr.fallback) msg += ' · fallback Mistral configurato';
+    if (ocr.attiva && (ocr.mistralFonte || (ocr.provider === 'mistral' ? ocr.fonte : null)) === 'ambiente') msg += ' — la chiave Mistral salvata qui avrà la precedenza.';
+    msg += ' · ' + (ocr.pagine || 0) + ' pagine processate in totale · modello Mistral ' + (ocr.modello || 'mistral-ocr-latest') + '.';
     d.textContent = msg;
   }
   $('ocr-salva').addEventListener('click', function () {
@@ -342,6 +353,16 @@
   });
   $('ocr-rimuovi').addEventListener('click', function () {
     inviaChiaveOcr({ chiave: '' }, '🗑 Chiave rimossa: se c\u2019è quella d\u2019ambiente, il sistema ripiega su di essa.');
+  });
+  $('ocr-paddle-salva').addEventListener('click', function () {
+    var k = ($('ocr-paddle-chiave').value || '').trim();
+    if (!k) { stato('❌ Incolla il token PaddleOCR (AI Studio).', true); return; }
+    inviaChiaveOcr({ paddleChiave: k }, '✅ Token PaddleOCR salvato: sarà il provider principale.').then(function () {
+      $('ocr-paddle-chiave').value = '';
+    });
+  });
+  $('ocr-paddle-rimuovi').addEventListener('click', function () {
+    inviaChiaveOcr({ paddleChiave: '' }, '🗑 Token PaddleOCR rimosso: se c\u2019è quello d\u2019ambiente, il sistema ripiega su di esso.');
   });
   function inviaChiaveOcr(corpo, msgOk) {
     return richiedi('/api/app/gestione/crediti-impostazioni', {
