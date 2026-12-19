@@ -4,7 +4,7 @@
  * e i campi specifici; aggiungere una tipologia = aggiungere un template.
  * Ogni voce si collega a un file di una SPEDIZIONE CERTIFICATA (vedi
  * app-spedizioni.js): nome, SHA-256 e CID V6X- restano nella voce, cosi'
- * ogni documento della pratica ha data certa e verifica pubblica.
+ * ogni documento della pratica ha impronta SHA-256 e CID di integrità.
  * La SCHEDA CEDENTE (KYC aziendale: visure, bilanci, DURC...) e' separata e
  * condivisa tra tutte le pratiche del tenant: si verifica una volta. */
 
@@ -671,6 +671,26 @@ const FAMIGLIE_DOC = {
 /* Stesse misure di pagina del certificato (certificato-pagina.js): il report
  * usa la STESSA grafica, quindi stessi margini. */
 const W = 595.28, M = 48;
+const FESTIVITA_FISSE = new Set(['01-01', '06-01', '25-04', '01-05', '02-06', '15-08', '01-11', '08-12', '25-12', '26-12']);
+
+function pasquaMonday(anno) {
+  const a = anno % 19, b = Math.floor(anno / 100), c = anno % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  const pasqua = new Date(Date.UTC(anno, month - 1, day));
+  pasqua.setUTCDate(pasqua.getUTCDate() + 1);
+  return pasqua.toISOString().slice(0, 10);
+}
+
+function giornoFestivo(d) {
+  const iso = d.toISOString().slice(0, 10);
+  const giorno = d.getUTCDay();
+  return giorno === 0 || giorno === 6 || FESTIVITA_FISSE.has(iso.slice(8, 10) + '-' + iso.slice(5, 7)) || iso === pasquaMonday(d.getUTCFullYear());
+}
 
 const cassettoCsv = require('./app-cassetto-csv.js');
 
@@ -1104,6 +1124,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
      * fatti di flusso, non difetti documentali. Nel report vanno in una riga
      * a parte, non mescolati alle motivazioni documentali. */
     const motivoProcesso = [];
+    const senzaEsito = [];
     let esito = 'completo';
     const bump = (e, why, processo) => {
       if (GRAVITA_CREDITO[e] > GRAVITA_CREDITO[esito]) esito = e;
@@ -1118,9 +1139,12 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       const v = p.voci.find((x) => x.codice === item.codice);
       if (v && v.esito === 'ok') continue;
       const mat = matriceDi(t, item.codice);
-      if (!v || !v.esito) bump('incompleto', titoloDi(item.codice) + ': esito non ancora dato dall\u2019operatore', true);
+      if (!v || !v.esito) { bump('incompleto', null, true); senzaEsito.push(titoloDi(item.codice)); }
       else if (v.esito === 'da-approfondire') bump(GRAVITA_CREDITO[mat.difetto] > GRAVITA_CREDITO['incompleto'] ? mat.difetto : 'da-rigenerare', titoloDi(item.codice) + ': da approfondire');
       else if (v.esito === 'bloccante') bump(mat.difetto, titoloDi(item.codice) + ': bloccante');
+    }
+    if (senzaEsito.length) {
+      motivoProcesso.push(senzaEsito.length + ' voci obbligatorie senza esito operatore: ' + senzaEsito.slice(0, 3).join('; ') + (senzaEsito.length > 3 ? '…' : ''));
     }
     for (const q of p.quote || []) {
       if (q.statoCassetto === 'sospeso' || q.statoCassetto === 'bloccato') bump('da-depurare', 'Quota ' + q.anno + ': nel cassetto il credito risulta ' + q.statoCassetto);
@@ -1276,8 +1300,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       let aggiunti = 0;
       while (aggiunti < giorni) {
         d.setUTCDate(d.getUTCDate() + 1);
-        const g = d.getUTCDay();
-        if (g !== 0 && g !== 6) aggiunti++;
+        if (!giornoFestivo(d)) aggiunti++;
       }
       return d.toISOString().slice(0, 10);
     };
@@ -1310,10 +1333,30 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
         auto: true
       });
     }
+    const rimedioRiepilogo = [];
+    const gruppiCedente = new Map();
+    for (const r of rimedioProposto.filter((x) => x.responsabile === 'cedente' && x.azione.startsWith('richiedere al cedente:'))) {
+      const famiglia = matriceDi(t, r.codice).famiglia || '—';
+      if (!gruppiCedente.has(famiglia)) gruppiCedente.set(famiglia, []);
+      gruppiCedente.get(famiglia).push(r);
+    }
+    const scadenzaRichiesta = scadenzaLav(5);
+    for (const [famiglia, items] of gruppiCedente) {
+      rimedioRiepilogo.push({
+        codice: items[0].codice,
+        codici: items.map((x) => x.codice),
+        anomalia: 'Documenti da richiedere — Famiglia ' + famiglia,
+        azione: 'richiedere al cedente: ' + items.map((x) => titoloDi(x.codice)).join('; '),
+        responsabile: 'cedente',
+        scadenza: scadenzaRichiesta,
+        auto: true
+      });
+    }
+    rimedioRiepilogo.push(...rimedioProposto.filter((x) => x.responsabile !== 'cedente' || !x.azione.startsWith('richiedere al cedente:')));
     return {
       completezza, copertura, mancanti, senzaDocumento, inAttesa, bloccanti,
       pronta: mancanti.length === 0, esitoCredito: esitoDiCredito(p, { verificato: conteggi.verificato }), importi: imp,
-      righe, conteggi, coperturaVoce, presenza, presenzaDettaglio, verificata, bloccantiPresentazione, presentabile, rimedioProposto
+      righe, conteggi, coperturaVoce, presenza, presenzaDettaglio, verificata, bloccantiPresentazione, presentabile, rimedioProposto, rimedioRiepilogo
     };
   }
 
@@ -1849,9 +1892,10 @@ function logoV6creditiBuf() {
       if (o.bold) opts.font = L.bold;
       page.drawText(P(String(s)), opts);
     };
-    const pill = (x, y, label, color) => {
-      page.drawRectangle({ x, y, width: 64, height: 11, color, borderWidth: 0.4, borderColor: C.line });
-      centrato(x + 32, y + 3, label, { bold: true, size: 6.4 });
+    const pill = (x, y, label, color, width) => {
+      const wd = width || 64;
+      page.drawRectangle({ x, y, width: wd, height: 11, color, borderWidth: 0.4, borderColor: C.line });
+      centrato(x + wd / 2, y + 3, label, { bold: true, size: 6.4 });
     };
 
     /* ── Intestazione ── */
@@ -1884,7 +1928,7 @@ function logoV6creditiBuf() {
       { a: 'ESITO', b: (ec.esito || 'incompleto').toUpperCase(), d: val.presentabile ? 'pronto per la proposta' : ('Bloccato: ' + nDaLavorare + ' voci mancanti, parziali o da integrare'), col: esitoColore },
       { a: 'PRESENZA', b: val.presenza + '%', d: val.presenzaDettaglio.con + ' di ' + su + ' voci obbligatorie con file valido', col: val.presenza >= 100 ? C.grn : C.amb },
       { a: 'VERIFICATO', b: val.verificata + '%', d: val.conteggi.verificato + ' di ' + su + ' confermate dall\u2019operatore', col: val.conteggi.verificato > 0 ? C.grn : C.red },
-      { a: 'IMPORTO CEDIBILE', b: imp.cedibile > 0 ? fmtEuro(imp.cedibile) : 'n.d.', d: imp.cedibile > 0 ? 'importo cedibile dichiarato' : '0 \u20ac nel registro: da valorizzare', col: imp.cedibile > 0 ? C.grn : C.red },
+      { a: 'IMPORTO CEDIBILE', b: imp.cedibile > 0 ? fmtEuro(imp.cedibile) : 'n.d.', d: imp.cedibile > 0 ? (val.presentabile ? 'importo cedibile dichiarato' : 'importo dichiarato, credito non presentabile') : '0 \u20ac nel registro: importo da inserire', col: imp.cedibile > 0 ? (val.presentabile ? C.grn : C.amb) : C.red },
       { a: 'PRESENTABILE ALL\u2019ACQUIRENTE', b: val.presentabile ? 'SI\u2019' : 'NO', d: val.presentabile ? 'nessun bloccante aperto' : (blocco.length + ' bloccanti aperti in famiglie A\u2013F'), col: val.presentabile ? C.grn : C.red }
     ];
     kpis.forEach((k, i) => {
@@ -1902,7 +1946,9 @@ function logoV6creditiBuf() {
     let top = ky - 16;
     if (cpaA3.righe.length) {
       const righeStrip = wr('CEDIBILE COME DA CASSETTO, PER ANNO \u2014 totale ' + fmtEuro(cpaA3.totale) + ' ancora cedibili al momento del report'
-        + (cpaA3.daCassetto ? ' (cassetto azienda riconciliato)' : ' (da quote di pratica)') + ': '
+        + (cpaA3.daCassetto
+          ? (fonte && fonte.cassettoUfficiale ? ' (cassetto azienda verificato AE)' : ' (da CSV aziendale, non verificato AE)')
+          : ' (da quote di pratica: cassetto non riconciliato con estratto AE)') + ': '
         + cpaA3.righe.map((r) => r.anno + ': ' + fmtEuro(r.cedibile) + (r.cassetto != null && r.cassetto !== r.cedibile ? ' su ' + fmtEuro(r.cassetto) : '')).join('  \u00b7  '), 8.4, AL - 2 * MX);
       for (let i = 0; i < Math.min(righeStrip.length, 2); i++) {
         txt(MX, top - i * 10, righeStrip[i], { bold: true, size: 8.4, color: C.navy });
@@ -1932,26 +1978,31 @@ function logoV6creditiBuf() {
     for (const [nome, wd] of cols) { txt(cx + 5, y - 10, nome, { bold: true, size: 7.5, color: C.white }); cx += wd; }
     y -= 14;
 
-    const rowInclusa = (r) => voceAttiva(r.item, p) || (r.v.files || []).length > 0
-      || ['sb-delibera', 'sb-millesimali', 'sb-cassetto-fiscale'].includes(r.item.codice);
-    const nuovaVoce = (r) => !voceAttiva(r.item, p) && ['sb-delibera', 'sb-millesimali'].includes(r.item.codice)
-      || r.item.codice === 'sb-cassetto-fiscale';
+    const rowInclusa = (r) => (r.item.obbligatoria && voceAttiva(r.item, p)) || (r.v.files || []).length > 0;
+    const nuovaVoce = (r) => voceAttiva(r.item, p) && r.item.codice === 'sb-cassetto-fiscale';
     const notaDi = (r) => {
       const note = [];
       const cop = val.coperturaVoce.get(r.item.codice);
       if (cop && cop.nota) note.push(cop.nota);
       for (const f of r.v.files || []) if (!f.entry && !fileAperto(f.nome)) { note.push('archivio non aperto'); break; }
       if (r.sv.parziale) note.push('copre solo una parte della voce');
+      if (!voceAttiva(r.item, p)) note.push('voce non applicabile alla condizione della pratica');
       return note;
     };
     const azioneDi = (r) => {
+      if (!voceAttiva(r.item, p)) return 'verificare la coerenza con la condizione della pratica';
       const prop = (val.rimedioProposto || []).find((x) => x.codice === r.item.codice);
-      if (prop) return prop.azione;
-      if (r.sv.stato === 'verificato') return 'confermato dall\u2019operatore';
-      if (r.sv.stato === 'arrivato') return 'conferma l\u2019esito';
+      if (prop) {
+        if (prop.azione.startsWith('richiedere al cedente:')) return 'richiedere al cedente';
+        if (prop.azione.startsWith('richiedere il documento completo')) return 'richiedere documento completo';
+        if (prop.azione.startsWith('rigenerare o integrare')) return 'rigenerare o integrare';
+        return prop.azione;
+      }
+      if (r.sv.stato === 'verificato') return 'confermato';
+      if (r.sv.stato === 'arrivato') return 'conferma esito';
       return '-';
     };
-    const FS = 8.2, LD = 10.2;
+    const FS = 7.4, LD = 8.8;
     let matriceTroncata = false;
     for (const fam of Object.keys(FAMIGLIE_DOC)) {
       const righeFam = val.righe.filter((r) => matriceDi(t, r.item.codice).famiglia === fam && rowInclusa(r));
@@ -1967,26 +2018,27 @@ function logoV6creditiBuf() {
       txt(LX + 19, y - 10, 'Famiglia ' + fam + ' \u2014 ' + FAMIGLIE_DOC[fam], { bold: true, size: 8.3, color: C.navy });
       y -= 14;
       for (const r of righeFam) {
-        const [nomeStato, colStato] = STATI[r.sv.stato] || STATI.arrivato;
+        const active = voceAttiva(r.item, p);
+        const [nomeStato, colStato] = active ? (STATI[r.sv.stato] || STATI.arrivato) : ['N/A', C.mut];
         const voce = r.item.titolo + (nuovaVoce(r) ? '  [nuova]' : '');
-        const l1 = wr(voce, FS, cols[0][1] - 10).slice(0, 3);
+        const l1 = wr(voce, FS, cols[0][1] - 10).slice(0, 2);
         const nota = notaDi(r);
         const fileTxt = (r.v.files || []).map((f) => String(f.nome).split('/').pop() + (f.entry ? ' [' + f.entry + ']' : '')).join(' + ') || 'Nessun documento';
-        const l2 = wr(fileTxt + (nota.length ? ' (' + nota.join('; ') + ')' : ''), FS, cols[2][1] - 10).slice(0, 3);
-        const l3 = wr(azioneDi(r), FS, cols[3][1] - 10).slice(0, 3);
+        const l2 = wr(fileTxt + (nota.length ? ' (' + nota.join('; ') + ')' : ''), FS, cols[2][1] - 10).slice(0, 2);
+        const l3 = wr(azioneDi(r), FS, cols[3][1] - 10).slice(0, 2);
         const n = Math.max(l1.length, l2.length, l3.length, 1);
-        const h = n * LD + 9;
+        const h = n * LD + 7;
         if (y - h < 120) { matriceTroncata = true; break; }
         /* Sfondo in trasparenza col colore di stato: a colpo d'occhio
          * verde = verificato, blu = arrivato, ambra = da lavorare, rosso = manca. */
         const wash = { verificato: [C.grn, 0.1], arrivato: [C.blu, 0.08], parziale: [C.amb, 0.14], difettoso: [C.org, 0.14], mancante: [C.red, 0.13] }[r.sv.stato];
-        if (wash) page.drawRectangle({ x: LX, y: y - h, width: LW, height: h, color: wash[0], opacity: wash[1] });
+        if (wash && active) page.drawRectangle({ x: LX, y: y - h, width: LW, height: h, color: wash[0], opacity: wash[1] });
         let x2 = LX;
         l1.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { bold: true, size: FS }));
         x2 += cols[0][1];
-        pill(x2 + 3, y - h / 2 - 5, nomeStato, colStato);
+        pill(x2 + 3, y - h / 2 - 5, nomeStato, colStato, active ? 64 : 70);
         x2 += cols[1][1];
-        l2.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { size: FS, color: r.sv.stato === 'mancante' ? C.red : C.ink }));
+        l2.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { size: FS, color: active && r.sv.stato === 'mancante' ? C.red : C.ink }));
         x2 += cols[2][1];
         l3.forEach((ln, i2) => txt(x2 + 5, y - 10.5 - i2 * LD, ln, { size: FS }));
         y -= h;
@@ -2004,35 +2056,49 @@ function logoV6creditiBuf() {
     y -= 6;
     const facoltative = val.righe.filter((r) => !r.item.obbligatoria && !(r.v.files || []).length && voceAttiva(r.item, p)).map((r) => r.item.titolo);
     if (facoltative.length) {
-      for (const ln of wr('Facoltative non ricevute (' + facoltative.length + ' voci): ' + facoltative.join('; ') + '. Voci [nuova]: integrazioni della check list v4 (cassetto fiscale del cedente; delibera e millesimali mostrate sempre in famiglia C).', 7.2, LW)) {
+      for (const ln of wr('Facoltative non ricevute (' + facoltative.length + ' voci): ' + facoltative.join('; ') + '. Voci [nuova]: integrazioni della check list v4 (cassetto fiscale del cedente).', 7.2, LW)) {
         if (y < 60) break;
         txt(LX, y, ln, { size: 7.2, color: C.grey });
         y -= 8.8;
       }
     }
+    const nonApplicabili = val.righe.filter((r) => !voceAttiva(r.item, p) && r.item.obbligatoria).map((r) => r.item.titolo);
+    if (nonApplicabili.length) {
+      y -= 4;
+      const noteNA = wr('Voci non applicabili alla condizione della pratica (' + nonApplicabili.length + '): ' + nonApplicabili.join('; ') + '.', 7.2, LW);
+      noteNA.slice(0, 2).forEach((ln, i) => txt(LX, y - i * 8.8, ln, { size: 7.2, color: C.grey }));
+      if (noteNA.length > 2) txt(LX, y - 17.6, 'Dettaglio nel corpo del report.', { size: 7.2, color: C.grey });
+    }
 
-    /* ── Colonna destra: bloccanti, anomalie, rimedio ── */
+    /* ── Colonna destra: blocchi leggibili, senza colonne strette ── */
     let ry = top;
+    const bottom = 76;
     const boxTitolo = (titolo, col) => {
       page.drawRectangle({ x: RX, y: ry - 15, width: RW, height: 15, color: col });
-      txt(RX + 7, ry - 11, titolo, { bold: true, size: 8.3, color: C.white });
+      txt(RX + 7, ry - 11, titolo, { bold: true, size: 8, color: C.white });
       ry -= 15;
     };
     const numList = (items, col) => {
-      items.forEach((b, i) => {
-        const ls = wr((i + 1) + '. ' + b, 8, RW - 20);
-        ls.forEach((ln, j2) => {
-          if (ry < 120) return;
-          txt(RX + 7, ry - 8 - j2 * 10, ln, { size: 8, color: j2 === 0 ? col : C.ink });
-        });
-        ry -= ls.length * 10 + 4;
-      });
+      const shown = items.slice(0, 3);
+      for (let i = 0; i < shown.length; i++) {
+        const all = wr((i + 1) + '. ' + shown[i], 7.5, RW - 20);
+        const ls = all.slice(0, 2);
+        if (all.length > 2) ls[1] = ls[1].replace(/\s*\S*$/, '') + ' \u2026';
+        const h = ls.length * 9 + 4;
+        if (ry - h < bottom) break;
+        ls.forEach((ln, j2) => txt(RX + 7, ry - 8 - j2 * 9, ln, { size: 7.5, color: j2 === 0 ? col : C.ink }));
+        ry -= h;
+      }
+      if (items.length > shown.length && ry - 9 >= bottom) {
+        txt(RX + 7, ry, '+ ' + (items.length - shown.length) + ' voci nel corpo del report', { size: 7, color: C.grey });
+        ry -= 10;
+      }
     };
     boxTitolo('BLOCCANTI: DA RISOLVERE PRIMA DI PRESENTARE IL CREDITO', C.red);
     ry -= 4;
     const bloccantiA3 = val.righe.filter((r) => r.item.critica && voceAttiva(r.item, p)
       && (['mancante', 'difettoso', 'parziale'].includes(r.sv.stato) || !(val.coperturaVoce.get(r.item.codice) || {}).valida))
-      .map((r) => r.item.titolo + (nuovaVoce(r) ? ' [nuova]' : '') + ': ' + (notaDi(r).join('; ') || r.sv.stato));
+      .map((r) => r.item.titolo + (nuovaVoce(r) ? ' [nuova]' : '') + ' [' + r.sv.stato.toUpperCase() + ']: ' + (notaDi(r).join('; ') || 'voce da regolarizzare'));
     if (bloccantiA3.length) numList(bloccantiA3, C.red);
     else { txt(RX + 7, ry - 8, 'Nessun bloccante aperto', { size: 8, color: C.grn }); ry -= 14; }
     ry -= 6;
@@ -2041,36 +2107,40 @@ function logoV6creditiBuf() {
     if (anomalie && anomalie.length) numList(anomalie, C.amb);
     else { txt(RX + 7, ry - 8, 'Nessuna anomalia rilevata dai controlli automatici', { size: 8, color: C.grey }); ry -= 14; }
     ry -= 6;
-    boxTitolo('PIANO DI RIMEDIO (scadenze da confermare)', C.navy);
-    ry -= 2;
-    const pc = [['Voce', 112], ['Azione', 176], ['Resp.', 72], ['Scad.', RW - 112 - 176 - 72]];
-    page.drawRectangle({ x: RX, y: ry - 13, width: RW, height: 13, color: C.fam });
-    let px = RX;
-    for (const [nome, wd] of pc) { txt(px + 5, ry - 9.5, nome, { bold: true, size: 7.3, color: C.navy }); px += wd; }
-    ry -= 13;
-    const rimedioA3 = ((p.rimedio || []).length ? p.rimedio : val.rimedioProposto).slice(0, 40);
-    for (const r of rimedioA3) {
+    boxTitolo('PIANO DI RIMEDIO (richieste raggruppate per famiglia)', C.navy);
+    ry -= 3;
+    txt(RX + 7, ry, 'Voce  \u00b7  Azione  \u00b7  Resp.  \u00b7  Scad.', { bold: true, size: 7.2, color: C.grey });
+    ry -= 12;
+    const rimedioFonte = (p.rimedio || []).length ? p.rimedio : (val.rimedioRiepilogo || val.rimedioProposto || []);
+    let rimediDisegnati = 0;
+    for (const r of rimedioFonte) {
       const dataBreve = (ts) => (ts ? new Date(ts).toISOString().slice(0, 10) : '-');
-      const celle = [r.anomalia || '-', r.azione || '-', r.responsabile || '-', dataBreve(r.scadenza)];
-      const lsC = celle.map((c2, i) => wr(c2, 7.6, pc[i][1] - 8).slice(0, 2));
-      const n = Math.max(...lsC.map((x) => x.length), 1);
-      const h = n * 9.4 + 6;
-      if (ry - h < 120) { txt(RX + 7, ry - 8, '... piano completo nel corpo del report', { size: 7, color: C.grey }); break; }
-      let x3 = RX;
-      lsC.forEach((ls, i) => {
-        ls.forEach((ln, j2) => txt(x3 + 5, ry - 9 - j2 * 9.4, ln, { bold: i === 0, size: 7.6 }));
-        x3 += pc[i][1];
-      });
+      const grouped = Array.isArray(r.codici) && r.codici.length > 1;
+      const azione = grouped
+        ? 'richiedere al cedente i documenti della famiglia ' + String(r.anomalia || '').replace(/^.*Famiglia\s+/, '') + ' (' + r.codici.length + ' voci); elenco completo nel report'
+        : (r.azione || '-');
+      const titolo = wr(r.anomalia || '-', 7.4, RW - 14).slice(0, 2);
+      const azioneRighe = wr('Azione: ' + azione, 7.2, RW - 14).slice(0, 3);
+      const meta = 'Resp. ' + (r.responsabile || '-') + '  \u00b7  Scad. ' + dataBreve(r.scadenza);
+      const h = titolo.length * 9 + azioneRighe.length * 9 + 20;
+      if (ry - h < bottom) break;
+      titolo.forEach((ln, j2) => txt(RX + 7, ry - 8 - j2 * 9, ln, { bold: true, size: 7.4, color: C.navy }));
+      let ay = ry - titolo.length * 9 - 5;
+      azioneRighe.forEach((ln) => { txt(RX + 7, ay, ln, { size: 7.2 }); ay -= 9; });
+      txt(RX + 7, ay - 1, meta, { size: 7, color: C.grey });
       ry -= h;
       page.drawLine({ start: { x: RX, y: ry }, end: { x: RX + RW, y: ry }, thickness: 0.5, color: C.line });
+      rimediDisegnati++;
     }
+    if (!rimedioFonte.length) txt(RX + 7, ry - 8, 'Nessuna azione proposta.', { size: 7.2, color: C.grey });
+    else if (rimediDisegnati < rimedioFonte.length && ry - 9 >= bottom) txt(RX + 7, ry - 2, '... altre azioni complete nel corpo del report', { size: 7, color: C.grey });
 
     /* ── Footer: metodo e fonte ── */
     page.drawLine({ start: { x: MX, y: 46 }, end: { x: AL - MX, y: 46 }, thickness: 0.5, color: C.line });
     const metodo = 'Metodo: \u00abVerificato\u00bb significa confermato da un operatore. \u00abPresenza\u00bb conta le voci obbligatorie con almeno un file valido (gli archivi chiusi non contano finche\u2019 non sono aperti). Il report accerta presenza, coerenza e tracciabilita\u2019 dei documenti, non la loro validita\u2019 fiscale: la verifica spetta ai professionisti abilitati. I documenti del cedente sono riservati e si consegnano solo ai soggetti previsti dal contratto.';
     let fy = 36;
     for (const ln of wr(metodo, 7, AL - 2 * MX)) { txt(MX, fy, ln, { size: 7, color: C.grey }); fy -= 8.6; }
-    txt(MX, 13, 'Fonte dati: pratica ' + p.codice + (p.reportCid ? ', report certificato ' + p.reportCid : '') + (fonte && fonte.manifesto ? ', impronta ' + String(fonte.manifesto).slice(0, 16) + '\u2026' : '') + (fonte && fonte.tsaUrl ? ', marca temporale RFC 3161' : ''), { size: 7, color: C.grey });
+    txt(MX, 13, 'Fonte dati: pratica ' + p.codice + (p.reportCid ? ', report certificato ' + p.reportCid : '') + (fonte && fonte.manifesto ? ', impronta ' + String(fonte.manifesto).slice(0, 16) + '\u2026' : '') + (fonte && fonte.tsaUrl ? ', marca temporale RFC 3161' + (fonte.qualificata ? ' qualificata' : ' non qualificata') : ''), { size: 7, color: C.grey });
     return page;
   }
 
@@ -2100,12 +2170,18 @@ function logoV6creditiBuf() {
    * usa la TSA di V6 Sign (V6_TSA_URL). */
   async function marcaTemporaleReport(bytes) {
     if (typeof tsaFn === 'function') {
-      try { const r = await tsaFn(bytes); if (r && r.ok) return r; } catch (_) { /* TSA non disponibile */ }
+      try {
+        const r = await tsaFn(bytes);
+        if (r && r.ok) return Object.assign({}, r, { qualificata: r.qualificata === true });
+      } catch (_) { /* TSA non disponibile */ }
       return null;
     }
     const t = require('./app-tsa.js');
     if (!t.urlTsa()) return null;
-    try { const r = await t.richiediTimestamp(bytes); return r && r.ok ? r : null; } catch (_) { return null; }
+    try {
+      const r = await t.richiediTimestamp(bytes);
+      return r && r.ok ? Object.assign({}, r, { qualificata: t.qualificata() }) : null;
+    } catch (_) { return null; }
   }
 
   /* Controlli incrociati automatici (spec v4): multiutenza contro i
@@ -2223,6 +2299,87 @@ function logoV6creditiBuf() {
     return anomalie;
   }
 
+  async function listaRichiestaDocumentiPdf(p, val) {
+    const pdfLib = require('pdf-lib');
+    const doc = await pdfLib.PDFDocument.create();
+    const helv = await doc.embedFont(pdfLib.StandardFonts.Helvetica);
+    const bold = await doc.embedFont(pdfLib.StandardFonts.HelveticaBold);
+    const navy = pdfLib.rgb(0.051, 0.137, 0.278);
+    const grey = pdfLib.rgb(0.42, 0.478, 0.451);
+    const clean = (s) => String(s === undefined || s === null ? '' : s).replace(/[^\x20-\x7E\u00A1-\u00FF\u2018\u2019\u201C\u201D\u2013\u2014\u2022\u2026\u20AC]/g, '?');
+    let page;
+    let y;
+    const newPage = () => {
+      page = doc.addPage([W, 841.89]);
+      y = 841.89 - 48;
+    };
+    const ensure = (height) => {
+      if (y - height < 48) newPage();
+    };
+    const wrapped = (text, width, size, font) => {
+      const lines = [];
+      let current = '';
+      for (const word of clean(text).split(/\s+/).filter(Boolean)) {
+        const candidate = current ? current + ' ' + word : word;
+        if (current && font.widthOfTextAtSize(candidate, size) > width) {
+          lines.push(current);
+          current = word;
+        } else current = candidate;
+      }
+      if (current || !lines.length) lines.push(current);
+      return lines;
+    };
+    const drawLines = (text, x, width, size, font, color, lineHeight) => {
+      const lines = wrapped(text, width, size, font);
+      ensure(lines.length * lineHeight + 8);
+      for (const line of lines) {
+        page.drawText(line, { x, y, size, font, color });
+        y -= lineHeight;
+      }
+      return lines.length;
+    };
+    newPage();
+    page.drawText(clean('LISTA DI RICHIESTA DOCUMENTI'), { x: 48, y, size: 17, font: bold, color: navy });
+    y -= 24;
+    drawLines(p.codice + ' · ' + (p.etichetta || '') + ' · Cedente ' + p.azienda, 48, W - 96, 9, helv, grey, 12);
+    y -= 8;
+    page.drawLine({ start: { x: 48, y }, end: { x: W - 48, y }, thickness: 1, color: navy });
+    y -= 22;
+    drawLines('Nessun documento valido è associato alla pratica. Richiedi al cedente i documenti obbligatori elencati, raggruppati per famiglia.', 48, W - 96, 9, helv, grey, 12);
+    y -= 14;
+    const t = template(p.tipologia);
+    const rows = val.righe.filter((r) => r.item.obbligatoria && voceAttiva(r.item, p)
+      && (r.sv.stato !== 'verificato' || !(val.coperturaVoce.get(r.item.codice) || {}).valida));
+    const groups = new Map();
+    for (const r of rows) {
+      const family = matriceDi(t, r.item.codice).famiglia || '—';
+      if (!groups.has(family)) groups.set(family, []);
+      groups.get(family).push(r);
+    }
+    for (const [family, items] of groups) {
+      ensure(34);
+      page.drawText(clean('Famiglia ' + family + ' — ' + (FAMIGLIE_DOC[family] || 'Documenti richiesti')), { x: 48, y, size: 10, font: bold, color: navy });
+      y -= 17;
+      for (const r of items) {
+        const lines = wrapped(r.item.titolo + ' — ' + r.sv.stato.toUpperCase(), W - 130, 8.5, helv);
+        ensure(lines.length * 11 + 18);
+        page.drawText('•', { x: 50, y, size: 9, font: bold, color: navy });
+        for (const line of lines) {
+          page.drawText(line, { x: 64, y, size: 8.5, font: helv, color: navy });
+          y -= 11;
+        }
+        page.drawText(clean('Azione: richiedi al cedente il documento completo.'), { x: 64, y, size: 7.5, font: helv, color: grey });
+        y -= 18;
+      }
+      y -= 8;
+    }
+    if (!groups.size) drawLines('Nessuna voce obbligatoria da richiedere: verifica la copertura dei file associati.', 48, W - 96, 9, helv, grey, 12);
+    y -= 10;
+    ensure(45);
+    drawLines('Documento operativo non certificato: nessun CID, deposito o marca temporale è stato emesso per questa lista.', 48, W - 96, 8, helv, grey, 11);
+    return Buffer.from(await doc.save());
+  }
+
   async function reportPdf(id, tenant) {
     const p = mio(id, tenant);
     if (!p) return null;
@@ -2234,6 +2391,9 @@ function logoV6creditiBuf() {
     const val = valuta(p);
     const ec = val.esitoCredito;
     const imp = val.importi;
+    if (!val.presenzaDettaglio.con) {
+      return { pdf: await listaRichiestaDocumentiPdf(p, val), listaRichiesta: true, manifestHash: dati.manifestHash };
+    }
     /* Spec v4 P1.1: importi obbligatori per VALUTARE il credito. Ma il
      * report esce comunque come BOZZA NON VALUTABILE: la sua parte A3
      * documentale (cosa e' arrivato, cosa manca, cosa attende conferma)
@@ -2249,14 +2409,13 @@ function logoV6creditiBuf() {
     const fmtEuro = (n) => (n || 0).toLocaleString('it-IT') + ' \u20ac';
     const dataBreve = (ts) => (ts ? new Date(ts).toISOString().slice(0, 10) : '');
     const issuedIso = new Date(marca.at || now()).toISOString().replace('T', ' ').slice(0, 19) + 'Z';
-    const tsaPagina = require('./app-tsa.js');
     const L = await pagina.creaLayoutCertificato(await pdfLib.PDFDocument.create(), pdfLib, {
       intestazione: 'REPORT DI DUE DILIGENCE N. ' + p.codice,
       titolo: 'Report di due diligence \u2014 ' + t.nome,
       sottotitolo: 'Esito del credito, matrice di controllo per famiglie documentali, piano di rimedio e tracciabilita\u2019: che cosa regge davanti a un acquirente',
       issued: issuedIso,
       tsaOk: true,
-      qualificata: tsaPagina.qualificata()
+      qualificata: marca.qualificata === true
     });
 
     /* Raccomandazione P1.3/P1.4: prima i bloccanti, poi la verifica da
@@ -2326,14 +2485,15 @@ function logoV6creditiBuf() {
       L.kv('Raccomandazione operatore', p.raccomandazione, true);
     }
     if (ec.motivo.length) L.kv('Motivazioni documentali', ec.motivo.slice(0, 8).join(' \u2022 '), true);
-    if (ec.motivoProcesso.length) L.kv('Motivi di processo (non documentali)', ec.motivoProcesso.slice(0, 6).join(' \u2022 '));
+    if (ec.motivoProcesso.length) L.kv('Motivi di processo', ec.motivoProcesso.join(' \u2022 '), true);
     /* I due indicatori con il CALCOLO esposto (spec v4 P2.2). */
     L.kv('Presenza documentale', val.presenza + '% (' + val.presenzaDettaglio.con + ' di ' + val.presenzaDettaglio.su + ' voci obbligatorie con almeno un file valido; calcolo: file validi / voci obbligatorie attive)', true);
     L.kv('Verificato', val.verificata + '% (' + val.conteggi.verificato + ' di ' + val.presenzaDettaglio.su + ' voci confermate dall\u2019operatore)', true);
     /* Il cassetto in prima pagina: senza l'estratto la contabilita' del
      * credito (quante quote, quali anni, sospesi/ceduti) non e' verificata
      * e il lotto non parte. Bloccante esplicito, non una nota a fondo pagina. */
-    L.kv('Cassetto fiscale', (p.cassetto && p.cassetto.estratto) ? 'estratto ricevuto e riconciliato' : 'estratto NON ricevuto: crediti per anno e stati cassetto non verificabili (bloccante per la due diligence)', true);
+    const cassettoUfficiale = (kyc.voci || []).some((v) => (v.codice === 'kyc-cassetto-csv' || v.codice === 'kyc-cassetto-fiscale') && v.stato === 'certificata' && (v.files || []).length);
+    L.kv('Cassetto fiscale', cassettoUfficiale ? 'estratto ufficiale ricevuto e verificato' : (p.cassetto && p.cassetto.estratto) ? 'CSV aziendale caricato; estratto ufficiale AE non ricevuto: dati non verificati' : 'estratto NON ricevuto: crediti per anno e stati cassetto non verificabili (bloccante per la due diligence)', true);
     L.kv('Stato della pratica', p.stato + (p.spedizioneId ? ' \u2014 spedizione ' + p.spedizioneId : ''));
 
     /* ── 2. Tabella per credito ─────────────────────────── */
@@ -2364,7 +2524,7 @@ function logoV6creditiBuf() {
      * dall\u2019operatore; qui il report la fotografa con gli scostamenti. */
     const vc = valoreCassettoDiPratica(p);
     if (vc && (vc.cedenti || vc.importo)) {
-      L.section('2b. VALORE DEL CANTIERE NEL CASSETTO AZIENDA');
+      L.section(cassettoUfficiale ? '2b. VALORE DEL CANTIERE NEL CASSETTO AZIENDA' : '2b. VALORE DEL CANTIERE NEL CSV AZIENDA (NON VERIFICATO AE)');
       L.kv('Cedenti abbinati', vc.cedenti + ' di ' + (vc.cedentiAssegnati || vc.cedenti) + ' cedenti del cassetto (ripartizione confermata dall\u2019operatore)', true);
       L.kv('Importo cassetto del cantiere', fmtEuro(vc.importo), true);
       const dispPratica = vc.disponibile != null ? vc.disponibile : vc.importo;
@@ -2384,7 +2544,7 @@ function logoV6creditiBuf() {
         const soldOut = dispAnno !== vc.perAnno[anno];
         L.kv('Anno ' + anno, 'cassetto ' + fmtEuro(vc.perAnno[anno])
           + (soldOut ? ', disponibile ' + fmtEuro(dispAnno) : '')
-          + (quota != null ? ' | quota pratica ' + fmtEuro(quota) + (coerente ? ' - coerente' : ' - SCOSTAMENTO') : ' | quota pratica non registrata'), true);
+          + (quota != null ? ' | quota pratica ' + fmtEuro(quota) + (coerente ? (cassettoUfficiale ? ' - coerente' : ' - coerente con la quota dichiarata (confronto interno, non verificato AE)') : (cassettoUfficiale ? ' - SCOSTAMENTO' : ' - SCOSTAMENTO rispetto alla quota dichiarata (non verificato AE)')) : ' | quota pratica non registrata'), true);
       }
       for (const q of p.quote || []) {
         if (q.anno && vc.perAnno[q.anno] == null) L.kv('Anno ' + q.anno, 'quota pratica ' + fmtEuro(q.importoNominale) + ' ma nessun credito nel cassetto per i cedenti abbinati (da verificare)', true);
@@ -2398,7 +2558,7 @@ function logoV6creditiBuf() {
     if (cpa.righe.length) {
       L.section('2c. CREDITI ANCORA CEDIBILI PER ANNO (COME DA CASSETTO)');
       L.kv('Al momento del report', fmtEuro(cpa.totale) + ' ancora cedibili'
-        + (cpa.daCassetto ? ' (disponibile del cassetto azienda: cassetto meno ceduto, utilizzato e sospeso)' : ' (dalle quote della pratica: cassetto per-anno non riconciliato)'), true);
+        + (cpa.daCassetto ? (cassettoUfficiale ? ' (disponibile del cassetto azienda verificato AE: cassetto meno ceduto, utilizzato e sospeso)' : ' (da CSV aziendale, non verificato AE: cassetto meno ceduto, utilizzato e sospeso)') : ' (dalle quote della pratica: cassetto per-anno non riconciliato)'), true);
       for (const r of cpa.righe) {
         if (L.y < M + 60) L.newPage();
         L.page.drawText('\u2022', { x: M + 2, y: L.y, size: 8, color: L.MUTED });
@@ -2474,6 +2634,8 @@ function logoV6creditiBuf() {
         L.y -= 2;
       }
     }
+    const nonApplicabiliReport = t.checklist.filter((i) => i.obbligatoria && !voceAttiva(i, p));
+    if (nonApplicabiliReport.length) L.kv('Voci non applicabili alla condizione della pratica', nonApplicabiliReport.map((i) => i.titolo).join('; '), true);
 
     /* Sezione ANOMALIE INCROCIATE: sempre presente, anche vuota. */
     const anomalie = anomalieIncrociate(t, p, val).concat(anomalieTemporali(t, p, val, kyc));
@@ -2486,7 +2648,7 @@ function logoV6creditiBuf() {
 
     /* Piano di rimedio: registrato dall'operatore, altrimenti proposto
      * dal sistema con azione, responsabile e scadenza preimpostati. */
-    const rimedioUsato = (p.rimedio || []).length ? p.rimedio : val.rimedioProposto;
+    const rimedioUsato = (p.rimedio || []).length ? p.rimedio : (val.rimedioRiepilogo || val.rimedioProposto);
     L.section(nRimedio + '. PIANO DI RIMEDIO');
     L.kv('Regola', 'prima si recupera il documento, poi si rigenera, poi si depura il credito dal lotto', true);
     L.kv('Origine del piano', (p.rimedio || []).length
@@ -2543,14 +2705,14 @@ function logoV6creditiBuf() {
       L.y -= 8.5;
     }
     L.kv('Impronta del manifesto', dati.manifestHash);
-    L.kv('Marca temporale', 'RFC 3161 da ' + (marca.tsaUrl || 'TSA') + ' al ' + issuedIso + (tsaPagina.qualificata() ? ' (prestatore qualificato)' : ''), true);
+    L.kv('Marca temporale', 'RFC 3161 da ' + (marca.tsaUrl || 'TSA') + ' al ' + issuedIso + (marca.qualificata === true ? ' (prestatore qualificato: data certa eIDAS)' : ' (TSA non qualificata: data indicativa, non data certa eIDAS)'), true);
     if (p.reportCid) L.kv('Report certificato precedente', p.reportCid + ' del ' + dataBreve(p.reportAt));
     L.y -= 6;
     const nota = [
       'Il report accerta presenza, coerenza e tracciabilita\u2019 dei documenti, non la loro validita\u2019 fiscale:',
       'la verifica spetta ai professionisti abilitati (visto di conformita\u2019, asseverazione, parere fiscale).',
       'Ogni documento e\u2019 arrivato tramite spedizione certificata V6 Sign (nome, dimensione e SHA-256',
-      'con data certa e verifica pubblica del CID). Le norme sul Superbonus e sui termini di',
+      'con CID di integrit\u00e0; la data certa legale richiede una TSA qualificata). Le norme sul Superbonus e sui termini di',
       'annullamento delle comunicazioni cambiano spesso: prima di ogni operazione si controlla la',
       'versione in vigore. I documenti del cedente sono riservati: il report ne cita esistenza ed',
       'esito e si consegna solo ai soggetti previsti dal contratto. Versione da aggiornare a ogni',
@@ -2561,13 +2723,14 @@ function logoV6creditiBuf() {
       L.page.drawText(ln, { x: M, y: L.y, size: 7.4, color: L.MUTED });
       L.y -= 10;
     }
-    await paginaA3Documenti(L, t, p, val, anomalie, { issued: issuedIso, tsaUrl: marca.tsaUrl || null, manifesto: dati.manifestHash });
-    return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash, marca: { at: issuedIso, tsaUrl: marca.tsaUrl || null }, bozza: bozzaImporti };
+    await paginaA3Documenti(L, t, p, val, anomalie, { issued: issuedIso, tsaUrl: marca.tsaUrl || null, manifesto: dati.manifestHash, qualificata: marca.qualificata === true, cassettoUfficiale });
+    return { pdf: Buffer.from(await L.doc.save()), manifestHash: dati.manifestHash, marca: { at: issuedIso, tsaUrl: marca.tsaUrl || null, qualificata: marca.qualificata === true }, bozza: bozzaImporti };
   }
 
   function registraReport(id, tenant, cid, hash) {
     const p = mio(id, tenant);
     if (!p) return { ok: false, error: 'Pratica non trovata' };
+    if (!valuta(p).presenzaDettaglio.con) return { ok: false, error: 'Report non certificabile senza documenti validi: genera la lista di richiesta documenti' };
     p.reportCid = pulisci(cid, 40) || null;
     p.reportHash = /^[0-9a-fA-F]{64}$/.test(String(hash || '')) ? String(hash).toLowerCase() : p.reportHash;
     p.reportAt = now();
@@ -3858,7 +4021,7 @@ function logoV6creditiBuf() {
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
     shaAssociatePratiche, archiviEstratti, segnaArchivioEstratto,
-    reportPdf, registraReport, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
+    reportPdf, listaRichiestaDocumentiPdf, registraReport, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
     serialize, hydrate, stats, leggiZip, leggiArchivio
   };
 }
