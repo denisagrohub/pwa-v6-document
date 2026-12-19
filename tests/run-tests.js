@@ -2716,6 +2716,21 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(p1.pratica.completezza === 0 && p1.pratica.pronta === false && p1.pratica.bloccanti.length > 0,
     'crediti: pratica nuova incompleta con critiche aperte');
 
+  const storeSoloNome = creditiMod.createCreditiStore({ tsa: tsaFintaCrediti, clock: () => tempo });
+  const soloNome = storeSoloNome.creaPratica({ azienda: '  Rossi Non Registrata Srl  ', tipologia: 'superbonus110', etichetta: 'Pratica senza anagrafica' });
+  ok(soloNome.ok === true && /^pratica:[a-f0-9]{16}$/.test(soloNome.pratica.tenant) && soloNome.pratica.azienda === 'Rossi Non Registrata Srl',
+    'crediti: nuova pratica con solo nome azienda, senza tenant registrato');
+  const soloNome2 = storeSoloNome.creaPratica({ azienda: 'rossi non registrata srl', tipologia: 'superbonus110', etichetta: 'Seconda pratica' });
+  ok(soloNome2.ok === true && soloNome2.pratica.tenant === soloNome.pratica.tenant,
+    'crediti: lo stesso nome azienda riusa il tenant tecnico delle pratiche');
+  ok(storeSoloNome.serialize().cedenti.length === 0 && storeSoloNome.serialize().schede.length === 0,
+    'crediti: la pratica senza anagrafica non crea cedente manuale ne scheda KYC');
+  const vistaSoloNome = storeSoloNome.listaCedenti().find((c) => c.tenant === soloNome.pratica.tenant);
+  ok(vistaSoloNome && vistaSoloNome.daPratica === true && vistaSoloNome.manuale === false && vistaSoloNome.email === null,
+    'crediti: l’azienda dedotta dalla pratica non risulta registrata ne manuale');
+  ok(!storeSoloNome.creaPratica({ tipologia: 'superbonus110', etichetta: 'Senza azienda' }).ok,
+    'crediti: senza nome azienda o tenant la pratica e rifiutata');
+
   /* Voce senza file non si certifica; il file arriva da una spedizione certificata */
   const senzaFile = storeCr.impostaVoce(p1.pratica.id, 't1', 'sb-visura-pre', { esito: 'ok' });
   ok(senzaFile.ok === false && /documento/i.test(senzaFile.error), 'crediti: esito ok senza documento rifiutato');

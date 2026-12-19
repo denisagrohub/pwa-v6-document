@@ -163,7 +163,7 @@
       var csv = cass.caricatoCsvAt ? cass.fonteCsv : null;
       var pdf = cass.caricatoPdfAt ? cass.fontePdf : null;
       return '<tr><td><strong>' + esc(c.azienda || c.tenant) + '</strong><span class="sub">' + esc(c.email || c.tenant) + '</span></td>' +
-        '<td>' + (c.registrata ? 'Registrata' : 'Inserita a mano') + '</td>' +
+        '<td>' + (c.registrata ? 'Registrata' : c.daPratica ? 'Da pratica' : 'Inserita a mano') + '</td>' +
         '<td>' + fonteTesto(csv, cass.caricatoCsvAt, cass.totaleCsv) + '</td>' +
         '<td>' + fonteTesto(pdf, cass.caricatoPdfAt, null) + '</td>' +
         '<td class="azioni-tabella"><a class="btn ghost" href="/crediti#sec-cedenti">Apri in console</a></td></tr>';

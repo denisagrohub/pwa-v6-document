@@ -171,6 +171,7 @@
     <p class="vuoto">Una pratica per operazione di cessione: apri la checklist della tipologia di credito, collega i documenti certificati delle spedizioni, valuta le voci e genera il report. La scheda KYC del cedente si verifica una volta e vale per tutte le pratiche.</p>
     <div class="modulo nascosto" id="credito-nuovo">
       <label>Cedente <select id="credito-cedente"></select></label>
+      <label id="credito-nuova-azienda" class="nascosto">Nome azienda <input type="text" id="credito-nuova-nome" placeholder="Es. Rossi Building Srl"></label>
       <label>Tipologia <select id="credito-tipologia"></select></label>
       <label>Nome pratica <input type="text" id="credito-etichetta" placeholder="Es. Superbonus Rossi 2024"></label>
       <label class="check"><input type="checkbox" id="credito-multiutenza"> Multiutenza (condomini)</label>
@@ -363,15 +364,26 @@
     var c = cedenti.find(function (x) { return x.tenant === tenant; });
     return c ? (c.azienda || tenant) : tenant;
   }
-  function opzioniCedenti(sel, tranne) {
+  function opzioniCedenti(sel, tranne, nuovaAzienda) {
     sel.innerHTML = '';
+    if (nuovaAzienda) {
+      var nuova = document.createElement('option');
+      nuova.value = '__nuova__';
+      nuova.textContent = '＋ Nuova azienda (solo nome)';
+      sel.appendChild(nuova);
+    }
     cedenti.forEach(function (c) {
       if (tranne && c.tenant === tranne) return;
       var o = document.createElement('option');
       o.value = c.tenant;
-      o.textContent = (c.azienda || c.email || c.tenant) + (c.registrata ? ' · registrata' : '');
+      o.textContent = (c.azienda || c.email || c.tenant) + (c.registrata ? ' · registrata' : c.daPratica ? ' · da pratica' : '');
       sel.appendChild(o);
     });
+    if (nuovaAzienda && !tranne) sel.value = '__nuova__';
+  }
+  function mostraNuovaAziendaPratica() {
+    var nuova = $('credito-cedente').value === '__nuova__';
+    $('credito-nuova-azienda').classList.toggle('nascosto', !nuova);
   }
 
   /* ── Cedenti ────────────────────────────────────────────────────────── */
@@ -379,7 +391,7 @@
     var wrap = $('lista-cedenti');
     wrap.innerHTML = '';
     if (!cedenti.length) {
-      wrap.innerHTML = '<p class="vuoto" style="display:block">Nessun cedente ancora: inserisci la prima azienda qui sotto (nome + email), oppure apri una pratica scegliendola tra le aziende registrate.</p>';
+      wrap.innerHTML = '<p class="vuoto" style="display:block">Nessun cedente ancora: inserisci la prima azienda qui sotto (nome + email), oppure apri una pratica inserendo solo il nome dell’azienda, anche se non è registrata.</p>';
     }
     cedenti.forEach(function (c) {
       var riga = document.createElement('div');
@@ -387,7 +399,7 @@
       riga.innerHTML =
         '<div class="principale"><strong>🏢 ' + esc(c.azienda || c.tenant) + '</strong>' +
         '<span class="dettaglio">' + esc(c.email || c.tenant) +
-        (c.registrata ? ' · iscritta al servizio' : ' · inserita a mano') +
+        (c.registrata ? ' · iscritta al servizio' : c.daPratica ? ' · da pratica' : ' · inserita a mano') +
         ' · dal ' + esc((c.createdAt ? new Date(c.createdAt) : new Date()).toISOString().slice(0, 10)) + '</span></div>' +
         '<div class="azioni"></div>';
       var azioni = riga.querySelector('.azioni');
@@ -411,8 +423,9 @@
       }, true);
       btn('💼 Portafoglio', function () { apriPortafoglio(c.tenant); });
       btn('💰 Pratica', function () {
-        opzioniCedenti($('credito-cedente'));
+        opzioniCedenti($('credito-cedente'), null, true);
         $('credito-cedente').value = c.tenant;
+        mostraNuovaAziendaPratica();
         $('credito-nuovo').classList.remove('nascosto');
         $('credito-etichetta').focus();
         location.hash = 'sec-pratiche';
@@ -850,7 +863,8 @@
     var box = $('credito-nuovo');
     box.classList.toggle('nascosto');
     if (!box.classList.contains('nascosto')) {
-      opzioniCedenti($('credito-cedente'));
+      opzioniCedenti($('credito-cedente'), null, true);
+      mostraNuovaAziendaPratica();
       var sel = $('credito-tipologia');
       if (sel && !sel.options.length) {
         tipologie.forEach(function (t) {
@@ -862,20 +876,28 @@
       }
     }
   });
+  $('credito-cedente').addEventListener('change', mostraNuovaAziendaPratica);
   $('credito-crea').addEventListener('click', function () {
     var etichetta = ($('credito-etichetta').value || '').trim();
-    var tenant = $('credito-cedente').value;
-    if (!tenant) { stato('❌ Scegli il cedente: la pratica vive sul suo tenant.', true); return; }
+    var selezione = $('credito-cedente').value;
+    var nuovaAzienda = selezione === '__nuova__';
+    var nomeAzienda = ($('credito-nuova-nome').value || '').trim();
+    if (nuovaAzienda && !nomeAzienda) { stato('❌ Inserisci il nome dell’azienda: non serve registrarla.', true); return; }
+    if (!nuovaAzienda && !selezione) { stato('❌ Scegli un cedente esistente oppure inserisci una nuova azienda.', true); return; }
     if (!etichetta) { stato('❌ Dai un nome alla pratica (es. «Superbonus Rossi»).', true); return; }
+    var corpo = { tipologia: $('credito-tipologia').value, etichetta: etichetta, multiutenza: $('credito-multiutenza').checked };
+    if (nuovaAzienda) corpo.azienda = nomeAzienda;
+    else corpo.tenant = selezione;
     richiedi('/api/app/gestione/crediti', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenant: tenant, tipologia: $('credito-tipologia').value, etichetta: etichetta, multiutenza: $('credito-multiutenza').checked })
+      body: JSON.stringify(corpo)
     }).then(function (res) { return leggiJson(res).then(function (d) { return { ok: res.ok, d: d }; }); })
       .then(function (r) {
         if (!r.ok) throw new Error(r.d.error || 'Pratica rifiutata');
         $('credito-etichetta').value = '';
+        $('credito-nuova-nome').value = '';
         $('credito-nuovo').classList.add('nascosto');
-        stato('💰 Pratica aperta: collega i documenti certificati delle spedizioni alla checklist.');
+        stato('💰 Pratica aperta: la scheda KYC si genererà quando esaminerai i documenti.');
         return carica();
       }).catch(gestisci);
   });

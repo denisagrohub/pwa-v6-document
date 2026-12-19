@@ -976,12 +976,16 @@ function assert(cond, msg) {
   const pagCrediti = await req('GET', '/crediti');
   assert(pagCrediti.status === 200 && pagCrediti.buf.toString().includes('V6crediti'),
     'crediti console: la pagina /crediti serve la console dedicata');
+  assert(pagCrediti.buf.toString().includes('id="credito-nuova-nome"') && pagCrediti.buf.toString().includes('__nuova__'),
+    'crediti console: il form nuova pratica accetta anche un’azienda solo con il nome');
   const pagDashboardCrediti = await req('GET', '/dashboardcrediti');
   assert(pagDashboardCrediti.status === 200 && pagDashboardCrediti.buf.toString().includes('Dashboard V6crediti'),
     'crediti console: la pagina /dashboardcrediti serve la dashboard dedicata');
   const pagDashboardPratiche = await req('GET', '/dashboardcrediti/pratiche');
   assert(pagDashboardPratiche.status === 200 && pagDashboardPratiche.buf.toString().includes('Pratiche e documenti per la disamina'),
     'crediti console: la pagina /dashboardcrediti/pratiche serve pratiche e dataroom');
+  assert(pagDashboardPratiche.buf.toString().includes('id="pratica-nuova-nome"') && pagDashboardPratiche.buf.toString().includes('__nuova__'),
+    'crediti console: anche la dashboard accetta una nuova azienda solo con il nome');
   const pagDashboardImpostazioni = await req('GET', '/dashboardcrediti/impostazioni');
   assert(pagDashboardImpostazioni.status === 200 && pagDashboardImpostazioni.buf.toString().includes('Impostazioni V6crediti'),
     'crediti console: la pagina /dashboardcrediti/impostazioni serve impostazioni e cassetti');
@@ -1098,6 +1102,19 @@ function assert(cond, msg) {
     'crediti console: documento della spedizione del cedente associato con sha256 e cid');
   const pratCedElim = await req('DELETE', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok);
   assert(pratCedElim.status === 200, 'crediti console: pulizia pratica di prova');
+
+  const pratSoloNomeHttp = await req('POST', '/api/app/gestione/crediti',
+    { azienda: 'Azienda Solo Nome E2E Srl', tipologia: 'superbonus110', etichetta: 'Pratica senza registrazione' }, tok);
+  assert(pratSoloNomeHttp.status === 200 && pratSoloNomeHttp.json().pratica
+    && String(pratSoloNomeHttp.json().pratica.tenant).startsWith('pratica:')
+    && pratSoloNomeHttp.json().pratica.azienda === 'Azienda Solo Nome E2E Srl',
+    'crediti console: nuova pratica con solo nome azienda, senza registrazione');
+  const cedentiSoloNomeHttp = await req('GET', '/api/app/gestione/crediti-cedenti', null, tok);
+  const vistaSoloNomeHttp = (cedentiSoloNomeHttp.json().cedenti || []).find((c) => c.tenant === pratSoloNomeHttp.json().pratica.tenant);
+  assert(vistaSoloNomeHttp && vistaSoloNomeHttp.daPratica === true && vistaSoloNomeHttp.manuale === false && !vistaSoloNomeHttp.email,
+    'crediti console: l’azienda della pratica non diventa un’anagrafica registrata');
+  const pratSoloNomeHttpDel = await req('DELETE', '/api/app/gestione/crediti/' + pratSoloNomeHttp.json().pratica.id, null, tok);
+  assert(pratSoloNomeHttpDel.status === 200, 'crediti console: pulizia pratica solo nome');
 
   /* Archivi del cedente: un .rar che contiene uno .zip che contiene il
    * documento. Il server apre il RAR, scende nello ZIP annidato e propone
