@@ -14,6 +14,7 @@ process.env.APP_EMAIL_CODE_ECHO = '1';
  * non tocca il login col codice email, quindi i primi scenari restano validi. */
 process.env.TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 process.env.V6_VIES_OFF = '1';
+process.env.V6_CREDITI_DRIVE_OFF = '1';
 /* Sink SMTP minimo (come nei test di carico): l'invio vera richiede SMTP. */
 const SMTP_PORT = 3698;
 process.env.SMTP_HOST = '127.0.0.1';
@@ -34,7 +35,7 @@ for (const f of ['v6-saas-partner.json', 'v6-saas-envelope.json', 'v6-saas-mappa
   'v6-sign-modelli.json', 'v6-sign-professionisti.json', 'v6-sign-richieste-revisione.json',
   'v6-sign-impostazioni.json', 'v6-sign-impostazioni-sistema.json', 'v6-sign-depositi.json',
   'v6-sign-session-epoch.json', 'v6-sign-totp.json', 'v6-sign-audit.json',
-  'v6-sign-connettore.json']) {
+  'v6-sign-connettore.json', 'v6-crediti-drive.json', 'v6-crediti-disamine.json']) {
   fs.rmSync(path.join(os.tmpdir(), f), { force: true });
 }
 for (const f of fs.readdirSync(os.tmpdir())) {

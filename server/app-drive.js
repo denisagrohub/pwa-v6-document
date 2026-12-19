@@ -1,0 +1,317 @@
+'use strict';
+
+const crypto = require('crypto');
+const cryptoData = require('./app-crypto.js');
+
+const FILE = 'v6-crediti-drive.json';
+const OBBLIGATORI = ['clientId', 'clientSecret', 'refreshToken'];
+const CAMPI = [...OBBLIGATORI, 'rootFolderId', 'rootFolderNome'];
+const LIMITE = { clientId: 512, clientSecret: 2048, refreshToken: 4096, rootFolderId: 512, rootFolderNome: 240 };
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+function contieneControlli(value) {
+  const text = String(value || '');
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function senzaControlli(value) {
+  return Array.from(String(value || '')).map((c) => {
+    const code = c.charCodeAt(0);
+    return code <= 31 || code === 127 ? '_' : c;
+  }).join('');
+}
+
+function valoreAmbiente(env, campo) {
+  const nomi = {
+    clientId: ['V6_DRIVE_CLIENT_ID', 'GOOGLE_CLIENT_ID'],
+    clientSecret: ['V6_DRIVE_CLIENT_SECRET', 'GOOGLE_CLIENT_SECRET'],
+    refreshToken: ['V6_DRIVE_REFRESH_TOKEN'],
+    rootFolderId: ['V6_DRIVE_ROOT_FOLDER_ID'],
+    rootFolderNome: ['V6_DRIVE_ROOT_FOLDER_NOME']
+  };
+  for (const nome of nomi[campo] || []) {
+    const value = String((env && env[nome]) || '').trim();
+    if (value) return value;
+  }
+  return '';
+}
+
+function leggeCifrato(persist) {
+  const raw = persist.leggiBufferSync(FILE, null, 0);
+  if (!raw || !cryptoData.eCifrato(raw)) return {};
+  const decoded = cryptoData.decifraBuffer(raw);
+  if (!decoded) return {};
+  try {
+    const value = JSON.parse(decoded.toString('utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function createDriveCredentialsStore({ persist, env, clock } = {}) {
+  if (!persist) throw new Error('Persistenza mancante');
+  const now = typeof clock === 'function' ? clock : Date.now;
+  let salvato = leggeCifrato(persist);
+
+  function scrivi(next) {
+    next.aggiornatoAt = new Date(now()).toISOString();
+    if (!persist.salvaJsonCifrato(FILE, next)) return { ok: false, stato: 503, error: 'Salvataggio cifrato non disponibile: configura APP_TOKEN_SECRET o V6_DATA_ENC_KEY' };
+    salvato = next;
+    return { ok: true, drive: stato() };
+  }
+
+  function valori() {
+    const result = {};
+    for (const campo of CAMPI) result[campo] = String(salvato[campo] || valoreAmbiente(env, campo) || '').trim();
+    return result;
+  }
+
+  function stato() {
+    const values = valori();
+    const campi = {};
+    const fonti = {};
+    for (const campo of CAMPI) {
+      campi[campo] = !!values[campo];
+      fonti[campo] = salvato[campo] ? 'dashboard' : values[campo] ? 'ambiente' : null;
+    }
+    const mancanti = OBBLIGATORI.filter((campo) => !campi[campo]);
+    return {
+      configurato: mancanti.length === 0,
+      parziale: Object.values(campi).some(Boolean) && mancanti.length > 0,
+      mancanti,
+      campi,
+      fonti,
+      rootFolderId: values.rootFolderId || null,
+      rootFolderNome: values.rootFolderNome || null,
+      rootFolderIdConfigurato: campi.rootFolderId,
+      salvatoInDashboard: Object.keys(salvato).some((campo) => CAMPI.includes(campo)),
+      aggiornatoAt: salvato.aggiornatoAt || null,
+      ultimaConnessione: salvato.ultimaConnessione || null
+    };
+  }
+
+  function aggiorna(patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, error: 'Credenziali non valide' };
+    const next = Object.assign({}, salvato);
+    const toccati = [];
+    for (const campo of CAMPI) {
+      if (patch[campo] === undefined) continue;
+      const value = String(patch[campo] == null ? '' : patch[campo]).trim();
+      if (!value) continue;
+      if (value.length > LIMITE[campo] || contieneControlli(value)) return { ok: false, error: 'Valore non valido per ' + campo };
+      next[campo] = value;
+      toccati.push(campo);
+    }
+    if (!toccati.length) return { ok: false, error: 'Inserisci almeno un valore da salvare; i campi vuoti conservano quelli esistenti' };
+    const result = scrivi(next);
+    if (result.ok) result.campi = toccati;
+    return result;
+  }
+
+  function impostaCartella(id, nome) {
+    const rootFolderId = String(id || '').trim();
+    const rootFolderNome = String(nome || '').trim();
+    if (!rootFolderId || !rootFolderNome || rootFolderId.length > LIMITE.rootFolderId || rootFolderNome.length > LIMITE.rootFolderNome || contieneControlli(rootFolderId + rootFolderNome)) return { ok: false, error: 'Cartella Drive non valida' };
+    return scrivi(Object.assign({}, salvato, { rootFolderId, rootFolderNome }));
+  }
+
+  function registraVerifica(esito) {
+    const connessione = {
+      ok: esito && esito.ok === true,
+      at: new Date(now()).toISOString(),
+      email: String((esito && esito.email) || '').slice(0, 240) || null,
+      error: esito && !esito.ok ? String(esito.error || 'Connessione non riuscita').slice(0, 300) : null
+    };
+    return scrivi(Object.assign({}, salvato, { ultimaConnessione: connessione }));
+  }
+
+  function rimuovi() {
+    persist.rimuovi(FILE);
+    salvato = {};
+    return stato();
+  }
+
+  return { stato, aggiorna, rimuovi, valori, impostaCartella, registraVerifica };
+}
+
+function erroreGoogle(err) {
+  const message = String(err && err.message || 'Errore Drive').slice(0, 300);
+  return message.replace(/((?:client_secret|refresh_token|access_token)=)[^\s&]+/gi, '$1[rimosso]');
+}
+
+function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
+  const values = Object.assign({}, credenziali || {});
+  const configuration = env || process.env;
+  const faiFetch = typeof fetchFn === 'function' ? fetchFn : (url, options) => fetch(url, options);
+  const now = typeof clock === 'function' ? clock : Date.now;
+  const tokenUrl = String(configuration.V6_GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token');
+  const apiBase = String(configuration.V6_DRIVE_API_BASE || 'https://www.googleapis.com/drive/v3').replace(/\/$/, '');
+  const uploadBase = String(configuration.V6_DRIVE_UPLOAD_BASE || 'https://www.googleapis.com/upload/drive/v3').replace(/\/$/, '');
+  const userInfoUrl = String(configuration.V6_GOOGLE_USERINFO_URL || 'https://www.googleapis.com/oauth2/v3/userinfo');
+  let token = null;
+  let tokenScadenza = 0;
+
+  async function richiesta(url, options) {
+    const opts = Object.assign({}, options || {});
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Number(configuration.V6_DRIVE_TIMEOUT_MS) || 20000);
+    opts.signal = controller.signal;
+    try {
+      const response = await faiFetch(url, opts);
+      const text = await response.text();
+      let data = {};
+      if (text) {
+        try { data = JSON.parse(text); } catch (_) { data = { raw: text.slice(0, 300) }; }
+      }
+      if (!response.ok) {
+        const detail = data && data.error && (data.error.message || data.error_description) || data.error_description || data.error || `HTTP ${response.status}`;
+        const err = new Error(String(detail).slice(0, 300));
+        err.status = response.status;
+        throw err;
+      }
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function accessToken() {
+    if (token && now() < tokenScadenza) return token;
+    if (!values.clientId || !values.clientSecret || !values.refreshToken) throw new Error('Credenziali Google Drive incomplete');
+    const body = new URLSearchParams({
+      client_id: values.clientId,
+      client_secret: values.clientSecret,
+      refresh_token: values.refreshToken,
+      grant_type: 'refresh_token'
+    });
+    const data = await richiesta(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString()
+    });
+    if (!data.access_token) throw new Error('Google non ha restituito un access token');
+    token = data.access_token;
+    tokenScadenza = now() + Math.max(60, (Number(data.expires_in) || 3600) - 60) * 1000;
+    return token;
+  }
+
+  async function drive(path, options) {
+    const access = await accessToken();
+    const opts = Object.assign({}, options || {});
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + access }, opts.headers || {});
+    return richiesta(apiBase + path, opts);
+  }
+
+  async function verificaConnessione() {
+    try {
+      const access = await accessToken();
+      const [driveInfo, account] = await Promise.all([
+        richiesta(apiBase + '/files?pageSize=1&fields=files(id,name)', { headers: { Authorization: 'Bearer ' + access } }),
+        richiesta(userInfoUrl, { headers: { Authorization: 'Bearer ' + access } }).catch(() => ({}))
+      ]);
+      return { ok: true, email: account && account.email || null, drive: !!driveInfo };
+    } catch (err) {
+      return { ok: false, error: erroreGoogle(err) };
+    }
+  }
+
+  async function elencaCartelle() {
+    const q = `mimeType='${FOLDER_MIME}' and trashed=false`;
+    const data = await drive('/files?' + new URLSearchParams({ q, fields: 'files(id,name,parents)', pageSize: '100', orderBy: 'name' }).toString());
+    return Array.isArray(data.files) ? data.files : [];
+  }
+
+  async function ottieniCartella(id) {
+    const data = await drive('/files/' + encodeURIComponent(String(id)) + '?' + new URLSearchParams({ fields: 'id,name,mimeType,parents' }).toString());
+    if (data.mimeType !== FOLDER_MIME) throw new Error('L\u2019ID indicato non è una cartella Drive');
+    return data;
+  }
+
+  async function creaCartella(nome, parentId) {
+    const data = await drive('/files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: String(nome || '').trim(), mimeType: FOLDER_MIME, parents: [parentId || 'root'] })
+    });
+    if (!data.id) throw new Error('Creazione cartella Drive non riuscita');
+    return data;
+  }
+
+  async function aggiornaCartella(id, nome) {
+    return drive('/files/' + encodeURIComponent(String(id)), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: String(nome).trim() })
+    });
+  }
+
+  async function trovaOCreaCartella(nome, parentId) {
+    const safeName = String(nome).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const parent = String(parentId || 'root').replace(/'/g, "\\'");
+    const q = `name='${safeName}' and '${parent}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`;
+    const data = await drive('/files?' + new URLSearchParams({ q, fields: 'files(id,name,parents)', pageSize: '10' }).toString());
+    if (data.files && data.files.length) return data.files[0];
+    return creaCartella(nome, parentId);
+  }
+
+  async function caricaPDF({ nome, bytes, cartellaId, descrizione }) {
+    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('PDF vuoto');
+    const access = await accessToken();
+    const boundary = '----V6Drive' + crypto.randomBytes(12).toString('hex');
+    const metadata = Buffer.from('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify({
+      name: senzaControlli(String(nome || 'report.pdf').replace(/[\\/]/g, '_')).slice(0, 240),
+      parents: [cartellaId],
+      description: String(descrizione || '').slice(0, 1000)
+    }) + '\r\n', 'utf8');
+    const media = Buffer.from('--' + boundary + '\r\nContent-Type: application/pdf\r\n\r\n', 'utf8');
+    const footer = Buffer.from('\r\n--' + boundary + '--\r\n', 'utf8');
+    const body = Buffer.concat([metadata, media, bytes, footer]);
+    const data = await richiesta(uploadBase + '/files?' + new URLSearchParams({ uploadType: 'multipart', fields: 'id,name,webViewLink,webContentLink,parents,modifiedTime' }).toString(), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'multipart/related; boundary=' + boundary, 'Content-Length': String(body.length) },
+      body
+    });
+    if (!data.id) throw new Error('Upload Drive non riuscito');
+    return data;
+  }
+
+  function emojiStato(stato) {
+    if (stato === 'validato') return '🟢';
+    if (stato === 'disamina_manuale' || stato === 'da_rivalutare' || stato === 'errore') return '🔴';
+    return '🟠';
+  }
+
+  function normale(nome) {
+    return String(nome || '').replace(/^(?:🟢|🟠|🔴)\s*/u, '').trim().toLowerCase();
+  }
+
+  async function salvaReport({ azienda, tenant, codice, stato, pdf, nomeFile, versione }) {
+    let radice = values.rootFolderId ? await ottieniCartella(values.rootFolderId) : null;
+    let radiceDaSalvare = null;
+    if (!radice) {
+      radice = await trovaOCreaCartella('V6crediti', 'root');
+      radiceDaSalvare = { id: radice.id, nome: radice.name || 'V6crediti' };
+    }
+    const desired = emojiStato(stato) + ' ' + senzaControlli(String(azienda || tenant || 'Azienda').slice(0, 180)).trim();
+    const q = `'${String(radice.id).replace(/'/g, "\\'")}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`;
+    const liste = await drive('/files?' + new URLSearchParams({ q, fields: 'files(id,name,parents)', pageSize: '100' }).toString());
+    const esistente = (liste.files || []).find((f) => normale(f.name) === normale(azienda || tenant));
+    const cartella = esistente && esistente.name !== desired ? await aggiornaCartella(esistente.id, desired) : esistente || await creaCartella(desired, radice.id);
+    const file = await caricaPDF({
+      nome: nomeFile || `${String(codice || 'report').replace(/[^a-zA-Z0-9_-]/g, '_')}-${versione || now()}.pdf`,
+      bytes: pdf,
+      cartellaId: cartella.id,
+      descrizione: `V6crediti · ${tenant || ''} · ${codice || ''} · ${stato || ''} · versione ${versione || ''}`
+    });
+    return { ok: true, file, cartella, radice, radiceDaSalvare };
+  }
+
+  return { verificaConnessione, elencaCartelle, ottieniCartella, creaCartella, aggiornaCartella, trovaOCreaCartella, caricaPDF, salvaReport, accessToken };
+}
+
+module.exports = { FILE, CAMPI, OBBLIGATORI, createDriveCredentialsStore, createDriveClient, erroreGoogle };

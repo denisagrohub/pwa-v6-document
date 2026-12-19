@@ -8,6 +8,7 @@
  */
 'use strict';
 
+process.env.V6_CREDITI_DRIVE_OFF = '1';
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -5315,7 +5316,137 @@ const certificatoAsync = (async () => {
   }
 })();
 
-Promise.all([ocrDocAsync, t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync, cassettoPdfAsync]).then(() => {
+const flussoNuovoAsync = (async () => {
+  const fm = require(path.join(ROOT, 'server', 'app-flusso.js'));
+  const now = () => 1700000000000;
+  const p = {
+    id: 'p-flusso', tipologia: 'test', flussoStato: 'raccolta', ambitoValidazione: 'iniziale', validazione: null, reportVersioni: [],
+    voci: [
+      { codice: 'a', stato: 'mancante', esito: '', files: [] },
+      { codice: 'b', stato: 'mancante', esito: '', files: [] }
+    ]
+  };
+  const tpl = () => ({ checklist: [{ codice: 'a', obbligatoria: true }, { codice: 'b', obbligatoria: true }] });
+  const voci = () => fm.activeVoci(p, tpl, () => true);
+  const file = (id, sha) => ({ fileId: id, spedizioneId: 'sp', sha256: sha, nome: id + '.pdf' });
+  p.voci[0].files = [file('a', 'a'.repeat(64))];
+  p.voci[0].esito = 'ok'; p.voci[0].esitoAuto = true; p.voci[0].stato = 'certificata';
+  let prep = fm.preparaDopoAnalisi(p, voci(), { senzaDocumento: ['b'] }, now);
+  ok(prep.stato === 'da_validare', 'flusso: la prima disamina con documenti va da validare');
+  ok(fm.validaDocumento(p, 'a', { fileId: 'a', esito: 'ok' }, now).ok, 'flusso:validazione documento per documento');
+  let fin = fm.finalizzaValidazione(p, voci(), { senzaDocumento: ['b'] }, now, 'operatore');
+  ok(fin.ok && fin.stato === 'da_integrare' && fin.mancanti.includes('b'), 'flusso: documento mancante manda la pratica da integrare');
+  p.voci[1].files = [file('b', 'b'.repeat(64))];
+  p.voci[1].esito = 'ok'; p.voci[1].esitoAuto = true; p.voci[1].stato = 'certificata';
+  prep = fm.preparaDopoAnalisi(p, voci(), { senzaDocumento: [] }, now);
+  ok(prep.stato === 'da_validare' && p.ambitoValidazione === 'integrazione', 'flusso: integration riapre solo la validazione dell’integrazione');
+  ok(JSON.stringify(fm.pendingValidazione(p, voci())) === JSON.stringify(['b']), 'flusso: i documenti gia validati non vengono chiesti di nuovo');
+  ok(fm.validaDocumento(p, 'b', { fileId: 'b', esito: 'ok' }, now).ok, 'flusso: validazione della sola integration');
+  fin = fm.finalizzaValidazione(p, voci(), { senzaDocumento: [] }, now, 'operatore');
+  ok(fin.ok && fin.stato === 'validata', 'flusso: senza mancanze la pratica diventa validata');
+  p.voci[0].files[0].sha256 = 'c'.repeat(64);
+  ok(fm.refusiDi(p).length === 1 && fm.refusiDi(p)[0].codice === 'a', 'flusso: il cambio di un file validato e un refuso');
+  prep = fm.preparaDopoAnalisi(p, voci(), { senzaDocumento: [] }, now);
+  ok(prep.stato === 'disamina_manuale', 'flusso: il refuso richiede disamina manuale');
+  ok(fm.validaDocumento(p, 'a', { fileId: 'a', esito: 'ok' }, now).ok, 'flusso: il file modificato può essere riesaminato');
+  const chiusuraRefuso = fm.finalizzaValidazione(p, voci(), { senzaDocumento: [] }, now, 'operatore');
+  ok(chiusuraRefuso.ok && chiusuraRefuso.stato === 'validata' && fm.refusiDi(p).length === 0, 'flusso: la disamina manuale accetta la nuova baseline dopo la rivalidazione');
+
+  const creditiMod = require(path.join(ROOT, 'server', 'app-crediti.js'));
+  const store = creditiMod.createCreditiStore({ clock: now });
+  const created = store.creaPratica({ tenant: 't-flusso', tipologia: 'superbonus110', etichetta: 'Versioni' });
+  const v1 = store.registraReportVersione(created.pratica.id, null, { stato: 'in_attesa_validazione', cid: 'cid-1' });
+  const v2 = store.registraReportVersione(created.pratica.id, null, { stato: 'validato', cid: 'cid-2' });
+  ok(v1.ok && v2.ok && v2.versione.numero === 2 && store.reportVersioniDi(created.pratica.id, null).versioni.length === 2, 'flusso: ogni report crea una nuova versione tracciata');
+  ok(store.aggiornaReportVersione(created.pratica.id, null, v1.versione.id, { drive: { ok: true, fileId: 'f1' } }).versione.drive.fileId === 'f1', 'flusso: metadati Drive aggiornabili senza perdere la versione');
+  const generico = store.registraReportGenerico({ tipo: 'azienda', tenant: 't-flusso', azienda: 'Rossi', stato: 'emesso' });
+  ok(generico.ok && store.aggiornaReportGenerico(generico.versione.id, { drive: { ok: true, fileId: 'f-generico' } }).versione.drive.fileId === 'f-generico', 'flusso: report azienda e lotti hanno registro generale');
+  const storeRound = creditiMod.createCreditiStore({ clock: now });
+  storeRound.hydrate(store.serialize());
+  ok(storeRound.reportGenericoDi(generico.versione.id).ok, 'flusso: il registro report generale sopravvive al roundtrip');
+
+  const tenantKyc = 'email:kyc-flusso@example.it';
+  const fileKyc = { id: 'f-kyc', nome: 'visura.pdf', sha256: 'd'.repeat(64), dimensione: 10 };
+  const storeKyc = creditiMod.createCreditiStore({
+    clock: now,
+    spedizioni: { mio: (id, tenant) => id === 'sp-kyc' && tenant === tenantKyc ? { id, tenant, cid: 'cid-kyc', files: [fileKyc] } : null }
+  });
+  storeKyc.creaCedente({ nome: 'KYC Flusso', email: tenantKyc.slice(6) });
+  ok(storeKyc.voceCedente(tenantKyc, 'kyc-visura', { file: { spedizioneId: 'sp-kyc', fileId: 'f-kyc' } }).ok, 'kyc: documento associato alla scheda cedente');
+  storeKyc.autoConferma(tenantKyc);
+  ok(storeKyc.pendingValidazioneKyc(tenantKyc).codici.includes('kyc-visura'), 'kyc: l’esito automatico resta in attesa di validazione');
+  ok(storeKyc.validaDocumentoKyc(tenantKyc, 'kyc-visura', { fileId: 'f-kyc', esito: 'ok' }).ok, 'kyc: validazione documento per documento');
+  const finKyc = storeKyc.finalizzaValidazioneKyc(tenantKyc, {});
+  ok(finKyc.ok && finKyc.stato === 'da_integrare' && finKyc.scheda.validazioneKyc.snapshot['kyc-visura'], 'kyc: snapshot validato e integration per i documenti mancanti');
+  fileKyc.sha256 = 'e'.repeat(64);
+  storeKyc.voceCedente(tenantKyc, 'kyc-visura', { file: { spedizioneId: 'sp-kyc', fileId: 'f-kyc' } });
+  ok(storeKyc.refusiKyc(tenantKyc).some((r) => r.codice === 'kyc-visura'), 'kyc: il cambio del file validato genera un refuso');
+
+  const driveMod = require(path.join(ROOT, 'server', 'app-drive.js'));
+  ok(!driveMod.erroreGoogle(new Error('client_secret=segreto-finto&refresh_token=altro-finto')).includes('segreto-finto'), 'drive: gli errori redactano i token');
+  const cryptoData = require(path.join(ROOT, 'server', 'app-crypto.js'));
+  const vecchioSecret = process.env.APP_TOKEN_SECRET;
+  process.env.APP_TOKEN_SECRET = 'segreto-test-drive-flusso';
+  let blob = null;
+  const fakePersist = {
+    leggiBufferSync: () => blob,
+    salvaJsonCifrato: (_file, obj) => { blob = cryptoData.cifraBuffer(Buffer.from(JSON.stringify(obj))); return !!blob; },
+    rimuovi: () => { blob = null; return true; }
+  };
+  const credenziali = driveMod.createDriveCredentialsStore({ persist: fakePersist, env: {} });
+  const salvataggio = credenziali.aggiorna({ clientId: 'client-test', clientSecret: 'secret-test', refreshToken: 'refresh-test' });
+  ok(salvataggio.ok && blob && !blob.toString('latin1').includes('refresh-test'), 'drive: credenziali cifrate a riposo');
+  const lette = driveMod.createDriveCredentialsStore({ persist: fakePersist, env: {} });
+  ok(lette.valori().refreshToken === 'refresh-test' && !JSON.stringify(lette.stato()).includes('refresh-test'), 'drive: lettura cifrata senza esporre i secret');
+  if (vecchioSecret === undefined) delete process.env.APP_TOKEN_SECRET; else process.env.APP_TOKEN_SECRET = vecchioSecret;
+
+  const response = (data) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
+  const client = driveMod.createDriveClient({
+    credenziali: { clientId: 'id', clientSecret: 'secret', refreshToken: 'refresh' },
+    env: { V6_GOOGLE_TOKEN_URL: 'https://token.test', V6_DRIVE_API_BASE: 'https://drive.test/v3', V6_DRIVE_UPLOAD_BASE: 'https://upload.test' },
+    fetchFn: async (url) => {
+      if (url === 'https://token.test') return response({ access_token: 'access-test', expires_in: 3600 });
+      if (url.includes('userinfo')) return response({ email: 'operatore@example.it' });
+      if (url.includes('upload.test')) return response({ id: 'file-1', name: 'report.pdf', webViewLink: 'https://drive.test/file-1' });
+      if (url.includes('drive.test')) return response({ files: [{ id: 'folder-1', name: 'V6crediti', mimeType: 'application/vnd.google-apps.folder' }] });
+      throw new Error('URL inatteso');
+    }
+  });
+  const verifica = await client.verificaConnessione();
+  ok(verifica.ok && verifica.email === 'operatore@example.it', 'drive: verifica connessione con fetch finto');
+  const cartelle = await client.elencaCartelle();
+  ok(cartelle.length === 1 && cartelle[0].id === 'folder-1', 'drive: elenco cartelle');
+  const upload = await client.caricaPDF({ nome: 'report.pdf', bytes: Buffer.from('%PDF-test'), cartellaId: 'folder-1' });
+  ok(upload.id === 'file-1', 'drive: upload multipart finto');
+
+  const disamineMod = require(path.join(ROOT, 'server', 'app-disamine.js'));
+  const queue = [];
+  let savedJobs = [];
+  const manager = disamineMod.createDisamineManager({
+    persist: { salvaJsonAtomico: (_file, jobs) => { savedJobs = JSON.parse(JSON.stringify(jobs)); return true; } },
+    esegui: async (job, progress) => { progress({ fase: 'estrazione', avanzamento: 40 }); return { ok: true, analisi: { id: job.id } }; },
+    planifica: (fn) => queue.push(fn)
+  });
+  const avvio = manager.avvia({ tenant: 't-coda' });
+  ok(avvio.ok && manager.ottieni(avvio.job.id).stato === 'in_coda', 'disamine: job in coda persistente');
+  queue.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  ok(manager.ottieni(avvio.job.id).stato === 'completata' && savedJobs[0].avanzamento === 100, 'disamine: avanzamento e completion persistiti');
+  const managerErrore = disamineMod.createDisamineManager({
+    persist: { salvaJsonAtomico: () => true },
+    esegui: async () => ({ ok: false, error: 'errore-finto' }),
+    planifica: (fn) => queue.push(fn)
+  });
+  const avvioErrore = managerErrore.avvia({ tenant: 't-coda' });
+  queue.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  ok(managerErrore.ottieni(avvioErrore.job.id).stato === 'errore' && managerErrore.ottieni(avvioErrore.job.id).passi.some((p) => p.stato === 'errore'), 'disamine: un errore non segna i passi come completati');
+  const managerRiavvio = disamineMod.createDisamineManager({ persist: { salvaJsonAtomico: () => true }, esegui: async () => ({ ok: true }), planifica: () => {} });
+  managerRiavvio.idrata([{ id: 'restart-job', tenant: 't-coda', stato: 'in_lavorazione', avanzamento: 50, passi: [{ id: 'estrazione', stato: 'in_corso' }] }]);
+  ok(managerRiavvio.ottieni('restart-job').stato === 'in_coda' && managerRiavvio.ottieni('restart-job').avanzamento === 0, 'disamine: i job interrotti riprendono dalla coda');
+})();
+
+Promise.all([ocrDocAsync, t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync, cassettoPdfAsync, flussoNuovoAsync]).then(() => {
   console.log('\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500');
   console.log(passed + ' test superati, ' + failures + ' falliti');
   process.exit(failures ? 1 : 0);

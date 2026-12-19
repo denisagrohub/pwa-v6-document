@@ -693,6 +693,7 @@ function giornoFestivo(d) {
 }
 
 const cassettoCsv = require('./app-cassetto-csv.js');
+const flusso = require('./app-flusso.js');
 
 function generaId() {
   return require('crypto').randomBytes(8).toString('hex');
@@ -725,6 +726,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
   let pratiche = [];
   let schede = [];
   let cedenti = [];
+  let reportGenerici = [];
   let contatore = 0;
 
   function template(tipologia) {
@@ -964,6 +966,10 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       note: pulisci(dati.note, 500) || null,
       spedizioneId: pulisci(dati.spedizioneId, 40) || null,
       stato: 'raccolta',
+      flussoStato: 'raccolta',
+      ambitoValidazione: 'iniziale',
+      validazione: null,
+      reportVersioni: [],
       voci: t.checklist.map(voceDaItem),
       createdAt: at,
       aggiornataAt: at,
@@ -1013,6 +1019,10 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       note: p.note,
       spedizioneId: p.spedizioneId,
       stato: p.stato,
+      flussoStato: p.flussoStato,
+      ambitoValidazione: p.ambitoValidazione,
+      validazione: p.validazione,
+      reportVersioni: p.reportVersioni || [],
       voci: p.voci,
       fiscale: profiloFiscale(p.tipologia),
       pianoConsumo: pianoConsumo(p),
@@ -1398,6 +1408,17 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       cid: file.cid, associatoAt: now()
     };
     if (entry) allegato.entry = entry;
+    const precedente = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && (x.entry || null) === (allegato.entry || null) && x.sha256 === allegato.sha256);
+    if (precedente && precedente.validazioneOperatore) allegato.validazioneOperatore = precedente.validazioneOperatore;
+    if (!precedente) {
+      const avevaEsito = !!v.esito || v.esitoAuto === true || !!v.riconfermatoAt || (v.files || []).some((f) => f.validazioneOperatore);
+      if (avevaEsito) {
+        v.esito = '';
+        v.esitoAuto = true;
+        v.riconfermatoAt = null;
+        if (v.stato === 'certificata') v.stato = 'caricata';
+      }
+    }
     const giaVista = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && x.verifica);
     if (giaVista) allegato.verifica = giaVista.verifica;
     if (item.multipla) {
@@ -1450,6 +1471,139 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     v.aggiornataAt = now();
     p.aggiornataAt = now();
     return { ok: true, pratica: view(p) };
+  }
+
+  function vociFlusso(p) {
+    return flusso.activeVoci(p, template, voceAttiva);
+  }
+
+  function preparaFlussoDopoAnalisi(tenant, opts) {
+    if (!tenant) return { ok: false, error: 'Tenant mancante' };
+    const options = opts || {};
+    const elenco = pratiche.filter((p) => p.tenant === tenant && (!options.praticaId || p.id === String(options.praticaId)));
+    for (const p of elenco) {
+      const val = valuta(p);
+      flusso.preparaDopoAnalisi(p, vociFlusso(p), val, now);
+    }
+    const refusiScheda = refusiKyc(tenant);
+    if (refusiScheda.length) {
+      for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+        p.flussoStato = 'disamina_manuale';
+        p.ambitoValidazione = 'manuale';
+        p.validazione = Object.assign({}, p.validazione || {}, { refusiKyc: refusiScheda });
+        p.aggiornataAt = now();
+      }
+    }
+    return { ok: true, pratiche: elenco.map(view) };
+  }
+
+  function validaDocumento(id, tenant, codice, ref) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    const result = flusso.validaDocumento(p, codice, ref, now);
+    if (result.ok) result.pratica = view(p);
+    return result;
+  }
+
+  function pendingValidazione(id, tenant) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    return { ok: true, codici: flusso.pendingValidazione(p, vociFlusso(p)), refusi: flusso.refusiDi(p) };
+  }
+
+  function finalizzaValidazione(id, tenant, dati) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    const result = flusso.finalizzaValidazione(p, vociFlusso(p), valuta(p), now, dati && dati.operatore);
+    if (result.ok) result.pratica = view(p);
+    return result;
+  }
+
+  function registraReportVersione(id, tenant, dati) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    const d = dati || {};
+    const rec = {
+      id: generaId(),
+      numero: (p.reportVersioni || []).length + 1,
+      stato: pulisci(d.stato, 40) || 'in_attesa_validazione',
+      cid: pulisci(d.cid, 100) || null,
+      hash: pulisci(d.hash, 128) || null,
+      nome: pulisci(d.nome, 240) || null,
+      listaRichiesta: d.listaRichiesta === true,
+      creatoAt: now(),
+      aggiornataAt: now(),
+      archivio: null,
+      drive: null
+    };
+    if (!Array.isArray(p.reportVersioni)) p.reportVersioni = [];
+    p.reportVersioni.push(rec);
+    p.ultimoReportVersioneId = rec.id;
+    p.aggiornataAt = now();
+    return { ok: true, versione: rec, pratica: view(p) };
+  }
+
+  function aggiornaReportVersione(id, tenant, versioneId, patch) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    const rec = (p.reportVersioni || []).find((v) => v.id === String(versioneId || ''));
+    if (!rec) return { ok: false, error: 'Versione report non trovata' };
+    const d = patch || {};
+    if (d.archivio !== undefined) rec.archivio = d.archivio;
+    if (d.drive !== undefined) rec.drive = d.drive;
+    if (d.stato !== undefined) rec.stato = pulisci(d.stato, 40) || rec.stato;
+    rec.aggiornataAt = now();
+    p.aggiornataAt = now();
+    return { ok: true, versione: rec, pratica: view(p) };
+  }
+
+  function reportVersioniDi(id, tenant) {
+    const p = mio(id, tenant);
+    if (!p) return { ok: false, error: 'Pratica non trovata' };
+    return { ok: true, versioni: JSON.parse(JSON.stringify(p.reportVersioni || [])) };
+  }
+
+  function registraReportGenerico(dati) {
+    const d = dati || {};
+    const rec = {
+      id: generaId(),
+      tipo: pulisci(d.tipo, 40) || 'report',
+      refId: pulisci(d.refId, 100) || null,
+      tenant: pulisci(d.tenant, 160) || null,
+      azienda: pulisci(d.azienda, 160) || null,
+      codice: pulisci(d.codice, 100) || null,
+      stato: pulisci(d.stato, 40) || 'emesso',
+      cid: pulisci(d.cid, 100) || null,
+      hash: pulisci(d.hash, 128) || null,
+      nome: pulisci(d.nome, 240) || null,
+      creatoAt: now(),
+      aggiornataAt: now(),
+      archivio: null,
+      drive: null
+    };
+    reportGenerici.push(rec);
+    return { ok: true, versione: rec };
+  }
+
+  function aggiornaReportGenerico(id, patch) {
+    const rec = reportGenerici.find((v) => v.id === String(id || ''));
+    if (!rec) return { ok: false, error: 'Report non trovato' };
+    const d = patch || {};
+    if (d.archivio !== undefined) rec.archivio = d.archivio;
+    if (d.drive !== undefined) rec.drive = d.drive;
+    if (d.cid !== undefined) rec.cid = pulisci(d.cid, 100) || null;
+    rec.aggiornataAt = now();
+    return { ok: true, versione: rec };
+  }
+
+  function reportGenericoDi(id) {
+    const rec = reportGenerici.find((v) => v.id === String(id || ''));
+    return rec ? { ok: true, versione: JSON.parse(JSON.stringify(rec)) } : { ok: false, error: 'Report non trovato' };
+  }
+
+  function listaReportGenerici(filtro) {
+    const f = filtro || {};
+    return reportGenerici.filter((v) => (!f.tipo || v.tipo === f.tipo) && (!f.tenant || v.tenant === f.tenant)).map((v) => JSON.parse(JSON.stringify(v)));
   }
 
   /* ── Registro cedenti: aziende inserite manualmente dall'operatore
@@ -1552,7 +1706,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
   function scheda(tenant) {
     let s = schede.find((x) => x.tenant === tenant);
     if (!s) {
-      s = { tenant, voci: KYC_CEDENTE.map(voceDaItem), aggiornataAt: now() };
+      s = { tenant, voci: KYC_CEDENTE.map(voceDaItem), validazioneKyc: null, aggiornataAt: now() };
       schede.push(s);
     }
     return s;
@@ -1575,12 +1729,62 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       const v = voci.find((x) => x.codice === i.codice);
       return v.stato !== 'certificata';
     }).map((i) => i.codice);
-    return { tenant: s.tenant, voci, completezza: Math.round(((attive.length - mancanti.length) / attive.length) * 100), mancanti, verificata: mancanti.length === 0, aggiornataAt: s.aggiornataAt };
+    return { tenant: s.tenant, voci, completezza: Math.round(((attive.length - mancanti.length) / attive.length) * 100), mancanti, verificata: mancanti.length === 0, validazioneKyc: s.validazioneKyc || null, aggiornataAt: s.aggiornataAt };
   }
 
   function schedaCedente(tenant) {
     if (!tenant || typeof tenant !== 'string') return { ok: false, error: 'Tenant mancante' };
     return { ok: true, scheda: viewScheda(scheda(tenant)) };
+  }
+
+  function kycWrapper(s) {
+    return { voci: s.voci, flussoStato: 'da_validare', ambitoValidazione: 'iniziale', validazione: s.validazioneKyc || null };
+  }
+
+  function kycVociObbligatorie(s) {
+    return KYC_CEDENTE.filter((item) => item.obbligatoria).map((item) => ({
+      item,
+      voce: (s.voci || []).find((v) => v.codice === item.codice)
+    })).filter((x) => x.voce);
+  }
+
+  function pendingValidazioneKyc(tenant) {
+    const s = schede.find((x) => x.tenant === tenant);
+    if (!s) return { ok: false, error: 'Scheda cedente non trovata' };
+    const wrapper = kycWrapper(s);
+    return { ok: true, codici: flusso.pendingValidazione(wrapper, kycVociObbligatorie(s)), refusi: flusso.refusiDi(wrapper) };
+  }
+
+  function validaDocumentoKyc(tenant, codice, ref) {
+    const s = schede.find((x) => x.tenant === tenant);
+    if (!s) return { ok: false, error: 'Scheda cedente non trovata' };
+    const wrapper = kycWrapper(s);
+    const result = flusso.validaDocumento(wrapper, codice, ref, now);
+    if (result.ok) {
+      s.validazioneKyc = wrapper.validazione;
+      s.aggiornataAt = now();
+      result.scheda = viewScheda(s);
+    }
+    return result;
+  }
+
+  function finalizzaValidazioneKyc(tenant, dati) {
+    const s = schede.find((x) => x.tenant === tenant);
+    if (!s) return { ok: false, error: 'Scheda cedente non trovata' };
+    const wrapper = kycWrapper(s);
+    const mancanti = kycVociObbligatorie(s).filter(({ voce: v }) => !(v.files || []).length).map(({ item }) => item.codice);
+    const result = flusso.finalizzaValidazione(wrapper, kycVociObbligatorie(s), { senzaDocumento: mancanti }, now, dati && dati.operatore);
+    if (result.ok) {
+      s.validazioneKyc = wrapper.validazione;
+      s.aggiornataAt = now();
+      result.scheda = viewScheda(s);
+    }
+    return result;
+  }
+
+  function refusiKyc(tenant) {
+    const s = schede.find((x) => x.tenant === tenant);
+    return s ? flusso.refusiDi(kycWrapper(s)) : [];
   }
 
   /* SHA-256 gia' associati alle voci di checklist delle pratiche del tenant:
@@ -3981,7 +4185,7 @@ function logoV6creditiBuf() {
   }
 
   function serialize() {
-    return { pratiche, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, cassettiAzienda, contatore };
+    return { pratiche, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, cassettiAzienda, reportGenerici, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -4002,6 +4206,7 @@ function logoV6creditiBuf() {
     if (!Array.isArray(p.rimedio)) p.rimedio = [];
     if (!p.cassetto || typeof p.cassetto !== 'object') p.cassetto = { estratto: null, riconciliatoAt: null, fonte: null };
     if (!Array.isArray(p.cassetto.discrepanze)) p.cassetto.discrepanze = [];
+    flusso.normalizzaFlusso(p);
   }
 
   function hydrate(dati) {
@@ -4016,6 +4221,7 @@ function logoV6creditiBuf() {
     quotazioni = Array.isArray(dati.quotazioni) ? dati.quotazioni : [];
     proposteNorme = Array.isArray(dati.proposteNorme) ? dati.proposteNorme : [];
     cassettiAzienda = Array.isArray(dati.cassettiAzienda) ? dati.cassettiAzienda : [];
+    reportGenerici = Array.isArray(dati.reportGenerici) ? dati.reportGenerici : [];
     contatore = Number(dati.contatore) || 0;
   }
 
@@ -4026,7 +4232,11 @@ function logoV6creditiBuf() {
   return {
     template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
-    schedaCedente, voceCedente, confermaTuttoCedente, autoConferma, riconfermaTutto, portafoglio,
+    preparaFlussoDopoAnalisi, validaDocumento, pendingValidazione, finalizzaValidazione,
+    registraReportVersione, aggiornaReportVersione, reportVersioniDi,
+    registraReportGenerico, aggiornaReportGenerico, reportGenericoDi, listaReportGenerici,
+    schedaCedente, voceCedente, pendingValidazioneKyc, validaDocumentoKyc, finalizzaValidazioneKyc, refusiKyc,
+    confermaTuttoCedente, autoConferma, riconfermaTutto, portafoglio,
     parsaCassetto, riconciliaCassetto, confermaCassetto,
     caricaCassettoAzienda, cassettoAziendaDi, listaCassettiAzienda, riconciliaAzienda, reportAziendaPdf,
     proponiRipartizione, confermaRipartizione, valoreCassettoDiPratica,
@@ -4043,4 +4253,4 @@ function logoV6creditiBuf() {
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, leggiRar, leggiArchivio, statoVoceDi };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, FLUSSI_PRATICA: flusso.FLUSSI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, leggiRar, leggiArchivio, statoVoceDi };

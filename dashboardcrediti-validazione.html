@@ -1,0 +1,156 @@
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Pratiche da validare</title>
+<meta name="description" content="Validazione documento per documento e integration delle pratiche V6crediti.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/dashboardcrediti-pages.css">
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Validazione</span></div>
+  <div class="azioni">
+    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
+    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche</a>
+    <a class="btn ghost" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="btn ghost" href="/dashboardcrediti/impostazioni">Impostazioni</a>
+    <button class="btn ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+<main>
+  <div class="hero"><div><h1>Pratiche da validare</h1><p class="sotto">La disamina non si blocca in attesa: valida i documenti uno per uno, poi chiudi la validazione. Se manca un documento obbligatorio, la pratica passa a «da integrare».</p></div><span class="badge neutro">Operatore V6</span></div>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+  <section class="sezione">
+    <div class="intestazione"><h2>Elenco pratiche</h2><label>Filtra <select id="filtro-stato"><option value="">Tutti i flussi</option><option value="da_validare">Da validare</option><option value="da_integrare">Da integrare</option><option value="validata">Validate</option><option value="disamina_manuale">Disamina manuale</option></select></label></div>
+    <div class="table-wrap"><table><thead><tr><th>Pratica</th><th>Cedente</th><th>Flusso</th><th>In attesa</th><th>Azione</th></tr></thead><tbody id="lista-pratiche"></tbody></table></div>
+    <p class="vuoto" id="vuoto-pratiche" hidden>Nessuna pratica in questo stato.</p>
+  </section>
+  <section class="sezione" id="dettaglio" hidden>
+    <div class="intestazione"><h2 id="dettaglio-titolo">Pratica</h2><div class="azioni"><button class="btn ghost" id="avvia-integration" type="button">↻ Disamina integration</button><button class="btn" id="finalizza" type="button">✅ Chiudi validazione</button></div></div>
+    <div id="dettaglio-stato"></div>
+    <div id="voci-validazione"></div>
+    <div class="intestazione"><h3>Scheda KYC del cedente</h3><button class="btn ghost" id="finalizza-kyc" type="button">✅ Chiudi validazione KYC</button></div>
+    <div id="kyc-validazione"></div>
+    <div class="intestazione"><h3>Versioni report e Drive</h3><span class="dettaglio">La storia non viene sovrascritta</span></div>
+    <div id="report-versioni"></div>
+  </section>
+</main>
+<footer>V6crediti · validazione operatoria · <a href="/verifica">Verifica certificati</a></footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token', RUOLO_KEY = 'v6-sign-ruolo';
+  var pratiche = [], selectedId = null, kyc = null, kycTenant = '';
+  function $(id) { return document.getElementById(id); }
+  function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruolo(t) { try { var p = t.split('.'); if (p.length !== 2) return ''; var d = JSON.parse(atob(p[0].replace(/-/g, '+').replace(/_/g, '/'))); return d && typeof d.sub === 'string' && d.sub ? 'azienda' : 'operatore'; } catch (_) { return ''; } }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function stato(msg, err) { var e = $('stato'); e.textContent = msg || ''; e.hidden = !msg; e.classList.toggle('err', !!err); }
+  function cancella() { try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(RUOLO_KEY); localStorage.removeItem('v6-sign-email'); } catch (_) {} }
+  function richiedi(path, opts) { opts = opts || {}; opts.headers = Object.assign({ Authorization: 'Bearer ' + token() }, opts.headers || {}); return fetch(path, opts).then(function (res) { if (res.status === 401) { cancella(); location.replace('/myv6sign'); throw new Error('sessione scaduta'); } return res; }); }
+  async function json(res) { var d = await res.json().catch(function () { return {}; }); if (!res.ok) { var e = new Error(d.error || 'Richiesta non riuscita'); e.codici = d.codici || []; throw e; } return d; }
+  async function get(path) { return json(await richiedi(path)); }
+  async function post(path, body) { return json(await richiedi(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })); }
+  function fmt(v) { if (!v) return '—'; var d = new Date(v); return isNaN(d.getTime()) ? String(v) : d.toLocaleString('it-IT'); }
+  function etichettaStato(s) { return ({ raccolta: 'Raccolta', da_validare: 'Da validare', da_integrare: 'Da integrare', validata: 'Validata', disamina_manuale: 'Disamina manuale' })[s] || s || '—'; }
+  function selected() { return pratiche.find(function (p) { return p.id === selectedId; }) || null; }
+  function renderLista() {
+    var filtro = $('filtro-stato').value;
+    var elenco = pratiche.filter(function (p) { return !filtro || p.flussoStato === filtro; });
+    $('vuoto-pratiche').hidden = !!elenco.length;
+    $('lista-pratiche').innerHTML = elenco.map(function (p) {
+      return '<tr><td><strong>' + esc(p.codice + ' · ' + p.etichetta) + '</strong><span class="sub">' + esc(p.azienda) + '</span></td><td>' + esc(p.tenant) + '</td><td>' + esc(etichettaStato(p.flussoStato)) + '<span class="sub">' + esc(p.ambitoValidazione || '') + '</span></td><td>' + esc((p.pending || []).length) + '<span class="sub">' + esc((p.refusi || []).length ? 'refusi: ' + p.refusi.map(function (r) { return r.codice; }).join(', ') : 'nessun refuso') + '</span></td><td><button class="btn ghost" data-pratica="' + esc(p.id) + '" type="button">Apri</button></td></tr>';
+    }).join('');
+    $('lista-pratiche').querySelectorAll('[data-pratica]').forEach(function (b) { b.addEventListener('click', function () { selectedId = b.getAttribute('data-pratica'); renderDettaglio(); }); });
+  }
+  function renderingFile(v, f) {
+    var current = f.validazioneOperatore && f.validazioneOperatore.esito || '';
+    return '<div class="file-validazione"><strong>' + esc(f.nome || f.fileId) + '</strong><span class="sub">' + esc(f.sha256 || '') + ' · verifica ' + esc(f.verifica && f.verifica.esito || 'non eseguita') + '</span><div class="modulo"><label>Esito <select data-esito="' + esc(v.codice) + '" data-file="' + esc(f.fileId) + '" data-spedizione="' + esc(f.spedizioneId || '') + '"><option value="">Scegli…</option><option value="ok"' + (current === 'ok' ? ' selected' : '') + '>Ok</option><option value="da-approfondire"' + (current === 'da-approfondire' ? ' selected' : '') + '>Da approfondire</option><option value="bloccante"' + (current === 'bloccante' ? ' selected' : '') + '>Bloccante</option></select></label><label>Nota <input data-nota="' + esc(v.codice) + '" data-file="' + esc(f.fileId) + '" value="' + esc(f.validazioneOperatore && f.validazioneOperatore.note || '') + '"></label><button class="btn ghost" data-salva="' + esc(v.codice) + '" data-file="' + esc(f.fileId) + '" data-spedizione="' + esc(f.spedizioneId || '') + '" type="button">Salva validazione</button></div></div>';
+  }
+  function renderingKycFile(v, f) {
+    var current = f.validazioneOperatore && f.validazioneOperatore.esito || '';
+    return '<div class="file-validazione"><strong>' + esc(f.nome || f.fileId) + '</strong><span class="sub">' + esc(f.sha256 || '') + ' · verifica ' + esc(f.verifica && f.verifica.esito || 'non eseguita') + '</span><div class="modulo"><label>Esito <select data-kyc-esito="' + esc(v.codice) + '" data-file="' + esc(f.fileId) + '"><option value="">Scegli…</option><option value="ok"' + (current === 'ok' ? ' selected' : '') + '>Ok</option><option value="da-approfondire"' + (current === 'da-approfondire' ? ' selected' : '') + '>Da approfondire</option><option value="bloccante"' + (current === 'bloccante' ? ' selected' : '') + '>Bloccante</option></select></label><label>Nota <input data-kyc-nota="' + esc(v.codice) + '" data-file="' + esc(f.fileId) + '" value="' + esc(f.validazioneOperatore && f.validazioneOperatore.note || '') + '"></label><button class="btn ghost" data-kyc-salva="' + esc(v.codice) + '" data-file="' + esc(f.fileId) + '" data-spedizione="' + esc(f.spedizioneId || '') + '" type="button">Salva KYC</button></div></div>';
+  }
+  function renderKyc() {
+    if (!kyc || kycTenant !== (selected() && selected().tenant)) { $('kyc-validazione').innerHTML = '<p class="vuoto">Carico la scheda KYC…</p>'; return; }
+    var voci = (kyc.scheda.voci || []).filter(function (v) { return (v.files || []).length || (kyc.scheda.mancanti || []).includes(v.codice); });
+    var htmlVoci = voci.length ? voci.map(function (v) { return '<div class="voce-validazione"><h3>' + esc(v.titolo || v.codice) + '</h3>' + ((v.files || []).length ? v.files.map(function (f) { return renderingKycFile(v, f); }).join('') : '<p class="vuoto">Documento KYC obbligatorio mancante.</p>') + '</div>'; }).join('') : '<p class="vuoto">Nessun documento KYC.</p>';
+    $('kyc-validazione').innerHTML = '<p class="avviso">In attesa: ' + esc((kyc.pending || []).join(', ') || 'nessuno') + (kyc.refusi && kyc.refusi.length ? ' · refusi: ' + esc(kyc.refusi.map(function (r) { return r.codice; }).join(', ')) : '') + '</p>' + htmlVoci;
+    $('kyc-validazione').querySelectorAll('[data-kyc-salva]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        try {
+          var codice = b.getAttribute('data-kyc-salva'), fileId = b.getAttribute('data-file'), spedizione = b.getAttribute('data-spedizione');
+          var select = document.querySelector('[data-kyc-esito="' + codice + '"][data-file="' + fileId + '"]');
+          var note = document.querySelector('[data-kyc-nota="' + codice + '"][data-file="' + fileId + '"]');
+          if (!select || !select.value) throw new Error('Scegli un esito per ' + fileId + '.');
+          await post('/api/app/gestione/crediti-cedente/' + encodeURIComponent(codice) + '/validazione', { tenant: kycTenant, codice: codice, fileId: fileId, spedizioneId: spedizione || null, esito: select.value, note: note ? note.value : '' });
+          stato('✅ Validazione KYC salvata.'); await caricaKyc(kycTenant);
+        } catch (e) { stato(e.message, true); }
+      });
+    });
+  }
+  async function caricaKyc(tenant) {
+    if (!tenant) return;
+    kycTenant = tenant; kyc = null; renderKyc();
+    try { kyc = await get('/api/app/gestione/crediti-validazione-kyc?tenant=' + encodeURIComponent(tenant)); renderKyc(); } catch (e) { $('kyc-validazione').innerHTML = '<p class="vuoto">' + esc(e.message) + '</p>'; }
+  }
+  function renderDettaglio() {
+    var p = selected();
+    if (!p) { $('dettaglio').hidden = true; return; }
+    $('dettaglio').hidden = false;
+    $('dettaglio-titolo').textContent = p.codice + ' · ' + p.etichetta;
+    $('dettaglio-stato').innerHTML = '<p class="avviso"><strong>' + esc(etichettaStato(p.flussoStato)) + '</strong> · ambito ' + esc(p.ambitoValidazione || 'iniziale') + '<br>Da validare: ' + esc((p.pending || []).join(', ') || 'nessuno') + (p.refusi && p.refusi.length ? '<br>Refusi: ' + esc(p.refusi.map(function (r) { return r.codice; }).join(', ')) : '') + '<br>Documenti mancanti: ' + esc((p.senzaDocumento || []).join(', ') || 'nessuno') + '</p>';
+    var voci = (p.voci || []).filter(function (v) { return (v.files || []).length || (p.senzaDocumento || []).includes(v.codice); });
+    $('voci-validazione').innerHTML = voci.length ? voci.map(function (v) {
+      return '<div class="voce-validazione"><h3>' + esc(v.titolo || v.codice) + '</h3>' + ((v.files || []).length ? v.files.map(function (f) { return renderingFile(v, f); }).join('') : '<p class="vuoto">Documento obbligatorio mancante: richiederlo al cedente.</p>') + '</div>';
+    }).join('') : '<p class="vuoto">Nessun documento associato.</p>';
+    $('voci-validazione').querySelectorAll('[data-salva]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        try {
+          var codice = b.getAttribute('data-salva'), fileId = b.getAttribute('data-file'), spedizione = b.getAttribute('data-spedizione');
+          var select = document.querySelector('[data-esito="' + codice + '"][data-file="' + fileId + '"]');
+          var note = document.querySelector('[data-nota="' + codice + '"][data-file="' + fileId + '"]');
+          if (!select || !select.value) throw new Error('Scegli un esito per ' + fileId + '.');
+          await post('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/validazione/file', { codice: codice, fileId: fileId, spedizioneId: spedizione || null, esito: select.value, note: note ? note.value : '' });
+          stato('✅ Validazione salvata.'); await carica();
+        } catch (e) { stato(e.message, true); }
+      });
+    });
+    if (kycTenant !== p.tenant || !kyc) caricaKyc(p.tenant); else renderKyc();
+    renderReport(p);
+  }
+  function renderReport(p) {
+    var versioni = p.reportVersioni || [];
+    $('report-versioni').innerHTML = versioni.length ? '<div class="table-wrap"><table><thead><tr><th>Versione</th><th>Stato</th><th>Emessa</th><th>Drive</th><th>Azione</th></tr></thead><tbody>' + versioni.slice().reverse().map(function (v) {
+      var drive = v.drive || {};
+      return '<tr><td>v' + esc(v.numero) + '</td><td>' + esc(v.stato) + '</td><td>' + esc(fmt(v.creatoAt)) + '</td><td>' + (drive.ok ? '<a href="' + esc(drive.url || '#') + '" target="_blank" rel="noopener">Apri file</a>' : esc(drive.motivo || drive.error || 'non configurato')) + '</td><td><button class="btn ghost" data-riprova="' + esc(v.id) + '" type="button">Riprova Drive</button></td></tr>';
+    }).join('') + '</tbody></table></div>' : '<p class="vuoto">Nessun report emesso.</p>';
+    $('report-versioni').querySelectorAll('[data-riprova]').forEach(function (b) { b.addEventListener('click', async function () { try { await post('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/report-versioni/' + encodeURIComponent(b.getAttribute('data-riprova')) + '/riprova', {}); stato('✅ Upload Drive ripetuto con successo.'); await carica(); } catch (e) { stato(e.message, true); } }); });
+  }
+  async function carica() {
+    try { var d = await get('/api/app/gestione/crediti-validazione'); pratiche = d.pratiche || []; renderLista(); renderDettaglio(); stato(''); } catch (e) { if (e.message !== 'sessione scaduta') stato(e.message, true); }
+  }
+  $('filtro-stato').addEventListener('change', renderLista);
+  $('finalizza').addEventListener('click', async function () {
+    var p = selected(); if (!p) return;
+    try { var d = await post('/api/app/gestione/crediti/' + encodeURIComponent(p.id) + '/validazione/finalizza', {}); stato('✅ Validazione chiusa: ' + etichettaStato(d.stato) + (d.reportError ? ' · report: ' + d.reportError : '')); await carica(); } catch (e) { stato(e.message + (e.codici && e.codici.length ? ' · ' + e.codici.join(', ') : ''), true); }
+  });
+  $('avvia-integration').addEventListener('click', async function () {
+    var p = selected(); if (!p) return;
+    try { await post('/api/app/gestione/crediti-disamine', { tenant: p.tenant, praticaId: p.id, tutto: true, origine: 'validazione' }); location.href = '/dashboardcrediti/disamine'; } catch (e) { stato(e.message, true); }
+  });
+  $('finalizza-kyc').addEventListener('click', async function () {
+    var p = selected(); if (!p) return;
+    try { var d = await post('/api/app/gestione/crediti-cedente/validazione/finalizza', { tenant: p.tenant }); stato('✅ Validazione KYC chiusa: ' + etichettaStato(d.stato) + (d.reportError ? ' · ' + d.reportError : '')); await caricaKyc(p.tenant); await carica(); } catch (e) { stato(e.message + (e.codici && e.codici.length ? ' · ' + e.codici.join(', ') : ''), true); }
+  });
+  $('esci').addEventListener('click', function () { cancella(); location.href = '/myv6sign'; });
+  var t = token(), r = ruolo(t);
+  if (!t || !r) { cancella(); location.replace('/myv6sign'); return; }
+  if (r === 'azienda') { location.replace('/dashboardcrediti'); return; }
+  carica();
+})();
+</script>
+</body>
+</html>
