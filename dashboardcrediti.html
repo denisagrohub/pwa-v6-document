@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Dashboard</title>
+<meta name="description" content="Dashboard V6crediti: pratiche di due diligence, crediti, spedizioni certificate e scadenze.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<style>
+  :root {
+    --navy-900: #070d1a;
+    --navy-800: #0b1426;
+    --navy-700: #12203a;
+    --linea: rgba(226, 194, 92, .18);
+    --oro: #e2c25c;
+    --testo: #e8edf7;
+    --testo-soft: #93a3c0;
+    --ok: #43d17c;
+    --warn: #e6b45c;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: radial-gradient(1100px 500px at 85% -10%, rgba(226,194,92,.10), transparent 60%), radial-gradient(900px 600px at -10% 110%, rgba(93,120,255,.12), transparent 55%), var(--navy-900);
+    color: var(--testo);
+    min-height: 100vh;
+  }
+  a { color: var(--oro); }
+  [hidden] { display: none !important; }
+  .testa {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding: 18px 26px; border-bottom: 1px solid var(--linea);
+    background: rgba(11,20,38,.85); position: sticky; top: 0; backdrop-filter: blur(8px); z-index: 5;
+  }
+  .marchio { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .marchio strong { font-size: 20px; letter-spacing: .4px; }
+  .badge {
+    display: inline-block; padding: 3px 9px; border-radius: 999px;
+    background: var(--oro); color: var(--navy-900); font-size: 11px; font-weight: 800;
+  }
+  .badge.neutro { background: rgba(147,163,192,.16); color: var(--testo-soft); }
+  .azioni { display: flex; gap: 7px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 8px 12px; border: 0; border-radius: 8px; background: var(--oro); color: var(--navy-900);
+    font: inherit; font-size: 12.5px; font-weight: 700; text-decoration: none; cursor: pointer;
+  }
+  .btn.ghost { background: transparent; color: var(--testo); border: 1px solid var(--linea); font-weight: 500; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  main { max-width: 1240px; margin: 0 auto; padding: 26px 18px 60px; display: grid; gap: 20px; }
+  .hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 27px; letter-spacing: -.4px; }
+  h2 { font-size: 16px; color: var(--oro); }
+  .sotto { color: var(--testo-soft); font-size: 13.5px; line-height: 1.55; margin-top: 7px; max-width: 760px; }
+  .stato {
+    padding: 11px 14px; border: 1px solid var(--linea); border-radius: 10px;
+    background: var(--navy-700); color: var(--testo); font-size: 13px; line-height: 1.45;
+  }
+  .stato.err { color: var(--err); border-color: rgba(255,107,107,.35); }
+  .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 12px; }
+  .kpi {
+    padding: 16px; border: 1px solid var(--linea); border-radius: 13px;
+    background: linear-gradient(180deg, var(--navy-700), var(--navy-800));
+  }
+  .kpi span { display: block; color: var(--testo-soft); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .kpi strong { display: block; margin-top: 8px; font-size: 23px; color: var(--testo); }
+  .kpi small { display: block; margin-top: 5px; color: var(--testo-soft); font-size: 11px; }
+  .sezione { border: 1px solid var(--linea); border-radius: 14px; padding: 18px; background: rgba(18,32,58,.55); }
+  .intestazione { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .intestazione .dettaglio { color: var(--testo-soft); font-size: 12px; }
+  .portfolio { display: grid; grid-template-columns: repeat(5, minmax(145px, 1fr)); gap: 10px; }
+  .esito-card { border: 1px solid var(--linea); border-radius: 11px; padding: 12px; background: rgba(7,13,26,.45); }
+  .esito-card strong { display: block; font-size: 13px; }
+  .esito-card .numero { display: block; margin-top: 7px; font-size: 20px; }
+  .esito-card small { display: block; margin-top: 5px; color: var(--testo-soft); font-size: 11px; line-height: 1.4; }
+  .esito-completo { color: var(--ok); }
+  .esito-incompleto, .esito-da-rigenerare { color: var(--warn); }
+  .esito-da-depurare { color: #c4a0ff; }
+  .esito-non-depurabile { color: var(--err); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { padding: 9px 10px; text-align: left; color: var(--testo-soft); font-size: 10.5px; text-transform: uppercase; letter-spacing: .45px; border-bottom: 1px solid var(--linea); white-space: nowrap; }
+  td { padding: 11px 10px; border-bottom: 1px solid rgba(226,194,92,.09); vertical-align: top; }
+  tbody tr:last-child td { border-bottom: 0; }
+  td strong { display: block; font-size: 13px; }
+  .sub { display: block; margin-top: 4px; color: var(--testo-soft); font-size: 11px; line-height: 1.4; }
+  .numero { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .azioni-tabella { white-space: nowrap; }
+  .azioni-tabella .btn { padding: 5px 8px; font-size: 11px; }
+  .vuoto { color: var(--testo-soft); font-size: 13px; line-height: 1.55; padding: 12px 0; }
+  .scadenze { display: grid; gap: 8px; }
+  .scadenza { display: grid; grid-template-columns: 105px 1fr; gap: 12px; padding: 10px 12px; border: 1px solid var(--linea); border-radius: 10px; background: rgba(7,13,26,.45); }
+  .scadenza .data { color: var(--oro); font-size: 12px; font-weight: 700; }
+  .scadenza .testo { color: var(--testo); font-size: 12.5px; line-height: 1.45; }
+  .scadenza .testo small { display: block; margin-top: 3px; color: var(--testo-soft); font-size: 11px; }
+  .scaduta .data { color: var(--err); }
+  footer { padding: 22px 18px 30px; text-align: center; color: var(--testo-soft); font-size: 12px; border-top: 1px solid var(--linea); }
+  @media (max-width: 1050px) {
+    .kpi-grid, .portfolio { grid-template-columns: repeat(2, minmax(140px, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .testa { padding: 14px; }
+    main { padding: 20px 12px 45px; }
+    .kpi-grid, .portfolio { grid-template-columns: 1fr; }
+    .scadenza { grid-template-columns: 1fr; gap: 5px; }
+    .sezione { padding: 14px; }
+  }
+</style>
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Dashboard</span></div>
+  <div class="azioni">
+    <a class="btn ghost" href="/dashboard">← V6 Sign</a>
+    <a class="btn ghost" id="link-console" href="/crediti">Console operativa</a>
+    <button class="btn ghost" id="aggiorna" type="button">↻ Aggiorna</button>
+    <button class="btn ghost" id="esci" type="button">Esci</button>
+  </div>
+</header>
+<main>
+  <div class="hero">
+    <div>
+      <h1>Dashboard V6crediti</h1>
+      <p class="sotto" id="sotto">Panoramica delle pratiche di due diligence, dei crediti e dei documenti certificati.</p>
+    </div>
+    <span class="badge neutro" id="ruolo">Sessione V6 Sign</span>
+  </div>
+  <nav class="azioni" aria-label="Azioni V6crediti">
+    <a class="btn" href="/dashboardcrediti/pratiche">➕ Pratiche e dataroom</a>
+    <a class="btn ghost" id="link-impostazioni" href="/dashboardcrediti/impostazioni">⚙️ Impostazioni e cassetti</a>
+  </nav>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+  <section class="kpi-grid" aria-label="Indicatori V6crediti">
+    <div class="kpi"><span>Pratiche</span><strong id="kpi-pratiche">—</strong><small>visibili alla sessione</small></div>
+    <div class="kpi"><span>Checklist complete</span><strong id="kpi-complete">—</strong><small>documentazione completa</small></div>
+    <div class="kpi"><span>Spedizioni certificate</span><strong id="kpi-spedizioni">—</strong><small>arrivi con certificato</small></div>
+    <div class="kpi"><span>Cedibile dichiarato</span><strong id="kpi-cedibile">—</strong><small>somma delle quote/importi</small></div>
+    <div class="kpi"><span>Scadenze di rimedio</span><strong id="kpi-scadenze">—</strong><small id="kpi-scadenze-nota">piani delle pratiche</small></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Portafoglio per esito</h2><span class="dettaglio" id="aggiornato"></span></div>
+    <div class="portfolio" id="portafoglio"></div>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Pratiche di due diligence</h2><a class="btn ghost" id="link-pratiche" href="/crediti">Apri la console</a></div>
+    <div class="table-wrap" id="tabella-pratiche">
+      <table>
+        <thead><tr><th>Pratica</th><th>Cedente</th><th>Stato</th><th>Checklist</th><th>Esito</th><th>Cedibile</th><th>Azioni</th></tr></thead>
+        <tbody id="lista-pratiche"></tbody>
+      </table>
+    </div>
+    <p class="vuoto" id="vuoto-pratiche" hidden>Nessuna pratica visibile.</p>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Spedizioni certificate</h2><span class="dettaglio">Documenti arrivati e certificati</span></div>
+    <div class="table-wrap" id="tabella-spedizioni">
+      <table>
+        <thead><tr><th>Spedizione</th><th>Stato</th><th>File</th><th>Certificato</th><th>Azioni</th></tr></thead>
+        <tbody id="lista-spedizioni"></tbody>
+      </table>
+    </div>
+    <p class="vuoto" id="vuoto-spedizioni" hidden>Nessuna spedizione visibile.</p>
+  </section>
+  <section class="sezione">
+    <div class="intestazione"><h2>Scadenze di rimedio</h2><span class="dettaglio">Dai piani di rimedio delle pratiche visibili</span></div>
+    <div class="scadenze" id="lista-scadenze"></div>
+    <p class="vuoto" id="vuoto-scadenze" hidden>Nessuna scadenza registrata.</p>
+  </section>
+</main>
+<footer>V6crediti · dashboard di due diligence · <a href="/verifica">Verifica certificati</a></footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token';
+  var RUOLO_KEY = 'v6-sign-ruolo';
+  var TENANT = false;
+  var pratiche = [], spedizioni = [];
+  var ESITI = [
+    ['completo', 'Completo', 'esito-completo'],
+    ['incompleto', 'Incompleto', 'esito-incompleto'],
+    ['da-rigenerare', 'Da rigenerare', 'esito-da-rigenerare'],
+    ['da-depurare', 'Da depurare', 'esito-da-depurare'],
+    ['non-depurabile', 'Non depurabile', 'esito-non-depurabile']
+  ];
+  function $(id) { return document.getElementById(id); }
+  function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruoloDaToken(token) {
+    try {
+      var parti = token.split('.');
+      if (parti.length !== 2) return '';
+      var payload = parti[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (payload.length % 4) payload += '=';
+      var dati = JSON.parse(atob(payload));
+      if (!dati || typeof dati !== 'object') return '';
+      return typeof dati.sub === 'string' && dati.sub ? 'azienda' : 'operatore';
+    } catch (_) { return ''; }
+  }
+  function cancellaSessione() {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(RUOLO_KEY);
+      localStorage.removeItem('v6-sign-email');
+    } catch (_) { return; }
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>\"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function num(v) { var n = Number(v); return Number.isFinite(n) ? n : 0; }
+  function fmtEuro(n) { return num(n).toLocaleString('it-IT', { maximumFractionDigits: 2 }) + ' €'; }
+  function fmtData(v) {
+    if (!v) return '—';
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
+    if (m) return m[3] + '/' + m[2] + '/' + m[1];
+    var d = new Date(v);
+    return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleDateString('it-IT');
+  }
+  function stato(msg, isErr) {
+    var el = $('stato');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+    el.classList.toggle('err', !!isErr);
+  }
+  function richiedi(path) {
+    return fetch(path, { headers: { Authorization: 'Bearer ' + leggiToken() } }).then(function (res) {
+      if (res.status === 401) {
+        cancellaSessione();
+        location.replace('/myv6sign');
+        throw new Error('sessione scaduta');
+      }
+      return res;
+    });
+  }
+  function leggiJsonOk(res) {
+    return res.json().catch(function () { return {}; }).then(function (d) {
+      if (!res.ok) throw new Error(d.error || 'Richiesta non riuscita (' + res.status + ')');
+      return d;
+    });
+  }
+  function esitoDi(p) {
+    var e = p && p.esitoCredito && p.esitoCredito.esito;
+    return ESITI.some(function (x) { return x[0] === e; }) ? e : 'incompleto';
+  }
+  function etichettaEsito(e) {
+    var x = ESITI.find(function (y) { return y[0] === e; });
+    return x ? x[1] : e;
+  }
+  function classeEsito(e) {
+    var x = ESITI.find(function (y) { return y[0] === e; });
+    return x ? x[2] : 'esito-incompleto';
+  }
+  function importiDi(p) {
+    var quote = Array.isArray(p.quote) ? p.quote : [];
+    if (quote.length) {
+      return {
+        nominale: quote.reduce(function (s, q) { return s + num(q.importoNominale); }, 0),
+        cedibile: quote.reduce(function (s, q) { return s + num(q.importoCedibile); }, 0)
+      };
+    }
+    var i = p.importi || {};
+    return {
+      nominale: num(i.snRiconosciuto != null ? i.snRiconosciuto : i.protocollato),
+      cedibile: num(i.prezzoRichiesto)
+    };
+  }
+  function statoPratica(s) {
+    return { raccolta: 'Raccolta', 'in-verifica': 'In verifica', pronta: 'Pronta', scartata: 'Scartata' }[s] || (s || '—');
+  }
+  function scadenzeDi() {
+    var out = [];
+    pratiche.forEach(function (p) {
+      (p.rimedio || []).forEach(function (r) {
+        if (!r.scadenza) return;
+        out.push({ pratica: p, rimedio: r });
+      });
+    });
+    return out.sort(function (a, b) { return String(a.rimedio.scadenza).localeCompare(String(b.rimedio.scadenza)); });
+  }
+  function scarica(percorso, nome) {
+    stato('⏳ Preparo il download…');
+    richiedi(percorso).then(function (res) {
+      if (!res.ok) throw new Error('Download non riuscito (' + res.status + ')');
+      return res.blob();
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = nome || 'documento.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
+      stato('✅ Download pronto.');
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+    });
+  }
+  function renderPortfolio() {
+    var gruppi = {};
+    ESITI.forEach(function (x) { gruppi[x[0]] = { crediti: 0, nominale: 0, cedibile: 0 }; });
+    pratiche.forEach(function (p) {
+      var e = esitoDi(p), imp = importiDi(p);
+      if (!gruppi[e]) gruppi[e] = { crediti: 0, nominale: 0, cedibile: 0 };
+      gruppi[e].crediti += 1;
+      gruppi[e].nominale += imp.nominale;
+      gruppi[e].cedibile += imp.cedibile;
+    });
+    $('portafoglio').innerHTML = ESITI.map(function (x) {
+      var g = gruppi[x[0]];
+      return '<div class="esito-card"><strong class="' + x[2] + '">' + esc(x[1]) + '</strong>' +
+        '<span class="numero ' + x[2] + '">' + g.crediti + '</span>' +
+        '<small>' + fmtEuro(g.cedibile) + ' cedibili<br>' + fmtEuro(g.nominale) + ' nominali</small></div>';
+    }).join('');
+  }
+  function renderPratiche() {
+    var elenco = pratiche.slice().sort(function (a, b) {
+      return String(b.aggiornataAt || b.createdAt || '').localeCompare(String(a.aggiornataAt || a.createdAt || ''));
+    }).slice(0, 12);
+    $('lista-pratiche').innerHTML = elenco.map(function (p) {
+      var e = esitoDi(p), imp = importiDi(p);
+      return '<tr><td><strong>' + esc(p.etichetta || p.codice) + '</strong><span class="sub">' + esc(p.codice) + ' · ' + esc(p.tipologia) + '</span></td>' +
+        '<td>' + esc(p.azienda || p.tenant) + '</td><td>' + esc(statoPratica(p.stato)) + '</td>' +
+        '<td class="numero">' + num(p.completezza) + '%<span class="sub">' + (p.mancanti || []).length + ' mancanti</span></td>' +
+        '<td><span class="' + classeEsito(e) + '">' + esc(etichettaEsito(e)) + '</span>' + ((p.bloccanti || []).length ? '<span class="sub">' + p.bloccanti.length + ' critiche</span>' : '') + '</td>' +
+        '<td class="numero">' + fmtEuro(imp.cedibile) + '</td>' +
+        '<td class="azioni-tabella">' + (p.reportCid ? '<button class="btn ghost" type="button" data-report="' + esc(p.id) + '" data-codice="' + esc(p.codice) + '">📄 Report</button>' : '<span class="sub">non emesso</span>') + '</td></tr>';
+    }).join('');
+    $('tabella-pratiche').hidden = !elenco.length;
+    $('vuoto-pratiche').hidden = !!elenco.length;
+    $('lista-pratiche').querySelectorAll('[data-report]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        scarica('/api/app/gestione/crediti/' + encodeURIComponent(b.getAttribute('data-report')) + '/report', 'report-' + (b.getAttribute('data-codice') || 'pratica') + '.pdf');
+      });
+    });
+  }
+  function renderSpedizioni() {
+    var elenco = spedizioni.slice().sort(function (a, b) {
+      return String(b.depositatoAt || b.createdAt || '').localeCompare(String(a.depositatoAt || a.createdAt || ''));
+    }).slice(0, 8);
+    $('lista-spedizioni').innerHTML = elenco.map(function (s) {
+      var chiusa = s.stato === 'chiusa';
+      return '<tr><td><strong>' + esc(s.nome || 'Spedizione') + '</strong><span class="sub">' + esc(s.azienda || s.tenant || '') + '</span></td>' +
+        '<td>' + esc(chiusa ? 'Certificata' : 'Aperta') + '</td><td class="numero">' + num(s.fileCount) + '</td>' +
+        '<td>' + (chiusa ? '<span class="sub">' + esc(s.cid || '') + '<br>' + esc(fmtData(s.depositatoAt)) + '</span>' : '<span class="sub">in attesa di chiusura</span>') + '</td>' +
+        '<td class="azioni-tabella">' + (chiusa ? '<button class="btn ghost" type="button" data-certificato="' + esc(s.id) + '" data-cid="' + esc(s.cid || 'spedizione') + '">📜 Certificato</button>' : '') + '</td></tr>';
+    }).join('');
+    $('tabella-spedizioni').hidden = !elenco.length;
+    $('vuoto-spedizioni').hidden = !!elenco.length;
+    $('lista-spedizioni').querySelectorAll('[data-certificato]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        scarica('/api/app/gestione/spedizioni/' + encodeURIComponent(b.getAttribute('data-certificato')) + '/certificato', 'certificato-' + (b.getAttribute('data-cid') || 'spedizione') + '.pdf');
+      });
+    });
+  }
+  function renderScadenze() {
+    var elenco = scadenzeDi(), ora = Date.now(), scadute = 0;
+    elenco.forEach(function (x) { if (new Date(x.rimedio.scadenza).getTime() < ora) scadute++; });
+    $('kpi-scadenze').textContent = elenco.length;
+    $('kpi-scadenze-nota').textContent = scadute ? scadute + ' scadute' : 'piani delle pratiche';
+    var viste = elenco.slice(0, 10);
+    $('lista-scadenze').innerHTML = viste.map(function (x) {
+      var r = x.rimedio, p = x.pratica;
+      var scaduta = new Date(r.scadenza).getTime() < ora;
+      return '<div class="scadenza' + (scaduta ? ' scaduta' : '') + '"><span class="data">' + esc(fmtData(r.scadenza)) + '</span>' +
+        '<div class="testo"><strong>' + esc(p.etichetta || p.codice) + '</strong> · ' + esc(r.anomalia || 'Rimedio') +
+        '<small>' + esc(r.azione || '') + (r.responsabile ? ' · responsabile: ' + esc(r.responsabile) : '') + '</small></div></div>';
+    }).join('');
+    $('vuoto-scadenze').hidden = !!elenco.length;
+  }
+  function render() {
+    var complete = pratiche.filter(function (p) { return p.pronta === true; }).length;
+    var certificate = spedizioni.filter(function (s) { return s.stato === 'chiusa'; }).length;
+    var cedibile = pratiche.reduce(function (s, p) { return s + importiDi(p).cedibile; }, 0);
+    $('kpi-pratiche').textContent = pratiche.length;
+    $('kpi-complete').textContent = complete;
+    $('kpi-spedizioni').textContent = certificate;
+    $('kpi-cedibile').textContent = fmtEuro(cedibile);
+    $('aggiornato').textContent = 'Aggiornato ' + new Date().toLocaleString('it-IT');
+    renderPortfolio();
+    renderPratiche();
+    renderSpedizioni();
+    renderScadenze();
+  }
+  function carica() {
+    if (!leggiToken()) { location.replace('/myv6sign'); return; }
+    $('aggiorna').disabled = true;
+    stato('⏳ Carico i dati V6crediti…');
+    Promise.all([
+      richiedi('/api/app/gestione/crediti').then(leggiJsonOk),
+      richiedi('/api/app/gestione/spedizioni').then(leggiJsonOk)
+    ]).then(function (risultati) {
+      var c = risultati[0] || {}, s = risultati[1] || {};
+      pratiche = TENANT ? (c.miei || []) : (c.registro || []);
+      spedizioni = TENANT ? (s.miei || []) : (s.registro || []);
+      render();
+      stato('');
+    }).catch(function (err) {
+      if (err.message !== 'sessione scaduta') stato('❌ ' + err.message, true);
+    }).then(function () { $('aggiorna').disabled = false; });
+  }
+  $('aggiorna').addEventListener('click', carica);
+  $('esci').addEventListener('click', function () { cancellaSessione(); location.href = '/myv6sign'; });
+  var tokenAvvio = leggiToken(), ruoloAvvio = ruoloDaToken(tokenAvvio);
+  if (!tokenAvvio || !ruoloAvvio) {
+    cancellaSessione();
+    location.replace('/myv6sign');
+    return;
+  }
+  TENANT = ruoloAvvio === 'azienda';
+  $('ruolo').textContent = TENANT ? 'Azienda · dati propri' : 'Operatore V6';
+  $('sotto').textContent = TENANT
+    ? 'I tuoi crediti, le pratiche di due diligence e i documenti certificati caricati dalla tua azienda.'
+    : 'Panoramica operativa di tutte le pratiche, dei cedenti e dei documenti certificati V6crediti.';
+  if (TENANT) {
+    $('link-console').hidden = true;
+    $('link-pratiche').hidden = true;
+    $('link-impostazioni').hidden = true;
+  }
+  carica();
+})();
+</script>
+</body>
+</html>

@@ -3068,6 +3068,10 @@ function logoV6creditiBuf() {
    * 3) Stati: se una quota risulta sospeso/bloccato/ceduto/utilizzato nel
    *    PDF ma la pratica la tiene attiva, e\u2019 un\u2019anomalia da
    *    correggere prima della proposta all\u2019acquirente. */
+  function listaCassettiAzienda() {
+    return cassettiAzienda.map(viewCassettoAzienda);
+  }
+
   function riconciliaAzienda(tenant) {
     const rec = cassettoAziendaDi(tenant);
     if (!rec) return { ok: false, error: 'Cassetto azienda non caricato per questo cedente' };
@@ -4011,7 +4015,7 @@ function logoV6creditiBuf() {
     associaFile, rimuoviFile, impostaVoce, valuta,
     schedaCedente, voceCedente, confermaTuttoCedente, autoConferma, riconfermaTutto, portafoglio,
     parsaCassetto, riconciliaCassetto, confermaCassetto,
-    caricaCassettoAzienda, cassettoAziendaDi, riconciliaAzienda, reportAziendaPdf,
+    caricaCassettoAzienda, cassettoAziendaDi, listaCassettiAzienda, riconciliaAzienda, reportAziendaPdf,
     proponiRipartizione, confermaRipartizione, valoreCassettoDiPratica,
     creaLotto, listaLotti, lottoMio, lottoReportPdf, registraReportLotto, eliminaLotto,
     scadenzeRimedio, segnaAvvisoRimedio,

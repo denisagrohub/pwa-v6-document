@@ -5126,12 +5126,13 @@ async function handleGestioneSpedizioniLista(req, res) {
   const t = tenantSpedizioni(req);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const tutte = spedizioniStore.lista();
+  const registro = isTenant(req) ? [] : tutte;
   return sendJson(res, 200, {
     ok: true,
     addon: true,
     limiti: { fileMax: spedizioni.FILE_MAX, fileByteMax: spedizioni.FILE_BYTE_MAX, totByteMax: spedizioni.TOT_BYTE_MAX, chunk: spedizioni.CHUNK, importByteMax: spedizioni.IMPORT_BYTE_MAX },
     miei: tutte.filter((s) => s.tenant === t.tenant),
-    registro: tutte
+    registro
   });
 }
 
@@ -5305,12 +5306,13 @@ async function handleGestioneCreditiLista(req, res) {
   const t = tenantSpedizioni(req);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
   const tutte = creditiStore.listaPratiche();
+  const registro = isTenant(req) ? [] : tutte;
   return sendJson(res, 200, {
     ok: true,
     addon: true,
     tipologie: creditiStore.tipologie(),
     miei: tutte.filter((p) => p.tenant === t.tenant),
-    registro: tutte
+    registro
   });
 }
 
@@ -5813,6 +5815,25 @@ async function handleGestioneCreditoElimina(req, res, id) {
   salvaCrediti();
   audit.append('operatore', 'credito-eliminato', { id });
   return sendJson(res, 200, { ok: true });
+}
+
+async function handleGestioneCreditiCassetti(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const cassetti = creditiStore.listaCassettiAzienda().map((c) => {
+    const cedente = creditiStore.cedenteDa(c.tenant);
+    return {
+      tenant: c.tenant,
+      azienda: cedente ? cedente.azienda : c.tenant,
+      email: cedente ? cedente.email : null,
+      caricatoCsvAt: c.caricatoCsvAt,
+      caricatoPdfAt: c.caricatoPdfAt,
+      fonteCsv: c.fonteCsv,
+      fontePdf: c.fontePdf,
+      totaleCsv: c.aggregatoCsv ? c.aggregatoCsv.totale : null
+    };
+  });
+  return sendJson(res, 200, { ok: true, cassetti });
 }
 
 /* Registro dei cedenti: aziende inserite manualmente dall'operatore (finche'
@@ -7872,6 +7893,9 @@ function serveStatic(req, res) {
   if (urlPath === '/myv6sign') urlPath = '/myv6sign.html';
   if (urlPath === '/dashboard') urlPath = '/dashboard.html';
   if (urlPath === '/crediti') urlPath = '/crediti.html';
+  if (urlPath === '/dashboardcrediti') urlPath = '/dashboardcrediti.html';
+  if (urlPath === '/dashboardcrediti/pratiche') urlPath = '/dashboardcrediti-pratiche.html';
+  if (urlPath === '/dashboardcrediti/impostazioni') urlPath = '/dashboardcrediti-impostazioni.html';
   if (urlPath === '/verifica' || urlPath.startsWith('/verifica/')) urlPath = '/verifica.html';
   const filePath = path.normalize(path.join(STATIC_DIR, urlPath));
   if (!filePath.startsWith(STATIC_DIR)) {
@@ -8338,6 +8362,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti' && (req.method === 'GET' || req.method === 'POST')) {
     return (req.method === 'GET' ? handleGestioneCreditiLista(req, res) : handleGestioneCreditiCrea(req, res)).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-cassetti' && req.method === 'GET') {
+    return handleGestioneCreditiCassetti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-cedenti' && (req.method === 'GET' || req.method === 'POST')) {
     return handleGestioneCreditiCedenti(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
