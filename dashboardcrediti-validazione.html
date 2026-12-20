@@ -1,3 +1,4 @@
+<!DOCTYPE html>
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -7,19 +8,22 @@
 <meta name="theme-color" content="#1e1b4b">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/dashboardcrediti-pages.css">
+<link rel="stylesheet" href="/dashboardcrediti-nav.css">
 </head>
 <body>
 <header class="testa">
   <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Validazione</span></div>
-  <div class="azioni">
-    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
-    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche</a>
-    <a class="btn ghost" href="/dashboardcrediti/disamine">Disamine</a>
-    <a class="btn ghost" href="/dashboardcrediti/impostazioni">Impostazioni</a>
-    <button class="btn ghost" id="esci" type="button">Esci</button>
-  </div>
+  <div class="azioni"><button class="btn ghost" id="esci" type="button">Esci</button></div>
 </header>
 <main>
+  <nav class="dashboard-nav" aria-label="Sezioni V6crediti">
+    <a href="/dashboardcrediti">Panoramica</a>
+    <a href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a href="/dashboardcrediti/validazione" aria-current="page">Validazione</a>
+    <a href="/dashboardcrediti/coerenza">Coerenza</a>
+    <a href="/dashboardcrediti/impostazioni">Impostazioni</a>
+  </nav>
   <div class="hero"><div><h1>Pratiche da validare</h1><p class="sotto">La disamina non si blocca in attesa: valida i documenti uno per uno, poi chiudi la validazione. Se manca un documento obbligatorio, la pratica passa a «da integrare».</p></div><span class="badge neutro">Operatore V6</span></div>
   <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
   <section class="sezione">

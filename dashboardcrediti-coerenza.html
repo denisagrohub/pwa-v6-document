@@ -1,4 +1,3 @@
-<html lang="it">
 <!DOCTYPE html>
 <html lang="it">
 <head>
@@ -7,6 +6,7 @@
 <title>V6crediti — Coerenza documentale</title>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/dashboardcrediti-pages.css">
+<link rel="stylesheet" href="/dashboardcrediti-nav.css">
 <style>
   .kpi { display: flex; flex-wrap: wrap; gap: 8px; }
   .kpi span { border: 1px solid var(--linea); border-radius: 8px; padding: 7px 10px; color: var(--testo-soft); font-size: 12px; }
@@ -25,13 +25,17 @@
 <body>
 <header class="testa">
   <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Coerenza documentale</span></div>
-  <div class="azioni">
-    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
-    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
-    <button class="btn ghost" id="esci" type="button">Esci</button>
-  </div>
+  <div class="azioni"><button class="btn ghost" id="esci" type="button">Esci</button></div>
 </header>
 <main>
+  <nav class="dashboard-nav" aria-label="Sezioni V6crediti">
+    <a href="/dashboardcrediti">Panoramica</a>
+    <a href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="operatore-only" href="/dashboardcrediti/validazione">Validazione</a>
+    <a href="/dashboardcrediti/coerenza" aria-current="page">Coerenza</a>
+    <a href="/dashboardcrediti/impostazioni">Impostazioni</a>
+  </nav>
   <div class="hero">
     <div>
       <h1>Coerenza documentale</h1>
