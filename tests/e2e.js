@@ -1056,6 +1056,20 @@ function assert(cond, msg) {
     { tenant: 'email:cedente@e2e.it', tipologia: 'superbonus110', etichetta: 'Superbonus Rossi', multiutenza: false, annoCredito: 2023, importi: { snRiconosciuto: 120000, prezzoRichiesto: 95000 } }, tok);
   assert(pratCed.status === 200 && pratCed.json().pratica.azienda === 'Rossi Costruzioni Srl',
     'crediti console: pratica sul cedente manuale con nome azienda risolto dal registro');
+  const pratArch = await req('POST', '/api/app/gestione/crediti',
+    { tenant: 'email:archivio@e2e.it', tipologia: 'superbonus110', etichetta: 'Pratica archivio E2E' }, tok);
+  assert(pratArch.status === 200 && pratArch.json().ok, 'crediti archivio: creazione pratica per il test');
+  const archVieta = await req('POST', '/api/app/gestione/crediti/' + pratArch.json().pratica.id + '/archivia', {}, loginForma.json().token);
+  assert(archVieta.status === 403, 'crediti archivio: l’azienda non può archiviare una pratica');
+  const archPrat = await req('POST', '/api/app/gestione/crediti/' + pratArch.json().pratica.id + '/archivia', {}, tok);
+  assert(archPrat.status === 200 && archPrat.json().pratica.archiviata === true, 'crediti archivio: archiviazione pratica operator-only');
+  const listaArch = await req('GET', '/api/app/gestione/crediti', null, tok);
+  assert(!listaArch.json().registro.some((p) => p.id === pratArch.json().pratica.id) && listaArch.json().archiviate.some((p) => p.id === pratArch.json().pratica.id),
+    'crediti archivio: la pratica archiviata non è tra le attive ma è persistente');
+  const restorePrat = await req('POST', '/api/app/gestione/crediti/' + pratArch.json().pratica.id + '/ripristina', {}, tok);
+  assert(restorePrat.status === 200 && restorePrat.json().pratica.archiviata === false, 'crediti archivio: ripristino pratica');
+  const cleanupPrat = await req('DELETE', '/api/app/gestione/crediti/' + pratArch.json().pratica.id, null, tok);
+  assert(cleanupPrat.status === 200, 'crediti archivio: pulizia pratica di test');
   const analizzaAzienda = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, loginForma.json().token);
   assert(analizzaAzienda.status === 403, 'crediti console: l\u2019azienda non puo\u2019 lanciare l\u2019analisi (operativa dell\u2019operatore)');
   const analisiOp = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);

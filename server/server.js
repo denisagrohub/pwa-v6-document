@@ -5363,10 +5363,11 @@ async function handleGestioneSpedizioneElimina(req, res, id) {
   if (!accessOk(req, res)) return;
   const t = tenantSpedizionePer(req, id);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const rec = spedizioniStore.mio(id, t.tenant);
   const ok = spedizioniStore.elimina(id, t.tenant);
   if (!ok) return sendJson(res, 404, { ok: false, error: 'Spedizione non trovata' });
   salvaSpedizioni();
-  audit.append(t.mail, 'spedizione-eliminata', { id });
+  audit.append(t.mail, 'spedizione-eliminata', { id, nome: rec && rec.nome, fileCount: rec && (rec.files || []).length, chiusa: rec && rec.stato === 'chiusa' });
   return sendJson(res, 200, { ok: true });
 }
 
@@ -5387,7 +5388,8 @@ async function handleGestioneCreditiLista(req, res) {
     addon: true,
     tipologie: creditiStore.tipologie(),
     miei: tutte.filter((p) => p.tenant === t.tenant),
-    registro
+    registro,
+    archiviate: isTenant(req) ? [] : creditiStore.listaPraticheArchiviate()
   });
 }
 
@@ -6791,6 +6793,26 @@ async function handleGestioneCreditoReport(req, res, id) {
   if (!pdf) return sendJson(res, 404, { ok: false, error: 'Report non disponibile' });
   if (pdf.errore) return sendJson(res, 400, { ok: false, error: pdf.errore });
   return sendPdf(res, pdf.pdf, (pdf.listaRichiesta ? 'lista-richiedi-documenti-' : 'report-') + rec.codice + '.pdf');
+}
+
+async function handleGestioneCreditoArchivia(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const esito = creditiStore.archiviaPratica(id, null);
+  if (!esito.ok) return sendJson(res, 404, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-archiviato', { id, codice: esito.pratica.codice });
+  return sendJson(res, 200, { ok: true, pratica: esito.pratica });
+}
+
+async function handleGestioneCreditoRipristina(req, res, id) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  const esito = creditiStore.ripristinaPratica(id, null);
+  if (!esito.ok) return sendJson(res, 404, { ok: false, error: esito.error });
+  salvaCrediti();
+  audit.append('operatore', 'credito-ripristinato', { id, codice: esito.pratica.codice });
+  return sendJson(res, 200, { ok: true, pratica: esito.pratica });
 }
 
 async function handleGestioneCreditoElimina(req, res, id) {
@@ -9594,6 +9616,11 @@ const server = http.createServer((req, res) => {
   const credVoce = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/voci\/([a-z0-9-]{3,60})(?:\/(associa|rimuovi))?$/.exec(pathname);
   if (credVoce && req.method === 'POST') {
     return handleGestioneCreditoVoce(req, res, credVoce[1], credVoce[2], credVoce[3] || 'voce').catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  const credArchivia = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})\/(archivia|ripristina)$/.exec(pathname);
+  if (credArchivia && req.method === 'POST') {
+    const h = credArchivia[2] === 'archivia' ? handleGestioneCreditoArchivia : handleGestioneCreditoRipristina;
+    return h(req, res, credArchivia[1]).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   const credSingola = /^\/api\/app\/gestione\/crediti\/([a-f0-9]{6,40})$/.exec(pathname);
   if (credSingola && (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE')) {
