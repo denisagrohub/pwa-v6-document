@@ -8,6 +8,8 @@ const OBBLIGATORI = ['clientId', 'clientSecret', 'refreshToken'];
 const CAMPI = [...OBBLIGATORI, 'rootFolderId', 'rootFolderNome'];
 const LIMITE = { clientId: 512, clientSecret: 2048, refreshToken: 4096, rootFolderId: 512, rootFolderNome: 240 };
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const MAX_CARTELLA_FILE = 1000;
+const MAX_CARTELLA_CARTELLE = 100;
 
 function contieneControlli(value) {
   const text = String(value || '');
@@ -16,6 +18,22 @@ function contieneControlli(value) {
     if (code <= 31 || code === 127) return true;
   }
   return false;
+}
+
+function idDriveValido(value) {
+  const id = String(value || '').trim();
+  return id && id.length <= 512 && !contieneControlli(id) && /^[A-Za-z0-9_-]+$/.test(id) ? id : null;
+}
+
+function queryDrive(value) {
+  return String(value || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function hostDriveAmmesso(host, apiHost) {
+  const h = String(host || '').toLowerCase();
+  const a = String(apiHost || '').toLowerCase();
+  return h === a || h === 'www.googleapis.com' || h === 'drive.google.com' || h === 'docs.google.com'
+    || h === 'googleusercontent.com' || h.endsWith('.googleusercontent.com');
 }
 
 function senzaControlli(value) {
@@ -232,6 +250,98 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
     return data;
   }
 
+  async function elencaFileCartella(id) {
+    const rootId = idDriveValido(id);
+    if (!rootId) throw new Error('ID cartella Drive non valido');
+    const root = await ottieniCartella(rootId);
+    const files = [];
+    const viste = new Set();
+    let numeroCartelle = 0;
+
+    async function visita(folderId, prefisso) {
+      if (viste.has(folderId)) return;
+      viste.add(folderId);
+      numeroCartelle += 1;
+      if (numeroCartelle > MAX_CARTELLA_CARTELLE) throw new Error('La cartella contiene troppe sotto-cartelle');
+      let pageToken = '';
+      do {
+        const params = new URLSearchParams({
+          q: `'${queryDrive(folderId)}' in parents and trashed=false`,
+          fields: 'nextPageToken,files(id,name,mimeType,size,parents)',
+          pageSize: '1000',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true'
+        });
+        if (pageToken) params.set('pageToken', pageToken);
+        const data = await drive('/files?' + params.toString());
+        for (const item of Array.isArray(data.files) ? data.files : []) {
+          if (!item || !item.id) continue;
+          if (item.mimeType === FOLDER_MIME) {
+            await visita(String(item.id), prefisso + String(item.name || 'cartella') + '/');
+          } else {
+            files.push(Object.assign({}, item, { nome: prefisso + String(item.name || 'file') }));
+            if (files.length > MAX_CARTELLA_FILE) throw new Error('La cartella contiene più di ' + MAX_CARTELLA_FILE + ' file');
+          }
+        }
+        pageToken = data.nextPageToken || '';
+      } while (pageToken);
+    }
+
+    await visita(rootId, '');
+    return { id: root.id, nome: root.name, files };
+  }
+
+  async function scaricaFile(id, mimeType) {
+    const fileId = idDriveValido(id);
+    if (!fileId) throw new Error('ID file Drive non valido');
+    const access = await accessToken();
+    const nativa = String(mimeType || '').indexOf('application/vnd.google-apps.') === 0;
+    const percorso = nativa
+      ? '/files/' + encodeURIComponent(fileId) + '/export?' + new URLSearchParams({ mimeType: 'application/pdf', supportsAllDrives: 'true' }).toString()
+      : '/files/' + encodeURIComponent(fileId) + '?' + new URLSearchParams({ alt: 'media', supportsAllDrives: 'true' }).toString();
+    const apiHost = new URL(apiBase).hostname;
+    let url = apiBase + percorso;
+    for (let hop = 0; hop < 6; hop++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Number(configuration.V6_DRIVE_TIMEOUT_MS) || 20000);
+      const host = new URL(url).hostname;
+      const headers = host === apiHost || host === 'www.googleapis.com' ? { Authorization: 'Bearer ' + access } : {};
+      let response;
+      try {
+        response = await faiFetch(url, { headers, signal: controller.signal, redirect: 'manual' });
+      } catch (err) {
+        throw new Error(erroreGoogle(err));
+      } finally {
+        clearTimeout(timer);
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers && typeof response.headers.get === 'function' ? response.headers.get('location') : null;
+        if (location) {
+          let next;
+          try { next = new URL(location, url); } catch (_) { throw new Error('Redirect Drive non valido'); }
+          if (next.protocol !== 'https:' || !hostDriveAmmesso(next.hostname, apiHost)) throw new Error('Redirect Drive non ammesso');
+          if (response.body && typeof response.body.cancel === 'function') {
+            try { await response.body.cancel(); } catch (_) {}
+          }
+          url = next.toString();
+          continue;
+        }
+      }
+      if (!response.ok) {
+        let detail = 'HTTP ' + response.status;
+        try {
+          const data = JSON.parse(await response.text());
+          detail = data && data.error && data.error.message || detail;
+        } catch (_) {}
+        const err = new Error(String(detail).slice(0, 300));
+        err.status = response.status;
+        throw err;
+      }
+      return response;
+    }
+    throw new Error('Troppi redirect Drive');
+  }
+
   async function creaCartella(nome, parentId) {
     const data = await drive('/files', {
       method: 'POST',
@@ -311,7 +421,7 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
     return { ok: true, file, cartella, radice, radiceDaSalvare };
   }
 
-  return { verificaConnessione, elencaCartelle, ottieniCartella, creaCartella, aggiornaCartella, trovaOCreaCartella, caricaPDF, salvaReport, accessToken };
+  return { verificaConnessione, elencaCartelle, elencaFileCartella, ottieniCartella, scaricaFile, creaCartella, aggiornaCartella, trovaOCreaCartella, caricaPDF, salvaReport, accessToken };
 }
 
-module.exports = { FILE, CAMPI, OBBLIGATORI, createDriveCredentialsStore, createDriveClient, erroreGoogle };
+module.exports = { FILE, CAMPI, OBBLIGATORI, MAX_CARTELLA_FILE, MAX_CARTELLA_CARTELLE, createDriveCredentialsStore, createDriveClient, erroreGoogle };

@@ -2654,6 +2654,63 @@ const depositiAsync = (async () => {
   ok(impHttp.ok === false && /https/.test(impHttp.error), 'spedizioni: import http rifiutato (solo https)');
   ok(spedizioniMod.urlDownloadDaLink('https://drive.google.com/file/d/1AbCdefGHIj/view') === 'https://drive.google.com/uc?export=download&id=1AbCdefGHIj',
     'spedizioni: link di condivisione Drive trasformato in download diretto');
+  ok(spedizioniMod.idCartellaDriveDaLink('https://drive.google.com/drive/folders/abc_123?x=1') === 'abc_123'
+    && spedizioniMod.idCartellaDriveDaLink('https://drive.google.com/drive/u/0/folders/abc_123/') === 'abc_123'
+    && spedizioniMod.idCartellaDriveDaLink('https://drive.google.com/file/d/abc_123/view') === null,
+  'spedizioni: i link di cartella Drive sono distinti dai link dei singoli file');
+
+  const dirCartella = fs.mkdtempSync(path.join(require('os').tmpdir(), 'v6-cartella-drive-test-'));
+  const storeCartella = spedizioniMod.createSpedizioniStore({ dirBase: dirCartella });
+  const cartellaCreata = storeCartella.crea({ tenant: 't1', nome: 'Cartella Drive sintetica', conservazione: true });
+  const elementiCartella = [
+    { id: 'file-1', nome: 'root.pdf', mimeType: 'application/pdf', size: '5' },
+    { id: 'file-2', nome: 'sub/immagine.png', mimeType: 'image/png', size: '3' },
+    { id: 'native', nome: 'documento google', mimeType: 'application/vnd.google-apps.document' },
+    { id: 'empty', nome: 'vuoto.pdf', mimeType: 'application/pdf', size: '0' },
+    { id: 'short', nome: 'incompleto.pdf', mimeType: 'application/pdf', size: '10' }
+  ];
+  const contenutiCartella = { 'file-1': Buffer.from('hello'), 'file-2': Buffer.from('abc'), native: Buffer.from('%PDF-nativo'), short: Buffer.from('x') };
+  const rispostaCartella = (bytes, declared) => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => {
+      const n = name.toLowerCase();
+      if (n === 'content-length') return String(declared === undefined ? bytes.length : declared);
+      if (n === 'content-type') return 'application/pdf';
+      return null;
+    } },
+    body: { getReader: () => {
+      let done = false;
+      return {
+        read: async () => done ? { done: true } : (done = true, { done: false, value: bytes }),
+        cancel: async () => {}
+      };
+    } }
+  });
+  const clientCartella = {
+    elencaFileCartella: async () => ({ id: 'folder-1', nome: 'Cartella sintetica', files: elementiCartella }),
+    scaricaFile: async (id) => rispostaCartella(contenutiCartella[id] || Buffer.alloc(0), id === 'short' ? 10 : undefined)
+  };
+  const importCartella = await storeCartella.importaDriveCartella(cartellaCreata.spedizione.id, 't1', 'folder-1', clientCartella);
+  ok(importCartella.ok && importCartella.importati.length === 3 && importCartella.saltati.length === 1 && importCartella.errori.length === 1,
+    'spedizioni: import cartella importa file regolari e nativi esportati, separando vuoti ed errori');
+  ok(storeCartella.get(cartellaCreata.spedizione.id).files.length === 3
+    && storeCartella.get(cartellaCreata.spedizione.id).files.every((f) => f.driveFileId)
+    && storeCartella.get(cartellaCreata.spedizione.id).files.some((f) => f.driveFileId === 'native' && f.nome.endsWith('.pdf')),
+  'spedizioni: cleanup del download incompleto e nome PDF per il documento Google nativo');
+  const importDiNuovo = await storeCartella.importaDriveCartella(cartellaCreata.spedizione.id, 't1', 'folder-1', clientCartella);
+  ok(importDiNuovo.importati.length === 0 && storeCartella.get(cartellaCreata.spedizione.id).files.length === 3,
+    'spedizioni: il secondo import della stessa cartella non duplica i file');
+  const chiusaCartella = await storeCartella.chiudi(cartellaCreata.spedizione.id, 't1');
+  ok(chiusaCartella.ok && chiusaCartella.spedizione.files.every((f) => f.sha256), 'spedizioni: la cartella importata può essere chiusa con hash completi');
+  let contenutoCartella = Buffer.alloc(0);
+  const fileCartella = chiusaCartella.spedizione.files.find((f) => f.driveFileId === 'file-1');
+  await storeCartella.scaricaFile(cartellaCreata.spedizione.id, fileCartella.id, 't1', (chunk) => { contenutoCartella = Buffer.concat([contenutoCartella, chunk]); });
+  ok(contenutoCartella.toString() === 'hello', 'spedizioni: i byte importati da Drive sono conservati identici');
+  const cloneCartella = spedizioniMod.createSpedizioniStore({ dirBase: dirCartella });
+  cloneCartella.hydrate(JSON.parse(JSON.stringify(storeCartella.serialize())));
+  ok(cloneCartella.get(cartellaCreata.spedizione.id).files.every((f) => f.driveFileId), 'spedizioni: il Drive ID sopravvive al serialize/hydrate');
+  fs.rmSync(dirCartella, { recursive: true, force: true });
 
   ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
   const primaDi = store.lista().length;
@@ -5418,6 +5475,60 @@ const flussoNuovoAsync = (async () => {
   ok(cartelle.length === 1 && cartelle[0].id === 'folder-1', 'drive: elenco cartelle');
   const upload = await client.caricaPDF({ nome: 'report.pdf', bytes: Buffer.from('%PDF-test'), cartellaId: 'folder-1' });
   ok(upload.id === 'file-1', 'drive: upload multipart finto');
+
+  const binarioDrive = (bytes, tipo) => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name) => name.toLowerCase() === 'content-type' ? tipo : String(bytes.length) },
+    body: { getReader: () => {
+      let done = false;
+      return {
+        read: async () => done ? { done: true } : (done = true, { done: false, value: bytes }),
+        cancel: async () => {}
+      };
+    } }
+  });
+  const clientCartellaHttp = driveMod.createDriveClient({
+    credenziali: { clientId: 'id', clientSecret: 'secret', refreshToken: 'refresh' },
+    env: { V6_GOOGLE_TOKEN_URL: 'https://token.test', V6_DRIVE_API_BASE: 'https://drive.test/v3' },
+    fetchFn: async (url) => {
+      if (url === 'https://token.test') return response({ access_token: 'access-test', expires_in: 3600 });
+      const u = new URL(url);
+      if (u.pathname === '/v3/files/root') return response({ id: 'root', name: 'Root', mimeType: 'application/vnd.google-apps.folder' });
+      if (u.pathname === '/v3/files/file-1') return binarioDrive(Buffer.from('hello'), 'application/pdf');
+      if (u.pathname === '/v3/files/native/export') return binarioDrive(Buffer.from('%PDF-nativo'), 'application/pdf');
+      if (u.pathname === '/v3/files') {
+        const q = u.searchParams.get('q') || '';
+        if (q.includes("'root'")) return response({ files: [
+          { id: 'file-1', name: 'root.pdf', mimeType: 'application/pdf', size: '5' },
+          { id: 'sub', name: 'Sub', mimeType: 'application/vnd.google-apps.folder' }
+        ] });
+        if (q.includes("'sub'")) return response({ files: [{ id: 'file-2', name: 'nested.pdf', mimeType: 'application/pdf', size: '5' }] });
+      }
+      throw new Error('URL inatteso: ' + url);
+    }
+  });
+  const elencoCartellaHttp = await clientCartellaHttp.elencaFileCartella('root');
+  ok(elencoCartellaHttp.files.length === 2 && elencoCartellaHttp.files[1].nome === 'Sub/nested.pdf', 'drive: elenco ricorsivo della cartella e delle sotto-cartelle');
+  const downloadCartellaHttp = await clientCartellaHttp.scaricaFile('file-1');
+  const lettoreCartellaHttp = downloadCartellaHttp.body.getReader();
+  const primoPezzoCartellaHttp = await lettoreCartellaHttp.read();
+  ok(downloadCartellaHttp.ok && primoPezzoCartellaHttp.value.toString() === 'hello', 'drive: download binario di un file della cartella');
+  const exportNativoHttp = await clientCartellaHttp.scaricaFile('native', 'application/vnd.google-apps.document');
+  const lettoreNativoHttp = exportNativoHttp.body.getReader();
+  const pezzoNativoHttp = await lettoreNativoHttp.read();
+  ok(pezzoNativoHttp.value.toString() === '%PDF-nativo', 'drive: esportazione PDF di un documento Google nativo');
+
+  const clientRedirectHttp = driveMod.createDriveClient({
+    credenziali: { clientId: 'id', clientSecret: 'secret', refreshToken: 'refresh' },
+    env: { V6_GOOGLE_TOKEN_URL: 'https://token.test', V6_DRIVE_API_BASE: 'https://drive.test/v3' },
+    fetchFn: async (url) => url === 'https://token.test'
+      ? response({ access_token: 'access-test', expires_in: 3600 })
+      : { ok: false, status: 302, headers: { get: () => 'http://127.0.0.1/privato' }, text: async () => '' }
+  });
+  let redirectBloccato = false;
+  try { await clientRedirectHttp.scaricaFile('file-1'); } catch (err) { redirectBloccato = /Redirect Drive non ammesso/.test(err.message); }
+  ok(redirectBloccato, 'drive: redirect verso host non ammessi bloccati');
 
   const disamineMod = require(path.join(ROOT, 'server', 'app-disamine.js'));
   const queue = [];

@@ -5261,6 +5261,16 @@ async function handleGestioneSpedizioneImporta(req, res, id) {
   } catch (err) {
     return sendJson(res, 400, { ok: false, error: err.message });
   }
+  const cartellaId = spedizioni.idCartellaDriveDaLink(payload && payload.url);
+  if (cartellaId) {
+    const client = driveClient();
+    if (!client) return sendJson(res, 400, { ok: false, error: 'Configura prima le credenziali Drive complete nelle Impostazioni' });
+    const esito = await spedizioniStore.importaDriveCartella(id, t.tenant, cartellaId, client);
+    salvaSpedizioni();
+    if (!esito.ok) return sendJson(res, 502, { ok: false, error: esito.error });
+    audit.append(t.mail, 'spedizione-import-cartella', { id, cartellaId, importati: esito.importati.length, saltati: esito.saltati.length + esito.errori.length });
+    return sendJson(res, 200, Object.assign({ ok: true, cartellaImportata: true }, esito));
+  }
   const esito = await spedizioniStore.importaLink(id, t.tenant, payload && payload.url, payload && payload.nome);
   if (!esito.ok) return sendJson(res, 400, { ok: false, error: esito.error });
   salvaSpedizioni();

@@ -769,6 +769,10 @@ function assert(cond, msg) {
     { url: 'http://esempio-esterno.it/pratica.zip' }, tok);
   assert(spedImpHttp.status === 400 && /https/.test(spedImpHttp.json().error || ''),
     'spedizioni: import http rifiutato (solo https)');
+  const spedCartellaSenzaDrive = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/importa-link',
+    { url: 'https://drive.google.com/drive/folders/abc_123' }, tok);
+  assert(spedCartellaSenzaDrive.status === 400 && /credenziali Drive/.test(spedCartellaSenzaDrive.json().error || ''),
+    'spedizioni: cartella Drive richiede le credenziali configurate');
   // chiusura: hash, certificato, tsa
   const spedChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedId + '/chiudi', {}, tok);
   const spedChiusa = spedChiudi.json().spedizione || {};

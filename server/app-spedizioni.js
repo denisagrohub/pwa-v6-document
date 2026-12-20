@@ -43,7 +43,40 @@ function generaCid(now) {
 }
 
 function pulisciNome(nome) {
-  return String(nome || 'documento.bin').trim().slice(0, NOME_MAX) || 'documento.bin';
+  return String(nome || 'documento.bin').replace(/[\x00-\x1F\x7F]/g, '_').trim().slice(0, NOME_MAX) || 'documento.bin';
+}
+
+function erroreTesto(err) {
+  return String(err && err.message || err || 'errore')
+    .replace(/((?:client_secret|refresh_token|access_token)=)[^\s&]+/gi, '$1[rimosso]')
+    .slice(0, 300);
+}
+
+async function leggiBufferLimitato(response, limite) {
+  const lettore = response && response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
+  if (!lettore) throw new Error('Il file Drive non restituisce un contenuto scaricabile');
+  const parti = [];
+  let totale = 0;
+  try {
+    for (;;) {
+      const passo = await lettore.read();
+      if (passo.done) break;
+      if (!passo.value || !passo.value.length) continue;
+      totale += passo.value.length;
+      if (totale > limite) throw new Error('Esportazione Drive oltre il limite di ' + Math.round(limite / 1024 / 1024) + ' MB');
+      parti.push(Buffer.from(passo.value));
+    }
+  } catch (err) {
+    try { await lettore.cancel(); } catch (_) {}
+    throw err;
+  }
+  return Buffer.concat(parti, totale);
+}
+
+function nomeEsportatoDrive(nome, contentType) {
+  const tipo = String(contentType || '').split(';')[0].trim().toLowerCase();
+  const estensione = tipo === 'application/pdf' ? '.pdf' : tipo === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ? '.xlsx' : '';
+  return estensione && !String(nome).toLowerCase().endsWith(estensione) ? String(nome) + estensione : String(nome);
 }
 
 /* ── Certifica da link (Drive, URL diretti) ────────────────────────────────
@@ -75,6 +108,12 @@ function urlDownloadDaLink(raw) {
   const drive = /^https:\/\/(?:drive|docs)\.google\.com\/(?:file\/d\/|.*[?&]id=)([A-Za-z0-9_-]{10,})/.exec(url);
   if (drive) return 'https://drive.google.com/uc?export=download&id=' + drive[1];
   return url;
+}
+
+function idCartellaDriveDaLink(raw) {
+  const url = String(raw || '').trim();
+  const cartella = /^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]+)(?:[/?#]|$)/.exec(url);
+  return cartella ? cartella[1] : null;
 }
 
 function validaUrlImport(raw, dnsLookup) {
@@ -168,7 +207,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     return { ok: true, spedizione: rec };
   }
 
-  function registraFile(spedId, tenant, { nome, dimensione, chunkTotal }) {
+  function registraFile(spedId, tenant, { nome, dimensione, chunkTotal, driveFileId }) {
     const rec = mio(spedId, tenant);
     if (!rec) return { ok: false, error: 'Spedizione non trovata' };
     if (rec.stato !== 'aperta') return { ok: false, error: 'La spedizione e\u2019 gia\u2019 chiusa e certificata' };
@@ -189,7 +228,8 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
       chunkTotal: ct,
       chunkSize: CHUNK,
       ricevuti: 0,
-      sha256: null
+      sha256: null,
+      driveFileId: driveFileId ? String(driveFileId).slice(0, 512) : null
     };
     rec.files.push(f);
     try { fs.mkdirSync(path.join(dir(spedId), f.id), { recursive: true }); } catch (_) { /* la scrittura del chunk fallira' */ }
@@ -198,6 +238,33 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
 
   function trovaFile(rec, fileId) {
     return (rec.files || []).find((f) => f.id === fileId) || null;
+  }
+
+  function annullaFile(spedId, fileId, tenant) {
+    const rec = mio(spedId, tenant);
+    if (!rec) return;
+    rec.files = rec.files.filter((f) => f.id !== fileId);
+    try { fs.rmSync(path.join(dir(spedId), fileId), { recursive: true, force: true }); } catch (_) {}
+  }
+
+  function registraBuffer(spedId, tenant, { nome, bytes, driveFileId }) {
+    if (!Buffer.isBuffer(bytes) || !bytes.length) return { ok: false, error: 'File vuoto' };
+    const registrazione = registraFile(spedId, tenant, {
+      nome,
+      dimensione: bytes.length,
+      chunkTotal: Math.ceil(bytes.length / CHUNK),
+      driveFileId
+    });
+    if (!registrazione.ok) return registrazione;
+    let seq = 0;
+    for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+      const scritto = chunk(spedId, registrazione.file.id, tenant, seq++, bytes.subarray(offset, Math.min(offset + CHUNK, bytes.length)));
+      if (!scritto.ok) {
+        annullaFile(spedId, registrazione.file.id, tenant);
+        return scritto;
+      }
+    }
+    return { ok: true, file: registrazione.file };
   }
 
   function chunk(spedId, fileId, tenant, seq, buf) {
@@ -482,6 +549,136 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     return { ok: false, error: 'Troppi redirect' };
   }
 
+  async function importaDriveCartella(spedId, tenant, cartellaId, client) {
+    const rec = mio(spedId, tenant);
+    if (!rec) return { ok: false, error: 'Spedizione non trovata' };
+    if (rec.stato !== 'aperta') return { ok: false, error: 'La spedizione e\u2019 gia\u2019 chiusa e certificata' };
+    if (!client || typeof client.elencaFileCartella !== 'function' || typeof client.scaricaFile !== 'function') {
+      return { ok: false, error: 'Integrazione Drive non disponibile' };
+    }
+    let elenco;
+    try {
+      elenco = await client.elencaFileCartella(cartellaId);
+    } catch (err) {
+      return { ok: false, error: 'Lettura cartella Drive non riuscita: ' + erroreTesto(err) };
+    }
+    const risultato = {
+      ok: true,
+      cartellaId: String(cartellaId || ''),
+      nomeCartella: elenco && elenco.nome ? String(elenco.nome) : null,
+      importati: [],
+      saltati: [],
+      errori: []
+    };
+    const elementi = elenco && Array.isArray(elenco.files) ? elenco.files : [];
+    for (const item of elementi) {
+      const nome = item && item.nome ? pulisciNome(item.nome) : 'file';
+      if (!item || !item.id) {
+        risultato.saltati.push({ nome, error: 'ID file mancante' });
+        continue;
+      }
+      const id = String(item.id);
+      if (rec.files.some((f) => f.driveFileId === id)) {
+        risultato.saltati.push({ nome, error: 'Già importato in questa spedizione' });
+        continue;
+      }
+      if (rec.files.length >= FILE_MAX) {
+        risultato.saltati.push({ nome, error: 'Massimo ' + FILE_MAX + ' file per spedizione' });
+        continue;
+      }
+      if (String(item.mimeType || '').indexOf('application/vnd.google-apps.') === 0) {
+        let fileNativo = null;
+        try {
+          const response = await client.scaricaFile(id, item.mimeType);
+          if (!response || !response.ok) throw new Error('Esportazione Drive non riuscita' + (response && response.status ? ' (' + response.status + ')' : ''));
+          const lunghezza = Number(response.headers && typeof response.headers.get === 'function' ? response.headers.get('content-length') : 0) || 0;
+          if (lunghezza > IMPORT_BYTE_MAX) throw new Error('Esportazione Drive oltre il limite di ' + Math.round(IMPORT_BYTE_MAX / 1024 / 1024) + ' MB');
+          const bytes = await leggiBufferLimitato(response, IMPORT_BYTE_MAX);
+          if (!bytes.length) throw new Error('Esportazione Drive vuota');
+          const contentType = response.headers && typeof response.headers.get === 'function' ? response.headers.get('content-type') : '';
+          const registrazione = registraBuffer(spedId, tenant, {
+            nome: nomeEsportatoDrive(nome, contentType),
+            bytes,
+            driveFileId: id
+          });
+          if (!registrazione.ok) throw new Error(registrazione.error);
+          fileNativo = registrazione.file;
+          risultato.importati.push({ fileId: fileNativo.id, nome: fileNativo.nome, dimensione: fileNativo.dimensione, driveFileId: fileNativo.driveFileId });
+        } catch (err) {
+          if (fileNativo) annullaFile(spedId, fileNativo.id, tenant);
+          risultato.errori.push({ nome, error: erroreTesto(err) });
+        }
+        continue;
+      }
+      const dimensione = Number(item.size);
+      if (!Number.isSafeInteger(dimensione) || dimensione <= 0) {
+        risultato.saltati.push({ nome, error: 'File vuoto o dimensione non disponibile' });
+        continue;
+      }
+      if (dimensione > FILE_BYTE_MAX) {
+        risultato.saltati.push({ nome, error: 'File oltre il limite di ' + Math.round(FILE_BYTE_MAX / 1024 / 1024) + ' MB' });
+        continue;
+      }
+      const giaCaricati = rec.files.reduce((somma, f) => somma + (Number(f.dimensione) || 0), 0);
+      if (giaCaricati + dimensione > TOT_BYTE_MAX) {
+        risultato.saltati.push({ nome, error: 'Spedizione oltre il limite totale di ' + Math.round(TOT_BYTE_MAX / 1024 / 1024 / 1024) + ' GB' });
+        continue;
+      }
+      const registrazione = registraFile(spedId, tenant, {
+        nome,
+        dimensione,
+        chunkTotal: Math.ceil(dimensione / CHUNK),
+        driveFileId: id
+      });
+      if (!registrazione.ok) {
+        risultato.saltati.push({ nome, error: registrazione.error });
+        continue;
+      }
+      const file = registrazione.file;
+      let lettore = null;
+      try {
+        const response = await client.scaricaFile(id);
+        if (!response || !response.ok) throw new Error('Download Drive non riuscito' + (response && response.status ? ' (' + response.status + ')' : ''));
+        const lunghezza = Number(response.headers && typeof response.headers.get === 'function' ? response.headers.get('content-length') : 0) || 0;
+        if (lunghezza && lunghezza !== dimensione) throw new Error('Dimensione del download non corrispondente ai metadati Drive');
+        lettore = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
+        if (!lettore) throw new Error('Il file Drive non restituisce un contenuto scaricabile');
+        let resto = Buffer.alloc(0);
+        let seq = 0;
+        let totale = 0;
+        for (;;) {
+          const passo = await lettore.read();
+          if (passo.done) break;
+          if (passo.value && passo.value.length) resto = Buffer.concat([resto, Buffer.from(passo.value)]);
+          while (resto.length >= CHUNK) {
+            const pezzo = resto.subarray(0, CHUNK);
+            resto = resto.subarray(CHUNK);
+            const scritto = chunk(spedId, file.id, tenant, seq, pezzo);
+            if (!scritto.ok) throw new Error(scritto.error);
+            seq += 1;
+            totale += pezzo.length;
+            if (totale > dimensione) throw new Error('Il download supera la dimensione dichiarata da Drive');
+          }
+        }
+        if (resto.length) {
+          const scritto = chunk(spedId, file.id, tenant, seq, resto);
+          if (!scritto.ok) throw new Error(scritto.error);
+          seq += 1;
+          totale += resto.length;
+        }
+        if (totale !== dimensione || seq !== file.chunkTotal) throw new Error('Download incompleto: attesi ' + dimensione + ' byte, ricevuti ' + totale);
+        risultato.importati.push({ fileId: file.id, nome: file.nome, dimensione: totale, driveFileId: file.driveFileId });
+      } catch (err) {
+        if (lettore) {
+          try { await lettore.cancel(); } catch (_) {}
+        }
+        annullaFile(spedId, file.id, tenant);
+        risultato.errori.push({ nome, error: erroreTesto(err) });
+      }
+    }
+    return risultato;
+  }
+
   function decidiNome(url, res) {
     try {
       const cd = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-disposition') || '' : '';
@@ -508,7 +705,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
       note: r.note,
       files: (r.files || []).map((f) => ({
         id: f.id, nome: f.nome, dimensione: f.dimensione, chunkTotal: f.chunkTotal,
-        ricevuti: f.ricevuti, sha256: f.sha256 || null
+        ricevuti: f.ricevuti, sha256: f.sha256 || null, driveFileId: f.driveFileId || null
       })),
       manifestHash: r.manifestHash,
       chiusaAt: r.chiusaAt,
@@ -542,7 +739,8 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
           chunkTotal: Number(f.chunkTotal) || 1,
           chunkSize: CHUNK,
           ricevuti: Number(f.ricevuti) || 0,
-          sha256: f.sha256 || null
+          sha256: f.sha256 || null,
+          driveFileId: f.driveFileId ? String(f.driveFileId) : null
         })),
         manifestHash: raw.manifestHash ? String(raw.manifestHash) : null,
         chiusaAt: raw.chiusaAt ? String(raw.chiusaAt) : null,
@@ -565,6 +763,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     elimina,
     scaricaFile,
     importaLink,
+    importaDriveCartella,
     certificato,
     serialize,
     hydrate,
@@ -584,6 +783,7 @@ module.exports = {
   sha256hex,
   validaUrlImport,
   urlDownloadDaLink,
+  idCartellaDriveDaLink,
   eIpPrivato,
   CHUNK,
   FILE_MAX,
