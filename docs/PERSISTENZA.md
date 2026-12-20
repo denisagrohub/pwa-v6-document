@@ -52,7 +52,11 @@ node scripts/drive-backup.js ripristina /percorso/di/ripristino [nome-backup]
 Il ripristino verifica decifratura, manifest, hash SHA-256, dimensione e
 nomi dei file prima di scrivere; non cancella i file esistenti nella
 directory di destinazione.
+## Avvio e deploy
 
+All'avvio, se il mirror è configurato, il server attende l'idratazione completa del bucket prima di aprire la porta. Se l'idratazione restituisce errori o scarta file, l'avvio si interrompe invece di esporre il server con dati parziali. L'elenco degli oggetti è paginato, quindi anche bucket con oltre 1000 file vengono letti completamente.
+
+Durante SIGTERM/SIGINT il server smette di accettare connessioni nuove, attende il completamento delle richieste attive e degli upload del mirror, quindi termina. Le variabili `V6_MIRROR_URL` e `V6_MIRROR_KEY` devono essere configurate nell'ambiente di produzione; senza mirror attivo la durabilità dipende dal disco `V6_DATA_DIR`.
 ## Versioni anti-corruzione (il buco che il mirror da solo non copre)
 
 Il mirror protegge dalla *perdita* del disco ma non dalla *corruzione logica*:
