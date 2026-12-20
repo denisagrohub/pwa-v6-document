@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V6crediti — Sviluppo disamine</title>
+<meta name="description" content="Log di lavorazione delle disamine V6crediti, riservati all’amministrazione V6.">
+<meta name="theme-color" content="#1e1b4b">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/dashboardcrediti-pages.css">
+<link rel="stylesheet" href="/dashboardcrediti-nav.css">
+<style>
+.log-disamine { background: #070d1a; border: 1px solid rgba(255,255,255,.12); border-radius: 12px; color: #c8d6e5; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 14px; max-height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.log-disamine .riga-log { display: block; }
+.log-disamine .ora { color: #5c6f8a; }
+.log-disamine .lv-warn { color: #e6b45c; }
+.log-disamine .lv-error { color: #ff7b72; }
+.log-disamine .lv-log { color: #c8d6e5; }
+</style>
+</head>
+<body>
+<header class="testa">
+  <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Sviluppo</span></div>
+  <div class="azioni"><button class="btn ghost" id="esci" type="button">Esci</button></div>
+</header>
+<main>
+  <nav class="dashboard-nav" aria-label="Sezioni V6crediti">
+    <a href="/dashboardcrediti">Panoramica</a>
+    <a href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="operatore-only" href="/dashboardcrediti/validazione">Validazione</a>
+    <a href="/dashboardcrediti/coerenza">Coerenza</a>
+    <a class="operatore-only" href="/dashboardcrediti/impostazioni">Impostazioni</a>
+    <a class="operatore-only" href="/dashboardcrediti/sviluppo" aria-current="page">Sviluppo</a>
+    <a href="/crediti">Console operativa</a>
+    <a href="/dashboard">V6 Sign</a>
+  </nav>
+  <div class="hero">
+    <div>
+      <h1>Sviluppo · log delle disamine</h1>
+      <p class="sotto">Solo amministrazione V6. Consulta gli eventi persistenti di ogni job per capire in quale fase si blocca la lavorazione, senza aprire i documenti.</p>
+    </div>
+    <span class="badge neutro" id="ruolo">Operatore V6</span>
+  </div>
+  <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
+  <section class="sezione">
+    <div class="intestazione">
+      <h2>Job di disamina</h2>
+      <div class="azioni">
+        <button class="btn ghost" id="sviluppo-ricarica" type="button">🔄 Aggiorna</button>
+        <button class="btn ghost" id="sviluppo-pausa" type="button">⏸ Pausa</button>
+      </div>
+    </div>
+    <p class="vuoto">Il log contiene timestamp, fase, avanzamento e motivo dell’errore. Non contiene credenziali, token o contenuto dei file.</p>
+    <div class="modulo">
+      <label>Job da diagnosticare <select id="sviluppo-job"></select></label>
+      <a class="btn ghost" href="/dashboardcrediti/disamine">Torna alle disamine</a>
+    </div>
+    <div class="dashboard-stato-grid" aria-live="polite">
+      <div class="dashboard-stato-card" id="sviluppo-stato-job" data-tono="neutro"><span>Job</span><strong>—</strong><small>Nessun job selezionato</small></div>
+      <div class="dashboard-stato-card" id="sviluppo-stato-fase" data-tono="neutro"><span>Fase</span><strong>—</strong><small>In attesa</small></div>
+      <div class="dashboard-stato-card" id="sviluppo-stato-error" data-tono="neutro"><span>Ultimo messaggio</span><strong>—</strong><small>Nessun errore</small></div>
+    </div>
+    <pre class="log-disamine" id="sviluppo-log" aria-live="polite">⏳ Carico i log di lavorazione…</pre>
+  </section>
+</main>
+<footer>V6crediti · sviluppo disamine · <a href="/verifica">Verifica certificati</a></footer>
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'v6-sign-access-token', RUOLO_KEY = 'v6-sign-ruolo';
+  var jobs = [], selectedId = '', paused = false;
+  function $(id) { return document.getElementById(id); }
+  function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
+  function ruolo(t) {
+    try {
+      var p = t.split('.');
+      if (p.length !== 2) return '';
+      var d = JSON.parse(atob(p[0].replace(/-/g, '+').replace(/_/g, '/')));
+      return d && typeof d.sub === 'string' && d.sub ? 'azienda' : 'operatore';
+    } catch (_) { return ''; }
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function stato(msg, err) {
+    var e = $('stato');
+    e.textContent = msg || '';
+    e.hidden = !msg;
+    e.classList.toggle('err', !!err);
+  }
+  function cancella() {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(RUOLO_KEY);
+      localStorage.removeItem('v6-sign-email');
+    } catch (_) {}
+  }
+  function richiedi(path) {
+    return fetch(path, { headers: { Authorization: 'Bearer ' + token() } }).then(function (res) {
+      if (res.status === 401) { cancella(); location.replace('/myv6sign'); throw new Error('sessione scaduta'); }
+      return res;
+    });
+  }
+  async function get(path) {
+    var res = await richiedi(path);
+    var data = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw new Error(data.error || 'Richiesta non riuscita (' + res.status + ')');
+    return data;
+  }
+  function fmt(v) {
+    if (!v) return '—';
+    var d = new Date(v);
+    return isNaN(d.getTime()) ? String(v) : d.toLocaleString('it-IT', { hour12: false });
+  }
+  function card(id, tono, titolo, dettaglio) {
+    var el = $(id);
+    if (!el) return;
+    el.setAttribute('data-tono', tono || 'neutro');
+    el.querySelector('strong').textContent = titolo || '—';
+    el.querySelector('small').textContent = dettaglio || '';
+  }
+  function renderSelect() {
+    var select = $('sviluppo-job');
+    select.innerHTML = jobs.length ? jobs.map(function (j) {
+      var id = String(j.id || '');
+      return '<option value="' + esc(id) + '">' + esc(id.slice(0, 10)) + ' · ' + esc(j.tenant) + ' · ' + esc(j.stato) + '</option>';
+    }).join('') : '<option value="">Nessun job</option>';
+    if (selectedId && jobs.some(function (j) { return j.id === selectedId; })) select.value = selectedId;
+  }
+  function renderJob(job) {
+    if (!job) {
+      card('sviluppo-stato-job', 'neutro', '—', 'Nessun job disponibile');
+      card('sviluppo-stato-fase', 'neutro', '—', 'In attesa');
+      card('sviluppo-stato-error', 'neutro', '—', 'Nessun errore');
+      $('sviluppo-log').textContent = 'Avvia una disamina dalla pagina Disamine per vedere qui il log.';
+      return;
+    }
+    var error = job.stato === 'errore';
+    card('sviluppo-stato-job', error ? 'errore' : 'attivo', String(job.id || '').slice(0, 10), job.tenant + ' · ' + job.stato + ' · ' + (job.avanzamento || 0) + '%');
+    card('sviluppo-stato-fase', error ? 'errore' : 'attivo', job.faseCorrente || '—', fmt(job.aggiornataAt || job.createdAt));
+    card('sviluppo-stato-error', error ? 'errore' : 'neutro', error ? 'Errore' : 'Nessun errore', job.error || job.dettaglio || '—');
+    var eventi = Array.isArray(job.log) ? job.log : [];
+    $('sviluppo-log').innerHTML = eventi.map(function (v) {
+      var lv = v.tipo === 'errore' ? 'error' : (v.tipo === 'ripresa' ? 'warn' : 'log');
+      return '<span class="riga-log"><span class="ora">[' + esc(fmt(v.ts)) + ']</span> <span class="lv-' + lv + '">' + esc(v.tipo) + ' · ' + esc(v.fase || '—') + ' · ' + esc(v.dettaglio || '') + ' · ' + esc(v.avanzamento || 0) + '%</span></span>';
+    }).join('\n') || 'Nessun evento registrato per questo job.';
+    $('sviluppo-log').scrollTop = $('sviluppo-log').scrollHeight;
+  }
+  async function carica() {
+    if (paused) return;
+    try {
+      var path = '/api/app/gestione/crediti-sviluppo' + (selectedId ? '?job=' + encodeURIComponent(selectedId) : '');
+      var data = await get(path);
+      jobs = data.jobs || [];
+      var job = data.job || null;
+      if (job) selectedId = job.id;
+      renderSelect();
+      renderJob(job);
+      stato('');
+    } catch (e) {
+      if (e.message !== 'sessione scaduta') stato(e.message, true);
+    }
+  }
+  $('sviluppo-job').addEventListener('change', function () { selectedId = this.value; carica(); });
+  $('sviluppo-ricarica').addEventListener('click', function () { paused = false; $('sviluppo-pausa').textContent = '⏸ Pausa'; carica(); });
+  $('sviluppo-pausa').addEventListener('click', function () {
+    paused = !paused;
+    this.textContent = paused ? '▶ Riprendi' : '⏸ Pausa';
+    if (!paused) carica();
+  });
+  $('esci').addEventListener('click', function () { cancella(); location.href = '/myv6sign'; });
+  var t = token(), r = ruolo(t);
+  if (!t || !r) { cancella(); location.replace('/myv6sign'); return; }
+  if (r === 'azienda') { location.replace('/dashboardcrediti'); return; }
+  $('ruolo').textContent = 'Operatore V6 · sola lettura';
+  carica();
+  setInterval(carica, 5000);
+})();
+</script>
+</body>
+</html>

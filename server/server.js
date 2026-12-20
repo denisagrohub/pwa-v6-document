@@ -4539,9 +4539,10 @@ function salvaCrediti() {
 creditiStore.hydrate(persist.leggiJson('v6-sign-crediti.json') || {});
 
 const driveMod = require('./app-drive.js');
+const rarStream = require('./app-rar-stream.js');
 const driveBackupSettingsMod = require('./app-drive-backup-settings.js');
 const disamineMod = require('./app-disamine.js');
-const driveCredenziali = driveMod.createDriveCredentialsStore({ persist });
+const driveCredenziali = driveMod.createDriveCredentialsStore({ persist, env: process.env });
 const driveBackupImpostazioni = driveBackupSettingsMod.createDriveBackupSettings({ persist, env: process.env });
 let disamineManager = null;
 let driveClientCache = null;
@@ -5317,6 +5318,20 @@ async function handleGestioneSpedizioneFileDl(req, res, id, fileId) {
    * il nome interno individua il file dentro l'archivio del padre. */
   const entry = new URL(req.url, 'http://x').searchParams.get('entry');
   if (entry) {
+    const driveFileId = creditiStore.driveFilePerEntry(t.tenant, id, fileId, entry);
+    if (driveFileId) {
+      const dati = await leggiDriveBuffer(String(driveFileId), ARCHIVIO_FILE_MAX_BYTE);
+      if (!dati) return sendJson(res, 404, { ok: false, error: 'File estratto non disponibile su Drive' });
+      const nomeInterno = entry.split('/').pop() || 'documento';
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': dati.length,
+        'Content-Disposition': 'attachment; filename="' + String(nomeInterno).replace(/[^ -~]/g, '_').replace(/"/g, '') + '"',
+        'Cache-Control': 'no-store'
+      });
+      res.end(dati);
+      return;
+    }
     const buf = await leggiFileDecifrato(id, fileId, t.tenant, ARCHIVIO_FILE_MAX_BYTE);
     const dati = buf ? await datiEntryInArchivio(buf, f.nome.split('/')[0], entry) : null;
     if (!dati) return sendJson(res, 404, { ok: false, error: 'File interno all\u2019archivio non trovato' });
@@ -5552,7 +5567,7 @@ async function handleGestioneDisamine(req, res) {
     const u = new URL(req.url, 'http://x');
     const richiesto = String(u.searchParams.get('tenant') || '').trim();
     const tenant = isTenant(req) ? t.tenant : (richiesto || null);
-    return sendJson(res, 200, { ok: true, jobs: disamineManager.lista(tenant), fasi: disamineMod.FASI });
+    return sendJson(res, 200, { ok: true, jobs: disamineManager.lista(tenant, { senzaLog: true }), fasi: disamineMod.FASI });
   }
   if (!soloOperatore(req, res)) return;
   let payload;
@@ -5575,9 +5590,31 @@ async function handleGestioneDisaminaDettaglio(req, res, id) {
   if (!disamineManager) return sendJson(res, 503, { ok: false, error: 'Coda disamine non disponibile' });
   const t = tenantSpedizioni(req);
   if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
-  const job = disamineManager.ottieni(id, isTenant(req) ? t.tenant : null);
+  const job = disamineManager.ottieni(id, isTenant(req) ? t.tenant : null, { senzaLog: true });
   if (!job) return sendJson(res, 404, { ok: false, error: 'Disamina non trovata' });
   return sendJson(res, 200, { ok: true, job });
+}
+
+async function handleCreditiSviluppo(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  if (!disamineManager) return sendJson(res, 503, { ok: false, error: 'Coda disamine non disponibile' });
+  const t = tenantSpedizioni(req);
+  if (!t) return sendJson(res, 503, { ok: false, error: 'Email azienda non configurata sul server' });
+  const jobRichiesto = String(new URL(req.url, 'http://x').searchParams.get('job') || '').trim();
+  const jobs = disamineManager.lista(null, { senzaLog: true }).slice(0, 100).map((job) => {
+    const out = Object.assign({}, job);
+    delete out.risultato;
+    return out;
+  });
+  const id = jobRichiesto || (jobs[0] && jobs[0].id);
+  let job = null;
+  if (id) {
+    job = disamineManager.ottieni(id, null);
+    if (!job) return sendJson(res, 404, { ok: false, error: 'Disamina non trovata' });
+    delete job.risultato;
+  }
+  return sendJson(res, 200, { ok: true, jobs, job, fasi: disamineMod.FASI });
 }
 
 async function handleGestioneValidazioneLista(req, res) {
@@ -6142,19 +6179,178 @@ async function generaReportCredito(id, opzioni) {
 
 /* Legge in chiaro un file conservato (per l'OCR), con un tetto di size:
  * 25 MB per i documenti, tetto a parte (e piu' alto) per gli archivi. */
-async function leggiFileDecifrato(spedId, fileId, tenant, byteMax) {
+async function leggiFileDecifratoDettaglio(spedId, fileId, tenant, byteMax) {
   const limite = byteMax || 25 * 1024 * 1024;
   const rec = spedizioniStore.lista().find((x) => x.id === String(spedId));
   const f = rec && (rec.files || []).find((x) => x.id === String(fileId));
-  if (!rec || !f || !rec.conservazione) return null;
+  if (!rec || !f) return { ok: false, error: 'File non presente nella spedizione' };
+  if (rec.stato !== 'chiusa') return { ok: false, error: 'Dataroom non chiuso: certificato non disponibile' };
+  if (!rec.conservazione) return { ok: false, error: 'Conservazione mancante: il dataroom è in modalità manifesto. Creane uno nuovo con «Conserva i file» attivo' };
   const blocchi = [];
   let tot = 0;
   const esito = await spedizioniStore.scaricaFile(spedId, fileId, tenant, (buf) => {
     tot += buf.length;
     if (tot <= limite) blocchi.push(buf);
   });
-  if (!esito.ok || !blocchi.length || tot > limite) return null;
-  return Buffer.concat(blocchi);
+  if (!esito.ok) return { ok: false, error: esito.error };
+  if (!blocchi.length) return { ok: false, error: 'File vuoto o non conservato' };
+  if (tot > limite) return { ok: false, error: 'File oltre il limite di ' + Math.round(limite / 1024 / 1024) + ' MB per la lettura' };
+  return { ok: true, buffer: Buffer.concat(blocchi) };
+}
+
+async function leggiFileDecifrato(spedId, fileId, tenant, byteMax) {
+  const esito = await leggiFileDecifratoDettaglio(spedId, fileId, tenant, byteMax);
+  return esito.ok ? esito.buffer : null;
+}
+
+function erroreDisco(err) {
+  const codice = String(err && (err.codice || err.code) || '').toUpperCase();
+  if (['ENOSPC', 'EACCES', 'EPERM', 'ENOMEM', 'EMFILE', 'ENFILE', 'EDQUOT'].includes(codice)) return true;
+  const testo = String(err && (err.error || err.message) || '');
+  return /ENOSPC|spazio su disco|memoria insufficiente|not enough memory|out of memory|ERAR_NO_MEMORY|directory .*non disponibile|scrittura su disco fallita/i.test(testo);
+}
+
+async function leggiDriveBuffer(driveFileId, limite) {
+  const client = driveClient();
+  if (!client || !driveFileId) return null;
+  const massimo = Number(limite) || ARCHIVIO_FILE_MAX_BYTE;
+  try {
+    const response = await client.scaricaFile(String(driveFileId));
+    if (!response || response.ok === false) return null;
+    if (Buffer.isBuffer(response)) return response.length <= massimo ? response : null;
+    const body = response.body;
+    if (body && typeof body.getReader === 'function') {
+      const reader = body.getReader();
+      const parti = [];
+      let totale = 0;
+      try {
+        for (;;) {
+          const passo = await reader.read();
+          if (passo.done) break;
+          if (!passo.value || !passo.value.length) continue;
+          totale += passo.value.length;
+          if (totale > massimo) {
+            try { await reader.cancel(); } catch (_) { void 0; }
+            return null;
+          }
+          parti.push(Buffer.from(passo.value));
+        }
+      } catch (_) {
+        try { await reader.cancel(); } catch (_) { void 0; }
+        return null;
+      }
+      return Buffer.concat(parti, totale);
+    }
+    if (typeof response.arrayBuffer === 'function') {
+      const buffer = Buffer.from(await response.arrayBuffer());
+      return buffer.length <= massimo ? buffer : null;
+    }
+    if (Buffer.isBuffer(body) && body.length <= massimo) return body;
+  } catch (_) { return null; }
+  return null;
+}
+
+async function estraiRarSuDriveFallback(f, tenant, onVoce) {
+  const client = driveClient();
+  const rootId = String(driveCredenziali.valori().rootFolderId || '').trim();
+  if (!client || !rootId) return { ok: false, error: 'Fallback Drive non configurato: salva credenziali e cartella radice', codice: 'DRIVE_NON_CONFIGURATO' };
+  let apertura = null;
+  try {
+    const v6 = await client.trovaOCreaCartella('V6crediti', rootId);
+    const estrazioni = await client.trovaOCreaCartella('estrazioni', v6.id);
+    const nomeDataroom = 'dataroom-' + String(f.spedizioneId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cartella = await client.trovaOCreaCartella(nomeDataroom, estrazioni.id);
+    const elenco = await client.elencaFileCartella(cartella.id);
+    const esistenti = new Map();
+    for (const file of (elenco && Array.isArray(elenco.files) ? elenco.files : [])) {
+      if (!file || !file.id || !file.md5Checksum) continue;
+      const nome = String(file.nome || file.name || '').replace(/[\\/]+/g, '__').slice(0, 240);
+      const chiave = nome + '|' + Number(file.size || 0) + '|' + String(file.md5Checksum).toLowerCase();
+      esistenti.set(chiave, file);
+    }
+    apertura = spedizioniStore.apriLetturaFile(f.spedizioneId, f.fileId, tenant);
+    if (!apertura.ok) return apertura;
+    const risultato = await rarStream.estraiRarInStream({
+      lettura: apertura.lettura,
+      maxByte: crediti.ARCHIVIO_MAX_BYTE,
+      maxVoci: crediti.ARCHIVIO_MAX_VOCI,
+      onVoce,
+      caricaFile: async ({ nome, bytes, sha256 }) => {
+        const nomeDrive = String(nome || '').replace(/[\\/]+/g, '__').slice(0, 240) || 'file.bin';
+        const md5 = crypto.createHash('md5').update(bytes).digest('hex');
+        const chiave = nomeDrive + '|' + bytes.length + '|' + md5;
+        const existente = esistenti.get(chiave);
+        if (existente) return { id: existente.id, riuso: true };
+        const uploaded = await client.caricaFile({
+          nome: nomeDrive,
+          bytes,
+          cartellaId: cartella.id,
+          mimeType: 'application/octet-stream',
+          consentiVuoto: true,
+          descrizione: 'V6crediti · estrazione RAR · ' + sha256
+        });
+        if (!uploaded || !uploaded.id) throw new Error('Upload Drive non riuscito');
+        esistenti.set(chiave, { id: uploaded.id });
+        return { id: uploaded.id, riuso: false };
+      },
+      eliminaFile: (id) => client.eliminaFile(id)
+    });
+    if (!risultato.ok) return risultato;
+    return Object.assign({ ok: true, cartella: { id: cartella.id, nome: cartella.name || null } }, risultato);
+  } catch (err) {
+    if (apertura && apertura.lettura && typeof apertura.lettura.chiudi === 'function') {
+      try { apertura.lettura.chiudi(); } catch (_) { void 0; }
+    }
+    return { ok: false, error: 'Fallback Drive non riuscito: ' + (err && err.message ? err.message : String(err)), codice: err && (err.codice || err.code) || null };
+  }
+}
+
+async function scriviFileDecifratoSuDisco(spedId, fileId, tenant, byteMax) {
+  const rec = spedizioniStore.lista().find((x) => x.id === String(spedId));
+  const f = rec && (rec.files || []).find((x) => x.id === String(fileId));
+  if (!rec || !f) return { ok: false, error: 'File non presente nella spedizione' };
+  if (rec.stato !== 'chiusa') return { ok: false, error: 'Dataroom non chiuso: certificato non disponibile' };
+  if (!rec.conservazione) return { ok: false, error: 'Conservazione mancante: il dataroom è in modalità manifesto. Creane uno nuovo con «Conserva i file» attivo' };
+  if (!f.sha256) return { ok: false, error: 'File non completato: hash o manifesto mancante' };
+  const limite = byteMax || ARCHIVIO_FILE_MAX_BYTE;
+  let directory;
+  try { directory = fs.mkdtempSync(path.join(String(process.env.V6_RAR_TMP_DIR || os.tmpdir()), 'v6-rar-input-')); } catch (err) {
+    return { ok: false, error: 'Directory temporanea RAR non disponibile: ' + err.message, codice: err && err.code || null };
+  }
+  const percorso = path.join(directory, 'archivio.rar');
+  let fd = null;
+  let totale = 0;
+  try {
+    fd = fs.openSync(percorso, 'w');
+    const esito = await spedizioniStore.scaricaFile(spedId, fileId, tenant, (buf) => {
+      if (totale + buf.length > limite) throw new Error('File oltre il limite di ' + Math.round(limite / 1024 / 1024) + ' MB per la lettura');
+      let scritto = 0;
+      while (scritto < buf.length) scritto += fs.writeSync(fd, buf, scritto, buf.length - scritto);
+      totale += buf.length;
+    });
+    if (!esito.ok) throw new Error(esito.error);
+    if (Number(f.dimensione) && totale !== Number(f.dimensione)) throw new Error('File incompleto: arrivati ' + totale + ' byte su ' + f.dimensione);
+    fs.closeSync(fd);
+    fd = null;
+    return { ok: true, percorso, directory, byte: totale };
+  } catch (err) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (_) { void 0; } }
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch (_) { void 0; }
+    return { ok: false, error: err && err.message ? err.message : String(err), codice: err && (err.codice || err.code) || null };
+  }
+}
+
+function motivoLetturaFile(spedId, fileId, tenant, limite) {
+  const rec = spedizioniStore.lista().find((x) => x.id === String(spedId));
+  const f = rec && (rec.files || []).find((x) => x.id === String(fileId));
+  if (!rec || !f) return 'File non presente nella spedizione';
+  if (rec.stato !== 'chiusa') return 'Dataroom non chiuso: certificato non disponibile';
+  if (!rec.conservazione) return 'Conservazione mancante: il dataroom è in modalità manifesto. Creane uno nuovo con «Conserva i file» attivo';
+  if (!f.sha256) return 'File non completato: hash o manifesto mancante';
+  const dimensione = Number(f.dimensione) || 0;
+  const massimo = limite || 25 * 1024 * 1024;
+  if (dimensione > massimo) return 'File oltre il limite di ' + Math.round(massimo / 1024 / 1024) + ' MB per la lettura';
+  return 'File non leggibile: chunk mancanti o chiave dati non disponibile';
 }
 
 /* Analisi automatica dei documenti del cedente: propone le associazioni
@@ -6178,7 +6374,7 @@ const ARCHIVI_PROF_MAX = 3;
 const ARCHIVIO_FILE_MAX_BYTE = (Number(process.env.V6_ARCHIVIO_FILE_MAX_MB) || 2048) * 1024 * 1024;
 const ARCHIVIO_CACHE_MIN_BYTE = (Number(process.env.V6_ARCHIVIO_CACHE_MIN_MB) || 32) * 1024 * 1024;
 function pulisciCacheArchivi() {
-  const radice = path.join(os.tmpdir(), 'v6-archivi');
+  const radice = path.join(String(process.env.V6_RAR_TMP_DIR || os.tmpdir()), 'v6-archivi');
   try {
     for (const d of fs.readdirSync(radice)) {
       const p = path.join(radice, d);
@@ -6244,17 +6440,74 @@ async function analizzaCedente(tenant, opzioni) {
   const files = [];
   let archiviNuovi = 0;
   const archiviEstrattiOk = new Set();
-  const estraiArchivio = async (f, prof, dati) => {
-    const buf = dati || await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
-    const z = buf ? await creditiStore.leggiArchivio(f.nome, buf) : null;
+  const estraiArchivio = async (f, prof, dati, percorsoInterno) => {
+    progresso('estrazione', 5, 'Lettura archivio: ' + f.nome);
+    let vociLettura = 0;
+    const onVoce = (info) => {
+      vociLettura = Number(info && info.voci) || vociLettura;
+      if (vociLettura % 25 !== 0) return;
+      progresso('estrazione', 5 + Math.min(10, Math.floor(vociLettura / 25)), 'Lettura archivio: ' + vociLettura + ' voci · ' + Math.round((Number(info && info.byte) || 0) / 1048576) + ' MB');
+    };
+    const suDisco = !f.driveFileId && /\.rar$/i.test(f.nome) && (!dati || !!percorsoInterno);
+    let inputTemp = null;
+    let lettura;
+    let buf = null;
+    let cacheDir = null;
+    if (suDisco) {
+      if (percorsoInterno) lettura = { ok: true, percorso: percorsoInterno };
+      else {
+        inputTemp = await scriviFileDecifratoSuDisco(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
+        lettura = inputTemp;
+      }
+    } else {
+      try {
+        const buffer = dati || (percorsoInterno ? fs.readFileSync(percorsoInterno) : null);
+        lettura = buffer ? { ok: true, buffer } : await leggiFileDecifratoDettaglio(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
+        buf = lettura.ok ? lettura.buffer : null;
+      } catch (err) {
+        lettura = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+    }
+    if (suDisco && lettura.ok) {
+      const radiceCache = path.join(String(process.env.V6_RAR_TMP_DIR || os.tmpdir()), 'v6-archivi');
+      const prefisso = String(tenant).replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + f.spedizioneId + '-' + f.fileId + '-' + prof + '-' + require('crypto').createHash('sha256').update(String(f.entry || f.nome)).digest('hex').slice(0, 12);
+      try {
+        fs.mkdirSync(radiceCache, { recursive: true });
+        cacheDir = fs.mkdtempSync(path.join(radiceCache, prefisso + '-'));
+      } catch (err) {
+        lettura = { ok: false, error: 'Directory cache RAR non disponibile: ' + err.message, codice: err && err.code || null };
+      }
+    }
+    let z = null;
+    try {
+      if (lettura.ok && suDisco) z = await creditiStore.leggiRarDaFile(lettura.percorso, { targetPath: cacheDir, onVoce });
+      else if (lettura.ok && buf) z = await creditiStore.leggiArchivio(f.nome, buf, { onVoce });
+    } finally {
+      if (inputTemp) { try { fs.rmSync(inputTemp.directory, { recursive: true, force: true }); } catch (_) { void 0; } }
+    }
+    if (suDisco && (!z || !z.ok) && (!lettura.ok ? erroreDisco(lettura) : erroreDisco(z))) {
+      if (cacheDir) {
+        try { fs.rmSync(cacheDir, { recursive: true, force: true }); } catch (_) { void 0; }
+        cacheDir = null;
+      }
+      const fallback = await estraiRarSuDriveFallback(f, tenant, onVoce);
+      if (fallback.ok) {
+        z = fallback;
+        progresso('estrazione', 10, 'Estrazione RAR su Drive: ' + z.entries.length + ' file · cartella ' + (z.cartella && z.cartella.id || 'configurata'));
+      } else {
+        z = null;
+        lettura = { ok: false, error: fallback.error, codice: fallback.codice };
+      }
+    }
     if (!z || !z.ok) {
       files.push(f);
       statZip.falliti++;
-      statZip.errori.push({ nome: f.nome, error: z && z.error ? z.error : 'File non leggibile (conservazione mancante o dimensione oltre il limite)' });
+      statZip.errori.push({ nome: f.nome, error: z && z.error ? z.error : (lettura.error || motivoLetturaFile(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE)) });
       return false;
     }
     statZip.archivi++;
     if (prof > 1) statZip.annidati++;
+    progresso('estrazione', 15, 'Archivio letto: ' + f.nome + ' · ' + z.entries.length + ' voci');
     if ((z.fallite || []).length) {
       for (const errore of z.fallite) {
         statZip.falliti++;
@@ -6262,8 +6515,7 @@ async function analizzaCedente(tenant, opzioni) {
       }
       return false;
     }
-    let cacheDir = null;
-    if (!dati && buf.length >= ARCHIVIO_CACHE_MIN_BYTE) {
+    if (!suDisco && !dati && buf && buf.length >= ARCHIVIO_CACHE_MIN_BYTE) {
       cacheDir = path.join(os.tmpdir(), 'v6-archivi', String(tenant).replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + f.spedizioneId + '-' + f.fileId);
       try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (_) { cacheDir = null; }
     }
@@ -6274,7 +6526,9 @@ async function analizzaCedente(tenant, opzioni) {
         spedizioneId: f.spedizioneId, spedizioneNome: f.spedizioneNome, fileId: f.fileId,
         nome: f.nome + '/' + e.nome, sha256: e.sha256, entry: prefisso + e.nome
       };
-      if (cacheDir && e.dati) {
+      if (e.driveFileId) interno.driveFileId = String(e.driveFileId);
+      if (e.percorso) interno.cache = e.percorso;
+      else if (cacheDir && e.dati) {
         try {
           const percorso = path.join(cacheDir, String(interno.entry).replace(/[/\\]+/g, '__'));
           fs.writeFileSync(percorso, e.dati);
@@ -6282,7 +6536,14 @@ async function analizzaCedente(tenant, opzioni) {
         } catch (_) { /* la cache e' un'ottimizzazione: senza si riapre l'archivio */ }
       }
       if (ARCHIVI_RE.test(e.nome) && prof < ARCHIVI_PROF_MAX) {
-        const annidataOk = await estraiArchivio(interno, prof + 1, e.dati);
+        let datiAnnidati = e.dati;
+        if (!datiAnnidati && !e.percorso && e.driveFileId) datiAnnidati = await leggiDriveBuffer(e.driveFileId, ARCHIVIO_FILE_MAX_BYTE);
+        if (!datiAnnidati && !e.percorso) {
+          statZip.falliti++;
+          statZip.errori.push({ nome: interno.nome, error: 'File Drive non leggibile o oltre il limite di lettura' });
+          return false;
+        }
+        const annidataOk = await estraiArchivio(interno, prof + 1, datiAnnidati, e.percorso);
         if (!annidataOk) return false;
         continue;
       }
@@ -6330,6 +6591,7 @@ async function analizzaCedente(tenant, opzioni) {
     if (f.cache) {
       try { return fs.readFileSync(f.cache); } catch (_) { return null; }
     }
+    if (f.driveFileId) return leggiDriveBuffer(f.driveFileId, ARCHIVIO_FILE_MAX_BYTE);
     const buf = await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
     if (!buf) return null;
     if (!f.entry) return buf;
@@ -6353,7 +6615,7 @@ async function analizzaCedente(tenant, opzioni) {
       const ocr = await clientOcr.ocrDocumento(a.nome, buffer);
       if (!ocr.ok || !ocr.testo) { analisi.ocr.saltati++; analisi.ocr.esiti.push({ file: a.nome, esito: 'saltato', dettaglio: ocr.error || 'Testo non estratto', ocrProvider: ocr.provider || null, ocrFallback: ocr.fallback === true }); continue; }
       analisi.ocr.pagine = (analisi.ocr.pagine || 0) + (Number(ocr.pagine) || 0);
-      colTesto.push({ spedizioneId: a.spedizioneId, spedizioneNome: a.spedizioneNome, fileId: a.fileId, nome: a.nome, sha256: a.sha256, testo: ocr.testo, ocrProvider: ocr.provider, ocrFallback: ocr.fallback === true });
+      colTesto.push({ spedizioneId: a.spedizioneId, spedizioneNome: a.spedizioneNome, fileId: a.fileId, nome: a.nome, sha256: a.sha256, entry: a.entry || undefined, driveFileId: a.driveFileId || undefined, testo: ocr.testo, ocrProvider: ocr.provider, ocrFallback: ocr.fallback === true });
     }
     if (colTesto.length) {
       const seconda = creditiStore.proponiAnalisi(tenant, colTesto);
@@ -6407,7 +6669,7 @@ async function analizzaCedente(tenant, opzioni) {
           ocrErrore: dettaglio,
           ocrDaRevisionare: true
         };
-        const regErrore = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoErrore);
+        const regErrore = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoErrore, { entry: b.entry, driveFileId: b.driveFileId });
         if (regErrore.ok) salvaCrediti();
         analisi.verifiche.avvisi++;
         analisi.verifiche.esiti.push({
@@ -6421,7 +6683,7 @@ async function analizzaCedente(tenant, opzioni) {
         ocrFallback: ocr.fallback === true,
         ocrDaRevisionare: false
       });
-      const reg = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoV);
+      const reg = creditiStore.registraVerifica(tenant, b.spedizioneId, b.fileId, esitoV, { entry: b.entry, driveFileId: b.driveFileId });
       if (reg.ok) salvaCrediti();
       if (esitoV.esito === 'ok') analisi.verifiche.ok++;
       else analisi.verifiche.avvisi++;
@@ -8681,6 +8943,7 @@ function serveStatic(req, res) {
   if (urlPath === '/dashboardcrediti/pratiche') urlPath = '/dashboardcrediti-pratiche.html';
   if (urlPath === '/dashboardcrediti/coerenza') urlPath = '/dashboardcrediti-coerenza.html';
   if (urlPath === '/dashboardcrediti/disamine') urlPath = '/dashboardcrediti-disamine.html';
+  if (urlPath === '/dashboardcrediti/sviluppo') urlPath = '/dashboardcrediti-sviluppo.html';
   if (urlPath === '/dashboardcrediti/validazione') urlPath = '/dashboardcrediti-validazione.html';
   if (urlPath === '/dashboardcrediti/impostazioni') urlPath = '/dashboardcrediti-impostazioni.html';
   if (urlPath === '/verifica' || urlPath.startsWith('/verifica/')) urlPath = '/verifica.html';
@@ -9159,6 +9422,9 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/app/gestione/crediti-drive/cartella' && req.method === 'POST') {
     return handleGestioneDriveCartella(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
+  if (pathname === '/api/app/gestione/crediti-sviluppo' && req.method === 'GET') {
+    return handleCreditiSviluppo(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
   if (pathname === '/api/app/gestione/crediti-disamine' && ['GET', 'POST'].includes(req.method)) {
     return handleGestioneDisamine(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
@@ -9532,6 +9798,7 @@ function ricaricaDatiDopoMirror() {
   try { caricaArchivioFirmati(); } catch (err) { console.error('Ricarica archivio firmati fallita:', err && err.message ? err.message : err); }
   depositiStore.hydrate(persist.leggiJson('v6-sign-depositi.json') || []);
   spedizioniStore.hydrate(persist.leggiJson('v6-sign-spedizioni.json') || []);
+  try { spedizioniStore.ripristinaChunkMirror(persist.dataDir()); } catch (err) { console.error('Ripristino chunk spedizioni fallito:', err && err.message ? err.message : err); }
   creditiStore.hydrate(persist.leggiJson('v6-sign-crediti.json') || {});
   agentiFirmaStore.hydrate(persist.leggiJsonCifrato(SAAS_AGENTI_FILE, null) || []);
   driveCredenziali.idrata();

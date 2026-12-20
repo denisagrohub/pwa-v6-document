@@ -1126,6 +1126,17 @@ function assert(cond, msg) {
   }
   assert(jobDisamina && jobDisamina.stato === 'completata' && jobDisamina.avanzamento === 100,
     'crediti disamine: il job continua in background e completa la disamina');
+  const sviluppoSenzaToken = await req('GET', '/api/app/gestione/crediti-sviluppo');
+  assert(sviluppoSenzaToken.status === 401, 'crediti sviluppo: API log senza token -> 401');
+  const sviluppoAzienda = await req('GET', '/api/app/gestione/crediti-sviluppo', null, loginForma.json().token);
+  assert(sviluppoAzienda.status === 403, 'crediti sviluppo: API log riservata all’amministrazione V6');
+  const devJobLog = await req('GET', '/api/app/gestione/crediti-sviluppo?job=' + encodeURIComponent(jobDisamina.id), null, tok);
+  assert(devJobLog.status === 200 && devJobLog.json().job && Array.isArray(devJobLog.json().job.log)
+    && devJobLog.json().job.log.some((e) => e.tipo === 'completata'),
+  'crediti sviluppo: il dettaglio del job espone la timeline persistente');
+  const jobsOperative = await req('GET', '/api/app/gestione/crediti-disamine', null, tok);
+  assert(jobsOperative.status === 200 && jobsOperative.json().jobs.every((j) => !Object.prototype.hasOwnProperty.call(j, 'log')),
+    'crediti disamine: l’API operativa non espone i log pesanti');
   const validazioneLista = await req('GET', '/api/app/gestione/crediti-validazione?tenant=' + encodeURIComponent('email:cedente@e2e.it'), null, tok);
   const praticaValidazione = validazioneLista.status === 200 && validazioneLista.json().pratiche.find((p) => p.id === pratCed.json().pratica.id);
   assert(praticaValidazione && ['da_validare', 'da_integrare'].includes(praticaValidazione.flussoStato) && Array.isArray(praticaValidazione.pending),
@@ -1147,8 +1158,11 @@ function assert(cond, msg) {
     'crediti drive: lo stato non espone le credenziali');
   const pagDisamine = await req('GET', '/dashboardcrediti/disamine');
   const pagValidazione = await req('GET', '/dashboardcrediti/validazione');
+  const pagSviluppo = await req('GET', '/dashboardcrediti/sviluppo');
   assert(pagDisamine.status === 200 && pagDisamine.buf.toString().includes('Disamine in coda') && pagValidazione.status === 200 && pagValidazione.buf.toString().includes('Pratiche da validare'),
     'crediti console: le pagine Disamine e Validazione sono servite');
+  assert(pagSviluppo.status === 200 && pagSviluppo.buf.toString().includes('sviluppo-job') && pagSviluppo.buf.toString().includes('sviluppo-log'),
+    'crediti console: la pagina Sviluppatore V6crediti espone selettore e log delle disamine');
 
   const pratCedElim = await req('DELETE', '/api/app/gestione/crediti/' + pratCed.json().pratica.id, null, tok);
   assert(pratCedElim.status === 200, 'crediti console: pulizia pratica di prova');
@@ -1278,6 +1292,30 @@ function assert(cond, msg) {
     'crediti archivi: il RAR fallito non viene marcato come estratto e può essere riproviato');
   const spedRarErrElim = await req('DELETE', '/api/app/gestione/spedizioni/' + spedRarErrId, null, tok);
   assert(spedRarErrElim.status === 200, 'crediti archivi: pulizia Dataroom RAR corrotto');
+
+  const spedManifesto = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'dataroom-senza-conservazione-sintetico', conservazione: false, tenant: 'email:cedente@e2e.it' }, tok);
+  assert(spedManifesto.status === 200 && spedManifesto.json().ok, 'crediti archivi: Dataroom manifesto sintetico');
+  const spedManifestoId = spedManifesto.json().spedizione.id;
+  const manifestoFile = await req('POST', '/api/app/gestione/spedizioni/' + spedManifestoId + '/files',
+    { nome: 'manifesto-sintetico.rar', dimensione: corpoRarErr.length }, tok);
+  const manifestoChunk = await spedRaw('/api/app/gestione/spedizioni/' + spedManifestoId + '/files/' + manifestoFile.json().file.id + '/0', corpoRarErr, tok);
+  assert(manifestoChunk.status === 200 && manifestoChunk.json().ok, 'crediti archivi: file manifesto synthetic accettato');
+  const manifestoChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedManifestoId + '/chiudi?asincrono=1', {}, tok);
+  assert(manifestoChiudi.status === 202 && manifestoChiudi.json().job, 'crediti archivi: dataroom manifesto avvia il job');
+  let jobManifesto = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const dettaglio = await req('GET', '/api/app/gestione/crediti-disamine/' + manifestoChiudi.json().job.id, null, tok);
+    if (dettaglio.status === 200 && ['completata', 'errore'].includes(dettaglio.json().job.stato)) { jobManifesto = dettaglio.json().job; break; }
+  }
+  assert(jobManifesto && jobManifesto.stato === 'errore' && /Conservazione mancante/.test(jobManifesto.error || ''),
+    'crediti archivi: la mancanza di conservazione è distinta dagli altri errori');
+  const devManifesto = await req('GET', '/api/app/gestione/crediti-sviluppo?job=' + encodeURIComponent(manifestoChiudi.json().job.id), null, tok);
+  assert(devManifesto.status === 200 && devManifesto.json().job && devManifesto.json().job.log.some((e) => /Conservazione mancante/.test(e.dettaglio || '')),
+    'crediti sviluppo: il log V6crediti mostra la causa della mancanza di conservazione');
+  const spedManifestoElim = await req('DELETE', '/api/app/gestione/spedizioni/' + spedManifestoId, null, tok);
+  assert(spedManifestoElim.status === 200, 'crediti archivi: pulizia Dataroom manifesto');
 
   /* Impostazioni OCR dalla console V6crediti: chiave salvata e mai restituita,
    * precedenza sulla variabile d'ambiente, contatore di pagine processate. */
