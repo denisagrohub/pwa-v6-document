@@ -89,11 +89,39 @@
     }).join('');
     $('lista-job').querySelectorAll('[data-job]').forEach(function (b) { b.addEventListener('click', function () { apri(b.getAttribute('data-job')); }); });
   }
+  function renderRisultato(job) {
+    var a = job && job.risultato && job.risultato.analisi;
+    if (!a) return '';
+    var associazioni = a.associazioni || [], kyc = a.kyc || [], ambigui = a.ambigui || [], zip = a.zip || {};
+    function metrica(titolo, valore, dettaglio) {
+      return '<div class="dashboard-stato-card" data-tono="neutro"><span>' + esc(titolo) + '</span><strong>' + esc(valore) + '</strong><small>' + esc(dettaglio || '') + '</small></div>';
+    }
+    function documento(file, destinazione) {
+      return '<div class="file-validazione"><strong>' + esc(file.file || file.nome || file.fileId) + '</strong><span class="sub">' + esc(destinazione || '') + '</span></div>';
+    }
+    var html = '<div class="dashboard-stato-grid">' +
+      metrica('File considerati', a.filesConsiderati || 0, 'su ' + (a.filesTotali || 0)) +
+      metrica('Associazioni', associazioni.length, 'pratica e checklist') +
+      metrica('KYC', kyc.length, 'scheda cedente') +
+      metrica('Da revisione', ambigui.length, 'da classificare o OCR') +
+      metrica('Archivi letti', zip.archivi || 0, 'file interni ' + (zip.fileInterni || 0)) +
+      metrica('Archivi con ambigui', a.archiviConAmbigui || 0, 'verranno riletti') + '</div>';
+    if (associazioni.length) html += '<h3>Documenti associati</h3>' + associazioni.map(function (x) { return documento(x, (x.pratica || '') + ' · ' + x.voce); }).join('');
+    if (kyc.length) html += '<h3>Documenti KYC</h3>' + kyc.map(function (x) { return documento(x, x.voce); }).join('');
+    if (ambigui.length) {
+      html += '<h3>Documenti da revisione</h3><p class="avviso">Questi file non sono stati collocati automaticamente: controlla il motivo e completa la classificazione.</p>' +
+        ambigui.map(function (x) { return documento(x, x.motivo || 'Da classificare'); }).join('');
+    }
+    if (zip.errori && zip.errori.length) html += '<h3>Errori degli archivi</h3>' + zip.errori.map(function (x) { return documento(x, x.error || 'Errore di estrazione'); }).join('');
+    if (!associazioni.length && !kyc.length && !ambigui.length) html += '<p class="avviso">Nessun documento nuovo nel risultato. Se il dataroom contiene file, chiudilo e avvia una rianalisi completa.</p>';
+    if (associazioni.length || kyc.length) html += '<p><a class="btn ghost" href="/dashboardcrediti/validazione">Apri i documenti nella validazione</a></p>';
+    return html;
+  }
   function renderDettaglio() {
     if (!selected) { $('dettaglio-sezione').hidden = true; return; }
     $('dettaglio-sezione').hidden = false;
     $('dettaglio-titolo').textContent = 'Job ' + selected.id.slice(0, 10) + ' · ' + selected.stato;
-    $('dettaglio-corpo').innerHTML = '<p><progress max="100" value="' + esc(selected.avanzamento || 0) + '"></progress> <strong>' + esc(selected.avanzamento || 0) + '%</strong></p><p class="dettaglio">' + esc(selected.error || selected.dettaglio || '') + '</p><ol>' + (selected.passi || []).map(function (p) { return '<li>' + esc(p.etichetta) + ' — ' + esc(p.stato) + '</li>'; }).join('') + '</ol><p class="dettaglio">Creato ' + esc(fmt(selected.createdAt)) + ' · aggiornato ' + esc(fmt(selected.aggiornataAt)) + '</p>';
+    $('dettaglio-corpo').innerHTML = '<p><progress max="100" value="' + esc(selected.avanzamento || 0) + '"></progress> <strong>' + esc(selected.avanzamento || 0) + '%</strong></p><p class="dettaglio">' + esc(selected.error || selected.dettaglio || '') + '</p><ol>' + (selected.passi || []).map(function (p) { return '<li>' + esc(p.etichetta) + ' — ' + esc(p.stato) + '</li>'; }).join('') + '</ol>' + renderRisultato(selected) + '<p class="dettaglio">Creato ' + esc(fmt(selected.createdAt)) + ' · aggiornato ' + esc(fmt(selected.aggiornataAt)) + '</p>';
   }
   async function apri(id) {
     var d = await get('/api/app/gestione/crediti-disamine/' + encodeURIComponent(id)); selected = d.job; renderDettaglio(); programma();

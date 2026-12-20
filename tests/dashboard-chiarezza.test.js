@@ -40,4 +40,5 @@ module.exports = function dashboardChiarezzaTests(ok) {
   ok(pratiche.includes('await chiudiDataroom();') && pratiche.includes('/chiudi?asincrono=1'), 'dashboard: import cartella mantiene la catena automatica di chiusura e disamina');
   ok(!pratiche.includes('Disamina avviata dopo'), 'dashboard: nessun esito di disamina dato per certo senza il job');
   ok(pratiche.includes("job.stato === 'errore' && job.error") && disamine.includes('j.error || j.dettaglio'), 'dashboard: gli errori di estrazione sono visibili nel job e nel dataroom');
+  ok(disamine.includes('renderRisultato') && disamine.includes('Documenti da revisione') && disamine.includes('archiviConAmbigui'), 'dashboard: il dettaglio del job mostra documenti, ambigui e archivi da rileggere');
 };

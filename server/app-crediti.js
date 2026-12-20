@@ -3195,6 +3195,12 @@ function logoV6creditiBuf() {
     const baseGiaUsato = new Set();
     for (const f of elenco) {
       if (!f.fileId) continue;
+      let associato = false;
+      let giaRappresentato = false;
+      const ambigua = (motivo) => risultato.ambigui.push({
+        nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId,
+        entry: f.entry || undefined, driveFileId: f.driveFileId || undefined, sha256: f.sha256 || undefined, motivo
+      });
       /* Gemello firmato: «contratto.pdf.p7m» si analizza come «contratto.pdf».
        * Con il testo (OCR) il CONTENUTO decide prima del nome: le cartelle
        * dell'archivio («Cessione cedente/...») possono far matchare parole
@@ -3212,7 +3218,7 @@ function logoV6creditiBuf() {
         || analizzaNome(segmenti[segmenti.length - 1])
         || analizzaNome(senzaRadice)
         || analizzaNome(f.nome);
-      if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined, driveFileId: f.driveFileId || undefined }); continue; }
+      if (!pat) { ambigua('Nome non riconosciuto'); continue; }
       const gemelloDi = nomeBase !== f.nome ? nomeBase : null;
       if (gemelloDi && baseGiaUsato.has(normaNome(gemelloDi))) continue;
       for (const codice of pat.kyc) {
@@ -3222,9 +3228,11 @@ function logoV6creditiBuf() {
         if ((voce.files || []).some((x) => x.sha256 && x.sha256 === f.sha256) || shaGiaVista(codice, f.sha256)) continue;
         if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
+        if (prima) giaRappresentato = true;
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256, driveFileId: f.driveFileId } });
         if (esito.ok && !prima) {
+          associato = true;
           risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined, driveFileId: f.driveFileId || undefined });
           segnaSha(codice, f.sha256);
           baseGiaUsato.add(normaNome(nomeBase));
@@ -3244,15 +3252,18 @@ function logoV6creditiBuf() {
         if ((voce.files || []).some((x) => x.sha256 && x.sha256 === f.sha256) || shaGiaVista(codice, f.sha256)) continue;
         if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
+        if (prima) giaRappresentato = true;
         if ((voce.files || []).length && !item.multipla) continue;
         const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256, driveFileId: f.driveFileId });
         if (esito.ok && !prima) {
+          associato = true;
           risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined, driveFileId: f.driveFileId || undefined });
           segnaSha(codice, f.sha256);
           baseGiaUsato.add(normaNome(nomeBase));
           break;
         }
       }
+      if (!associato && !giaRappresentato) ambigua('Nessuna pratica o voce disponibile');
     }
     return { ok: true, analisi: risultato };
   }
