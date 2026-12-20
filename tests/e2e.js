@@ -1293,6 +1293,40 @@ function assert(cond, msg) {
   const spedRarErrElim = await req('DELETE', '/api/app/gestione/spedizioni/' + spedRarErrId, null, tok);
   assert(spedRarErrElim.status === 200, 'crediti archivi: pulizia Dataroom RAR corrotto');
 
+  const tenantAmb = 'email:senza-pratica@e2e.it';
+  const spedAmb = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'archivio-con-ambigui-sintetico', conservazione: true, tenant: tenantAmb }, tok);
+  assert(spedAmb.status === 200 && spedAmb.json().ok, 'crediti archivi: dataroom per il test degli ambigui');
+  const spedAmbId = spedAmb.json().spedizione.id;
+  const rarAmb = creaRarE2e([{ nome: 'foto-cantiere.jpg.p7m', dati: Buffer.from('synthetic ambiguous file') }]);
+  const fileAmb = await req('POST', '/api/app/gestione/spedizioni/' + spedAmbId + '/files',
+    { nome: 'ambigui.rar', dimensione: rarAmb.length }, tok);
+  assert(fileAmb.status === 200, 'crediti archivi: registrazione RAR con ambigui');
+  const chunkAmb = await spedRaw('/api/app/gestione/spedizioni/' + spedAmbId + '/files/' + fileAmb.json().file.id + '/0', rarAmb, tok);
+  assert(chunkAmb.status === 200, 'crediti archivi: chunk RAR con ambigui');
+  const chiudiAmb = await req('POST', '/api/app/gestione/spedizioni/' + spedAmbId + '/chiudi?asincrono=1', {}, tok);
+  assert(chiudiAmb.status === 202 && chiudiAmb.json().job, 'crediti archivi: job per archivio con ambigui');
+  let jobAmb = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const dettaglio = await req('GET', '/api/app/gestione/crediti-disamine/' + chiudiAmb.json().job.id, null, tok);
+    if (dettaglio.status === 200 && ['completata', 'errore'].includes(dettaglio.json().job.stato)) { jobAmb = dettaglio.json().job; break; }
+  }
+  assert(jobAmb && jobAmb.stato === 'completata', 'crediti archivi: il job con ambigui termina: ' + JSON.stringify(jobAmb));
+  assert(jobAmb.risultato.analisi.archiviConAmbigui >= 1 && jobAmb.risultato.analisi.archiviSegnati === 0,
+    'crediti archivi: un archivio con ambigui non viene marcato come già lavorato');
+  const secondoAmb = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: tenantAmb, asincrono: true }, tok);
+  assert(secondoAmb.status === 202 && secondoAmb.json().job, 'crediti archivi: seconda passata per archivio con ambigui');
+  let jobAmb2 = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const dettaglio = await req('GET', '/api/app/gestione/crediti-disamine/' + secondoAmb.json().job.id, null, tok);
+    if (dettaglio.status === 200 && ['completata', 'errore'].includes(dettaglio.json().job.stato)) { jobAmb2 = dettaglio.json().job; break; }
+  }
+  assert(jobAmb2 && jobAmb2.stato === 'completata' && jobAmb2.risultato.analisi.zip && jobAmb2.risultato.analisi.zip.archivi >= 1,
+    'crediti archivi: la passata successiva rilegge davvero l’archivio con ambigui');
+  await req('DELETE', '/api/app/gestione/spedizioni/' + spedAmbId, null, tok);
+
   const spedManifesto = await req('POST', '/api/app/gestione/spedizioni',
     { nome: 'dataroom-senza-conservazione-sintetico', conservazione: false, tenant: 'email:cedente@e2e.it' }, tok);
   assert(spedManifesto.status === 200 && spedManifesto.json().ok, 'crediti archivi: Dataroom manifesto sintetico');

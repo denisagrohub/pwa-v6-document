@@ -3406,6 +3406,11 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   const an2 = storeCr.proponiAnalisi('t1', fileAnalisi);
   ok(an2.ok && an2.analisi.associazioni.length === 0 && an2.analisi.kyc.length === 0 && an2.analisi.ambigui.length === 1,
     'crediti analisi: seconda passata idempotente (nessuna doppia associazione)');
+  const senzaDestinazione = creditiMod.createCreditiStore().proponiAnalisi('t-senza-destinazione', [
+    { spedizioneId: 'sp-sintetica', fileId: 'f-sintetica', nome: 'Visura post intervento.pdf' }
+  ]);
+  ok(senzaDestinazione.ok && senzaDestinazione.analisi.ambigui.some((a) => a.fileId === 'f-sintetica' && a.motivo === 'Nessuna pratica o voce disponibile'),
+    'crediti analisi: un file riconosciuto senza destinazione resta visibile tra gli ambigui');
   ok(!storeCr.proponiAnalisi('', fileAnalisi).ok, 'crediti analisi: analisi senza tenant rifiutata');
 
   /* Instradamento per cantiere: nello stesso cedente ogni pratica e' un

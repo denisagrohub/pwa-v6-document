@@ -6444,7 +6444,7 @@ async function analizzaCedente(tenant, opzioni) {
   });
   const files = [];
   let archiviNuovi = 0;
-  const archiviEstrattiOk = new Set();
+  const archiviEstrattiOk = new Map();
   const estraiArchivio = async (f, prof, dati, percorsoInterno) => {
     progresso('estrazione', 5, 'Lettura archivio: ' + f.nome);
     let vociLettura = 0;
@@ -6510,6 +6510,12 @@ async function analizzaCedente(tenant, opzioni) {
       statZip.errori.push({ nome: f.nome, error: z && z.error ? z.error : (lettura.error || motivoLetturaFile(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE)) });
       return false;
     }
+    if (!Array.isArray(z.entries) || !z.entries.length) {
+      files.push(f);
+      statZip.falliti++;
+      statZip.errori.push({ nome: f.nome, error: 'Archivio vuoto o senza file leggibili' });
+      return false;
+    }
     statZip.archivi++;
     if (prof > 1) statZip.annidati++;
     progresso('estrazione', 15, 'Archivio letto: ' + f.nome + ' · ' + z.entries.length + ' voci');
@@ -6555,7 +6561,7 @@ async function analizzaCedente(tenant, opzioni) {
       files.push(interno);
     }
     statZip.fileInterni += z.entries.length;
-    if (f.sha256) archiviEstrattiOk.add(f.sha256);
+    if (f.sha256) archiviEstrattiOk.set(f.sha256, { spedizioneId: f.spedizioneId, fileId: f.fileId });
     return true;
   };
   for (const f of filesBase) {
@@ -6745,7 +6751,14 @@ async function analizzaCedente(tenant, opzioni) {
     progresso('report', 85 + Math.round(((i + 1) / Math.max(1, praticheReport.length)) * 10), 'Report ' + (i + 1) + ' su ' + praticheReport.length);
   }
   progresso('consegna', 100, 'Pratiche e report aggiornati');
-  for (const sha of archiviEstrattiOk) if (creditiStore.segnaArchivioEstratto(tenant, sha)) archiviNuovi++;
+  const ambiguiArchivi = new Set((analisi.ambigui || []).map((a) => String(a.spedizioneId || '') + '|' + String(a.fileId || '')));
+  let archiviConAmbigui = 0;
+  for (const [sha, archivio] of archiviEstrattiOk) {
+    const chiave = String(archivio.spedizioneId || '') + '|' + String(archivio.fileId || '');
+    if (ambiguiArchivi.has(chiave)) { archiviConAmbigui++; continue; }
+    if (creditiStore.segnaArchivioEstratto(tenant, sha)) archiviNuovi++;
+  }
+  analisi.archiviConAmbigui = archiviConAmbigui;
   analisi.archiviSegnati = archiviNuovi;
   if (archiviNuovi) salvaCrediti();
   return { ok: true, analisi };
