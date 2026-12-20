@@ -43,7 +43,11 @@ function generaCid(now) {
 }
 
 function pulisciNome(nome) {
-  return String(nome || 'documento.bin').replace(/[\x00-\x1F\x7F]/g, '_').trim().slice(0, NOME_MAX) || 'documento.bin';
+  const testo = Array.from(String(nome || 'documento.bin')).map((c) => {
+    const code = c.charCodeAt(0);
+    return code <= 31 || code === 127 ? '_' : c;
+  }).join('');
+  return testo.trim().slice(0, NOME_MAX) || 'documento.bin';
 }
 
 function erroreTesto(err) {
@@ -67,7 +71,7 @@ async function leggiBufferLimitato(response, limite) {
       parti.push(Buffer.from(passo.value));
     }
   } catch (err) {
-    try { await lettore.cancel(); } catch (_) {}
+    try { await lettore.cancel(); } catch (_) { void 0; }
     throw err;
   }
   return Buffer.concat(parti, totale);
@@ -244,7 +248,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     const rec = mio(spedId, tenant);
     if (!rec) return;
     rec.files = rec.files.filter((f) => f.id !== fileId);
-    try { fs.rmSync(path.join(dir(spedId), fileId), { recursive: true, force: true }); } catch (_) {}
+    try { fs.rmSync(path.join(dir(spedId), fileId), { recursive: true, force: true }); } catch (_) { void 0; }
   }
 
   function registraBuffer(spedId, tenant, { nome, bytes, driveFileId }) {
@@ -670,7 +674,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
         risultato.importati.push({ fileId: file.id, nome: file.nome, dimensione: totale, driveFileId: file.driveFileId });
       } catch (err) {
         if (lettore) {
-          try { await lettore.cancel(); } catch (_) {}
+          try { await lettore.cancel(); } catch (_) { void 0; }
         }
         annullaFile(spedId, file.id, tenant);
         risultato.errori.push({ nome, error: erroreTesto(err) });

@@ -310,7 +310,7 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
       try {
         response = await faiFetch(url, { headers, signal: controller.signal, redirect: 'manual' });
       } catch (err) {
-        throw new Error(erroreGoogle(err));
+        throw new Error(erroreGoogle(err), { cause: err });
       } finally {
         clearTimeout(timer);
       }
@@ -318,10 +318,10 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
         const location = response.headers && typeof response.headers.get === 'function' ? response.headers.get('location') : null;
         if (location) {
           let next;
-          try { next = new URL(location, url); } catch (_) { throw new Error('Redirect Drive non valido'); }
+          try { next = new URL(location, url); } catch (err) { throw new Error('Redirect Drive non valido', { cause: err }); }
           if (next.protocol !== 'https:' || !hostDriveAmmesso(next.hostname, apiHost)) throw new Error('Redirect Drive non ammesso');
           if (response.body && typeof response.body.cancel === 'function') {
-            try { await response.body.cancel(); } catch (_) {}
+            try { await response.body.cancel(); } catch (_) { void 0; }
           }
           url = next.toString();
           continue;
@@ -332,7 +332,7 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
         try {
           const data = JSON.parse(await response.text());
           detail = data && data.error && data.error.message || detail;
-        } catch (_) {}
+        } catch (_) { void 0; }
         const err = new Error(String(detail).slice(0, 300));
         err.status = response.status;
         throw err;
