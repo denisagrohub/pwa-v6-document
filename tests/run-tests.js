@@ -5031,14 +5031,19 @@ const mirrorAsync = (async () => {
   /* Finto bucket Supabase Storage: le tre API REST usate dal mirror
    * (lista, oggetti con upsert, cancellazione). */
   const oggetti = new Map();
+  const offsetRichiesti = [];
   const srv = http.createServer((req, res) => {
     const pezzi = [];
     req.on('data', (c) => pezzi.push(c));
     req.on('end', () => {
       const buf = Buffer.concat(pezzi);
       if (req.method === 'POST' && req.url === '/storage/v1/object/list/mirrortest') {
+        const params = JSON.parse(buf.toString('utf8') || '{}');
+        const offset = Number(params.offset) || 0;
+        const limit = Number(params.limit) || 1000;
+        offsetRichiesti.push(offset);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify([...oggetti.keys()].map((name) => ({ name }))));
+        return res.end(JSON.stringify([...oggetti.keys()].map((name) => ({ name })).slice(offset, offset + limit)));
       }
       const m = /^\/storage\/v1\/object\/mirrortest\/([a-zA-Z0-9._-]+)$/.exec(req.url);
       if (req.method === 'POST' && m) { oggetti.set(m[1], buf); res.writeHead(200); return res.end('"OK"'); }
@@ -5063,12 +5068,82 @@ const mirrorAsync = (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-mirror-'));
   process.env.V6_DATA_DIR = dir;
 
+  const persistenzaMod = require('../server/app-persistence.js');
+  let ricarica = 0;
+  const senzaMirror = await persistenzaMod.preparaPersistenza({
+    mirror: { attivo: () => false },
+    persist: {},
+    dopoIdratazione: () => { ricarica += 1; }
+  });
+  ok(senzaMirror.ok && ricarica === 1, 'persistenza: senza mirror la ricarica avviene subito');
+  let completaIdratazione;
+  const mirrorLento = {
+    attivo: () => true,
+    idrata: () => new Promise((resolve) => {
+      completaIdratazione = () => resolve({ errori: 0, scartati: 0, elencati: 1, scaricati: 1, presenti: 0, motivi: [] });
+    })
+  };
+  let avvioCompletato = false;
+  const avvioLento = persistenzaMod.preparaPersistenza({
+    mirror: mirrorLento,
+    persist: { dataDir: () => dir },
+    dopoIdratazione: () => { ricarica += 1; }
+  }).then((esito) => { avvioCompletato = true; return esito; });
+  await new Promise((resolve) => setImmediate(resolve));
+  ok(!avvioCompletato && ricarica === 1, 'persistenza: l\'avvio attende il mirror completo');
+  completaIdratazione();
+  const esitoLento = await avvioLento;
+  ok(esitoLento.ok && ricarica === 2, 'persistenza: la ricarica segue l\'idratazione completata');
+  let ricaricaConErrori = 0;
+  const esitoConErrori = await persistenzaMod.preparaPersistenza({
+    mirror: { attivo: () => true, idrata: async () => ({ errori: 0, scartati: 1 }) },
+    persist: { dataDir: () => dir },
+    dopoIdratazione: () => { ricaricaConErrori += 1; }
+  });
+  ok(!esitoConErrori.ok && ricaricaConErrori === 0, 'persistenza: file scartati bloccano l\'avvio invece di caricare dati parziali');
+  const serverFonte = fs.readFileSync(path.join(ROOT, 'server', 'server.js'), 'utf8');
+  const reloadInizio = serverFonte.indexOf('function ricaricaDatiDopoMirror()');
+  const reloadFine = serverFonte.indexOf('/* Durabilita', reloadInizio);
+  const reloadFonte = serverFonte.slice(reloadInizio, reloadFine);
+  ok(['spedizioniStore.hydrate', 'creditiStore.hydrate', 'disamineManager.idrata', 'driveCredenziali.idrata', 'agentiFirmaStore.hydrate'].every((chiave) => reloadFonte.includes(chiave)),
+    'persistenza: dopo il mirror vengono reloadati spedizioni, crediti, disamine, Drive e agenti');
+  const ordineArresto = [];
+  const esitoArresto = await persistenzaMod.arrestaServer({
+    server: { close: (callback) => { ordineArresto.push('close'); callback(); }, closeAllConnections: () => ordineArresto.push('closeAll') },
+    mirror: { attesa: async () => { ordineArresto.push('attesa'); } }
+  });
+  ok(esitoArresto === 0 && ordineArresto.join(',') === 'close,attesa,closeAll', 'persistenza: l\'arresto attende gli upload del mirror');
+  let chiusoConErrore = false;
+  const esitoErroreArresto = await persistenzaMod.arrestaServer({
+    server: { close: (callback) => callback(), closeAllConnections: () => { chiusoConErrore = true; } },
+    mirror: { attesa: async () => { throw new Error('upload fallito'); } }
+  });
+  ok(esitoErroreArresto === 1 && chiusoConErrore, 'persistenza: un errore di upload non blocca la chiusura');
+  let chiusoConEsitoFalso = false;
+  const esitoUploadFalso = await persistenzaMod.arrestaServer({
+    server: { close: (callback) => callback(), closeAllConnections: () => { chiusoConEsitoFalso = true; } },
+    mirror: { attesa: async () => ({ ok: false, errori: [{ nome: 'file', errore: 'fallito' }] }) }
+  });
+  ok(esitoUploadFalso === 1 && chiusoConEsitoFalso, 'persistenza: un upload fallito rende l\'arresto non riuscito');
+
   persist.salvaJsonAtomico('v6-test-mirror.json', { ciao: 'mondo' });
   ok(persist.salvaJsonCifrato('v6-test-cifrato.json', { segreto: true }), 'mirror: scrittura cifrata riuscita con chiave di test');
   await mirror.attesa();
   ok(oggetti.get('v6-test-mirror.json') && oggetti.get('v6-test-mirror.json').toString() === JSON.stringify({ ciao: 'mondo' }), 'mirror: il JSON scritto arriva sul bucket byte per byte');
   ok(oggetti.has('v6-test-cifrato.json'), 'mirror: il file cifrato arriva sul bucket');
   ok(!oggetti.get('v6-test-cifrato.json').toString('utf8').includes('segreto'), 'mirror: il contenuto sensibile non viaggia in chiaro sul bucket');
+
+  const percorsoFallback = path.join(dir, 'v6-test-local-failure.json');
+  fs.mkdirSync(percorsoFallback);
+  const scritturaLocaleFallita = persist.salvaJsonAtomico('v6-test-local-failure.json', { riuso: true });
+  const esitoFallbackMirror = await mirror.attesa();
+  ok(scritturaLocaleFallita === false && esitoFallbackMirror.ok
+    && oggetti.get('v6-test-local-failure.json').toString() === JSON.stringify({ riuso: true }),
+  'persist: un rename locale fallito viene comunque tentato sul mirror');
+  for (const nome of [...oggetti.keys()]) {
+    if (nome === 'v6-test-local-failure.json' || nome.startsWith('v6ver-v6-test-local-failure.json.')) oggetti.delete(nome);
+  }
+  fs.rmSync(percorsoFallback, { recursive: true, force: true });
 
   /* Simulo il redeploy Render: directory dati distrutta, il server riparte
    * vuoto e l'idratazione ricostruisce tutto dal bucket. */
@@ -5097,7 +5172,13 @@ const mirrorAsync = (async () => {
   process.env.V6_MIRROR_URL = 'http://127.0.0.1:' + portaMorta;
   const esitoMorto = await mirror.idrata(fs.mkdtempSync(path.join(os.tmpdir(), 'v6-mirror-morto-')));
   ok(esitoMorto.errori === 1 && esitoMorto.motivi.length >= 1, 'mirror: idratazione su bucket irraggiungibile conta 1 errore con motivo');
+  const scritturaRetry = persist.salvaJsonAtomico('v6-test-retry.json', { riuso: true });
+  const esitoRetryFallito = await mirror.attesa();
   process.env.V6_MIRROR_URL = urlBuona;
+  const esitoRetry = await mirror.attesa();
+  ok(scritturaRetry && esitoRetryFallito.ok === false && esitoRetry.ok === true
+    && oggetti.get('v6-test-retry.json').toString() === JSON.stringify({ riuso: true }),
+  'mirror: un upload fallito viene ritentato e recuperato');
 
   /* ---------- Versioni anti-corruzione, snapshot, integrita' ---------- */
   const backupMod = require('../server/store-backup.js');
@@ -5141,6 +5222,15 @@ const mirrorAsync = (async () => {
     'backup: un blob cifrato illeggibile viene scartato');
   ok(esitoRip.scartati === 2, 'backup: l\u2019idratazione conta i file scartati');
   fs.rmSync(dirRipristino, { recursive: true, force: true });
+  oggetti.delete('v6-corrotto.json');
+  oggetti.delete('v6-cifrato-rotto.json');
+  for (let i = 0; i < 1001; i++) oggetti.set('v6ver-paging-' + i, Buffer.from('x'));
+  oggetti.set('v6-test-paging.txt', Buffer.from('ok'));
+  const dirPaging = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-mirror-paging-'));
+  const esitoPaging = await mirror.idrata(dirPaging);
+  ok(esitoPaging.errori === 0 && offsetRichiesti.includes(1000) && fs.existsSync(path.join(dirPaging, 'v6-test-paging.txt')),
+    'mirror: l\'idratazione segue la paginazione oltre 1000 oggetti');
+  fs.rmSync(dirPaging, { recursive: true, force: true });
 
   const rp = mirror.riepilogo();
   ok(rp.attivo === true && typeof rp.uploadOk === 'number' && rp.versioni === true && 'erroriUltimaOra' in rp,
@@ -5451,8 +5541,11 @@ const flussoNuovoAsync = (async () => {
     rimuovi: () => { blob = null; return true; }
   };
   const credenziali = driveMod.createDriveCredentialsStore({ persist: fakePersist, env: {} });
+  const nonRicaricato = driveMod.createDriveCredentialsStore({ persist: fakePersist, env: {} });
   const salvataggio = credenziali.aggiorna({ clientId: 'client-test', clientSecret: 'secret-test', refreshToken: 'refresh-test' });
   ok(salvataggio.ok && blob && !blob.toString('latin1').includes('refresh-test'), 'drive: credenziali cifrate a riposo');
+  nonRicaricato.idrata();
+  ok(nonRicaricato.valori().refreshToken === 'refresh-test', 'drive: idrata ricarica le credenziali dopo il mirror');
   const lette = driveMod.createDriveCredentialsStore({ persist: fakePersist, env: {} });
   ok(lette.valori().refreshToken === 'refresh-test' && !JSON.stringify(lette.stato()).includes('refresh-test'), 'drive: lettura cifrata senza esporre i secret');
   if (vecchioSecret === undefined) delete process.env.APP_TOKEN_SECRET; else process.env.APP_TOKEN_SECRET = vecchioSecret;

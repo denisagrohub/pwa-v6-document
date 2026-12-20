@@ -75,15 +75,9 @@ function leggiJsonConFallback(nome, fallbackPath) {
 
 function salvaJsonAtomico(nome, obj) {
   try {
-    const dest = percorso(nome);
-    const tmp = dest + '.tmp-' + process.pid;
-    const buf = Buffer.from(JSON.stringify(obj), 'utf8');
-    fs.writeFileSync(tmp, buf);
-    fs.renameSync(tmp, dest);
-    mirror.specchia(nome, buf);
-    return true;
+    return salvaBufferAtomico(nome, Buffer.from(JSON.stringify(obj), 'utf8'));
   } catch (err) {
-    console.error('Scrittura locale fallita (' + nome + '):', err && err.message ? err.message : err);
+    console.error('Serializzazione JSON fallita (' + nome + '):', err && err.message ? err.message : err);
     return false;
   }
 }
@@ -107,12 +101,13 @@ function salvaBufferAtomico(nome, buf) {
     const tmp = dest + '.tmp-' + process.pid;
     fs.writeFileSync(tmp, buf);
     fs.renameSync(tmp, dest);
-    mirror.specchia(nome, buf);
-    return true;
   } catch (err) {
     console.error('Scrittura locale fallita (' + nome + '):', err && err.message ? err.message : err);
+    mirror.specchia(nome, buf);
     return false;
   }
+  mirror.specchia(nome, buf);
+  return true;
 }
 
 /* Varianti cifrate (AES-256-GCM): per i documenti (PDF), le envelope (link
