@@ -38,6 +38,7 @@ const pdfpool = require('./app-pdfpool.js');
 const VERSIONE_SERVIZIO = require('./package.json').version;
 const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
+const persistenzaAvvio = require('./app-persistence.js');
 const mirror = require('./store-mirror.js');
 const backupMod = require('./store-backup.js');
 
@@ -6431,8 +6432,6 @@ disamineManager = disamineMod.createDisamineManager({
     onProgresso
   })
 });
-disamineManager.idrata(persist.leggiJson(disamineMod.FILE) || []);
-
 async function handleGestioneCreditoReport(req, res, id) {
   if (!accessOk(req, res)) return;
   const t = tenantSpedizioni(req);
@@ -9467,6 +9466,12 @@ function ricaricaDatiDopoMirror() {
   caricaMappaParti();
   try { caricaArchivioFirmati(); } catch (err) { console.error('Ricarica archivio firmati fallita:', err && err.message ? err.message : err); }
   depositiStore.hydrate(persist.leggiJson('v6-sign-depositi.json') || []);
+  spedizioniStore.hydrate(persist.leggiJson('v6-sign-spedizioni.json') || []);
+  creditiStore.hydrate(persist.leggiJson('v6-sign-crediti.json') || {});
+  agentiFirmaStore.hydrate(persist.leggiJsonCifrato(SAAS_AGENTI_FILE, null) || []);
+  driveCredenziali.idrata();
+  driveClientCache = null;
+  driveClientFingerprint = '';
   professionistiStore.hydrate(persist.leggiJson('v6-sign-professionisti.json') || []);
   richiesteRevisione.hydrate(persist.leggiJson('v6-sign-richieste-revisione.json') || []);
   caricaModelli();
@@ -9478,31 +9483,32 @@ function ricaricaDatiDopoMirror() {
   let totp = persist.leggiJsonCifrato(TOTP_UTENTI_FILE, null);
   if (totp && typeof totp === 'object') totpUtenti = totp;
   try { attendSrv.ricaricaDati(); } catch (err) { console.error('Ricarica dati Attend fallita:', err && err.message ? err.message : err); }
+  disamineManager.idrata(persist.leggiJson(disamineMod.FILE) || []);
   console.log('Dati ricaricati dopo mirror: ' + saasRegistrazioni.list().length + ' registrazioni Sign, ' + attendSrv.partnerLista().length + ' partner Attend, ' + signedStore.sizes().docs + ' documenti firmati, ' + modelStore.list().length + ' modelli');
 }
 
-/* Durabilita': prima di accettare richieste idratiamo i dati dal mirror
- * Supabase (se configurato con V6_MIRROR_URL/V6_MIRROR_KEY). Un redeploy di
- * Render riparte con /data vuoto: senza questo passo perderebbe
- * registrazioni, inviti, envelope e documenti firmati. Un mirror lento o
- * offline non blocca l'avvio oltre il tetto di 20 secondi. */
+/* Durabilita': prima di accettare richieste attendiamo il mirror Supabase
+ * completo. Se l'idratazione fallisce o scarta file, l'avvio si interrompe
+ * invece di esporre il server con dati parziali. */
 (async () => {
-  if (mirror.attivo()) {
-    try {
-      const esito = await Promise.race([
-        mirror.idrata(persist.dataDir()),
-        new Promise((r) => setTimeout(() => r(null), 20000))
-      ]);
-      if (esito) console.log('Mirror Supabase: ' + esito.scaricati + ' file idratati, ' + esito.presenti + " gia' in locale, " + esito.errori + ' errori' + ' (bucket "' + (esito.bucket || '?') + '" su ' + (esito.host || '?') + ')' + (Array.isArray(esito.motivi) && esito.motivi.length ? ' — motivi: ' + esito.motivi.join('; ') : ''));
-      else console.error('Mirror Supabase: idratazione lenta, si prosegue senza attendere');
-    } catch (err) {
-      console.error('Mirror Supabase: idratazione fallita:', err && err.message ? err.message : err);
-    }
+  let esitoAvvio;
+  try {
+    esitoAvvio = await persistenzaAvvio.preparaPersistenza({
+      mirror,
+      persist,
+      dopoIdratazione: ricaricaDatiDopoMirror
+    });
+  } catch (err) {
+    console.error('Avvio persistenza fallito:', err && err.message ? err.message : err);
+    process.exitCode = 1;
+    return;
   }
-  /* I negozi si caricano al load del modulo, prima che il mirror scarichi i
-   * file: dopo l'idratazione vanno ricaricati, altrimenti su Render i dati
-   * del bucket resterebbero nei file senza mai entrare nei negozi. */
-  ricaricaDatiDopoMirror();
+  if (esitoAvvio.esito) console.log('Mirror Supabase: ' + esitoAvvio.esito.scaricati + ' file idratati, ' + esitoAvvio.esito.presenti + " gia' in locale, " + esitoAvvio.esito.errori + ' errori' + ' (bucket "' + (esitoAvvio.esito.bucket || '?') + '" su ' + (esitoAvvio.esito.host || '?') + ')' + (Array.isArray(esitoAvvio.esito.motivi) && esitoAvvio.esito.motivi.length ? ' — motivi: ' + esitoAvvio.esito.motivi.join('; ') : ''));
+  if (!esitoAvvio.ok) {
+    console.error('Avvio interrotto: idratazione del mirror incompleta; il server non viene avviato per evitare di lavorare su dati parziali.');
+    process.exitCode = 1;
+    return;
+  }
   /* Snapshot giornaliero di backup (se il mirror e' configurato): uno al
    * boot se l'ultimo e' vecchio, poi un controllo ogni ora. Fire-and-forget:
    * uno snapshot lento non ritarda l'avvio. */
@@ -9524,7 +9530,21 @@ function ricaricaDatiDopoMirror() {
   };
   void controllaScadenzeRimedio();
   setInterval(controllaScadenzeRimedio, 24 * 60 * 60 * 1000).unref();
+  let spegnimentoAvviato = false;
+  async function spegni() {
+    if (spegnimentoAvviato) return;
+    spegnimentoAvviato = true;
+    try {
+      const codice = await persistenzaAvvio.arrestaServer({ server, mirror });
+      process.exit(codice);
+    } catch (err) {
+      console.error('Arresto server fallito:', err && err.message ? err.message : err);
+      process.exit(1);
+    }
+  }
   server.listen(PORT, () => {
     console.log(`PDF Compilatore server attivo su http://localhost:${PORT}`);
+    process.on('SIGTERM', () => { void spegni(); });
+    process.on('SIGINT', () => { void spegni(); });
   });
 })();

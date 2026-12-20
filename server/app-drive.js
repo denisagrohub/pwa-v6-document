@@ -154,7 +154,12 @@ function createDriveCredentialsStore({ persist, env, clock } = {}) {
     return stato();
   }
 
-  return { stato, aggiorna, rimuovi, valori, impostaCartella, registraVerifica };
+  function idrata() {
+    salvato = leggeCifrato(persist);
+    return stato();
+  }
+
+  return { stato, aggiorna, rimuovi, valori, impostaCartella, registraVerifica, idrata };
 }
 
 function erroreGoogle(err) {

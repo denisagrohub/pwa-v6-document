@@ -273,14 +273,22 @@ async function idrata(dir) {
   esito.host = hostDaUrl(cfg.url);
   try {
     fs.mkdirSync(dir, { recursive: true });
-    const risp = await fetch(cfg.url + '/storage/v1/object/list/' + cfg.bucket, {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prefix: '', limit: 1000, offset: 0 }),
-      signal: segnale()
-    });
-    if (!risp.ok) { esito.errori++; esito.motivi.push('lista HTTP ' + risp.status); return esito; }
-    const oggetti = await risp.json();
+    const oggetti = [];
+    let offset = 0;
+    for (;;) {
+      const risp = await fetch(cfg.url + '/storage/v1/object/list/' + cfg.bucket, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prefix: '', limit: 1000, offset }),
+        signal: segnale()
+      });
+      if (!risp.ok) { esito.errori++; esito.motivi.push('lista HTTP ' + risp.status); return esito; }
+      const pagina = await risp.json();
+      if (!Array.isArray(pagina)) { esito.errori++; esito.motivi.push('lista: risposta non valida'); return esito; }
+      oggetti.push(...pagina);
+      if (pagina.length < 1000) break;
+      offset += pagina.length;
+    }
     for (const o of (Array.isArray(oggetti) ? oggetti : [])) {
       const nome = o && typeof o.name === 'string' ? o.name : '';
       if (!nome || nome.startsWith(PREFISSO_VERSIONI) || nome.startsWith(PREFISSO_SNAPSHOT)) continue;
