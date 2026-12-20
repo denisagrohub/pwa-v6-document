@@ -39,6 +39,9 @@ const VERSIONE_SERVIZIO = require('./package.json').version;
 const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 const persistenzaAvvio = require('./app-persistence.js');
+function persistiCritico(nome, operazione) {
+  if (!operazione()) throw new Error('Salvataggio non riuscito: ' + nome);
+}
 const mirror = require('./store-mirror.js');
 const backupMod = require('./store-backup.js');
 
@@ -4411,14 +4414,14 @@ const saasRegistrazioni = saas.createRegistrazioniStore();
 /* Envelope SaaS: persistenza durabile (tokens e link inclusi: i link di
  * firma restano validi dopo il riavvio). */
 function salvaEnvelopes() {
-  persist.salvaJsonCifrato('v6-saas-envelope.json', saasEnvelopes.serialize());
+  persistiCritico('v6-saas-envelope', () => persist.salvaJsonCifrato('v6-saas-envelope.json', saasEnvelopes.serialize()));
 }
 function caricaEnvelopes() {
   const rows = persist.leggiJsonCifrato('v6-saas-envelope.json', null);
   if (Array.isArray(rows) && rows.length) saasEnvelopes.hydrate(rows);
 }
 function salvaMappaParti() {
-  persist.salvaJsonCifrato('v6-saas-mappa-parti.json', saasMappaParti.serialize());
+  persistiCritico('v6-saas-mappa-parti', () => persist.salvaJsonCifrato('v6-saas-mappa-parti.json', saasMappaParti.serialize()));
 }
 function caricaMappaParti() {
   const rows = persist.leggiJsonCifrato('v6-saas-mappa-parti.json', null);
@@ -4441,7 +4444,7 @@ function caricaPartnerRegistrati() {
   }
 }
 function salvaPartnerRegistrati() {
-  persist.salvaJsonCifrato(SAAS_PARTNER_FILE, saasRegistrazioni.serialize());
+  persistiCritico(SAAS_PARTNER_FILE, () => persist.salvaJsonCifrato(SAAS_PARTNER_FILE, saasRegistrazioni.serialize()));
 }
 caricaPartnerRegistrati();
 
@@ -4451,7 +4454,7 @@ caricaPartnerRegistrati();
 const SAAS_AGENTI_FILE = 'v6-saas-agenti.json';
 const agentiFirmaStore = saas.createAgentiStore({});
 function salvaAgentiFirma() {
-  persist.salvaJsonCifrato(SAAS_AGENTI_FILE, agentiFirmaStore.serialize());
+  persistiCritico(SAAS_AGENTI_FILE, () => persist.salvaJsonCifrato(SAAS_AGENTI_FILE, agentiFirmaStore.serialize()));
 }
 agentiFirmaStore.hydrate(persist.leggiJsonCifrato(SAAS_AGENTI_FILE, null) || []);
 const agentiEmailCodeStore = login.createEmailCodeStore({
@@ -4497,7 +4500,7 @@ try { caricaArchivioFirmati(); } catch (_) { /* directory non leggibile: si part
  * caricati per attestazione di esistenza/integrita' (vedi app-depositi.js). */
 const depositiStore = depositi.createDepositiStore({});
 function salvaDepositi() {
-  persist.salvaJsonAtomico('v6-sign-depositi.json', depositiStore.serialize());
+  persistiCritico('v6-sign-depositi', () => persist.salvaJsonAtomico('v6-sign-depositi.json', depositiStore.serialize()));
 }
 depositiStore.hydrate(persist.leggiJson('v6-sign-depositi.json') || []);
 
@@ -4509,7 +4512,7 @@ const spedizioniStore = spedizioni.createSpedizioniStore({
   dirBase: path.join(persist.percorso(''), 'spedizioni')
 });
 function salvaSpedizioni() {
-  persist.salvaJsonAtomico('v6-sign-spedizioni.json', spedizioniStore.serialize());
+  persistiCritico('v6-sign-spedizioni', () => persist.salvaJsonAtomico('v6-sign-spedizioni.json', spedizioniStore.serialize()));
 }
 spedizioniStore.hydrate(persist.leggiJson('v6-sign-spedizioni.json') || []);
 
@@ -4530,7 +4533,7 @@ const creditiStore = crediti.createCreditiStore({
   }
 });
 function salvaCrediti() {
-  persist.salvaJsonAtomico('v6-sign-crediti.json', creditiStore.serialize());
+  persistiCritico('v6-sign-crediti', () => persist.salvaJsonAtomico('v6-sign-crediti.json', creditiStore.serialize()));
 }
 creditiStore.hydrate(persist.leggiJson('v6-sign-crediti.json') || {});
 
@@ -4566,10 +4569,10 @@ async function verificaDrive() {
 const professionistiStore = invite.createProfessionistiStore();
 const richiesteRevisione = invite.createRichiesteRevisioneStore();
 function salvaProfessionisti() {
-  persist.salvaJsonAtomico('v6-sign-professionisti.json', professionistiStore.serialize());
+  persistiCritico('v6-sign-professionisti', () => persist.salvaJsonAtomico('v6-sign-professionisti.json', professionistiStore.serialize()));
 }
 function salvaRichiesteRevisione() {
-  persist.salvaJsonAtomico('v6-sign-richieste-revisione.json', richiesteRevisione.serialize());
+  persistiCritico('v6-sign-richieste-revisione', () => persist.salvaJsonAtomico('v6-sign-richieste-revisione.json', richiesteRevisione.serialize()));
 }
 professionistiStore.hydrate(persist.leggiJson('v6-sign-professionisti.json') || []);
 richiesteRevisione.hydrate(persist.leggiJson('v6-sign-richieste-revisione.json') || []);
@@ -4582,7 +4585,7 @@ richiesteRevisione.hydrate(persist.leggiJson('v6-sign-richieste-revisione.json')
 const SERVIZIO_REVISIONE_FILE = 'v6-sign-servizio-revisione.json';
 let servizioRevisione = persist.leggiJson(SERVIZIO_REVISIONE_FILE) || {};
 if (typeof servizioRevisione !== 'object' || Array.isArray(servizioRevisione) || !servizioRevisione) servizioRevisione = {};
-function salvaServizioRevisione() { persist.salvaJsonAtomico(SERVIZIO_REVISIONE_FILE, servizioRevisione); }
+function salvaServizioRevisione() { persistiCritico(SERVIZIO_REVISIONE_FILE, () => persist.salvaJsonAtomico(SERVIZIO_REVISIONE_FILE, servizioRevisione)); }
 function servizioAttivo(email) {
   const rec = servizioRevisione[String(email || '').trim().toLowerCase()];
   return !!(rec && rec.attivo);
@@ -4593,7 +4596,7 @@ function servizioAttivo(email) {
 const IMPOSTAZIONI_FILE = 'v6-sign-impostazioni.json';
 let impostazioniAziende = persist.leggiJson(IMPOSTAZIONI_FILE) || {};
 if (typeof impostazioniAziende !== 'object' || Array.isArray(impostazioniAziende) || !impostazioniAziende) impostazioniAziende = {};
-function salvaImpostazioni() { persist.salvaJsonAtomico(IMPOSTAZIONI_FILE, impostazioniAziende); }
+function salvaImpostazioni() { persistiCritico(IMPOSTAZIONI_FILE, () => persist.salvaJsonAtomico(IMPOSTAZIONI_FILE, impostazioniAziende)); }
 function impostazioniDi(email) {
   const rec = impostazioniAziende[String(email || '').trim().toLowerCase()] || {};
   const copie = (rec.notifiche && Array.isArray(rec.notifiche.copie)) ? rec.notifiche.copie : [];
@@ -7262,7 +7265,7 @@ function caricaModelli() {
   }
 }
 function salvaIndiceModelli() {
-  persist.salvaJsonAtomico(MODELLI_INDEX_FILE, modelStore.list());
+  persistiCritico(MODELLI_INDEX_FILE, () => persist.salvaJsonAtomico(MODELLI_INDEX_FILE, modelStore.list()));
 }
 caricaModelli();
 const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
@@ -7273,7 +7276,7 @@ const INVITE_NOTIFY_EMAIL = process.env.INVITE_NOTIFY_EMAIL || SMTP_FROM;
 const SISTEMA_FILE = 'v6-sign-impostazioni-sistema.json';
 let impostazioniSistema = persist.leggiJson(SISTEMA_FILE) || {};
 if (typeof impostazioniSistema !== 'object' || Array.isArray(impostazioniSistema) || !impostazioniSistema) impostazioniSistema = {};
-function salvaImpostazioniSistema() { persist.salvaJsonAtomico(SISTEMA_FILE, impostazioniSistema); }
+function salvaImpostazioniSistema() { persistiCritico(SISTEMA_FILE, () => persist.salvaJsonAtomico(SISTEMA_FILE, impostazioniSistema)); }
 
 /* OCR V6crediti: Tesseract.js locale e' attivo di default senza chiave;
  * Mistral resta un fallback facoltativo, con chiave salvata in console o

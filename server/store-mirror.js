@@ -75,6 +75,7 @@ const ultimoAvviso = new Map();
 
 /* Statistiche per /api/health: un mirror muto deve vedersi in minuti. */
 const statistiche = new Map();
+const fallimenti = new Map();
 function nota(nome, ok, ora) {
   let s = statistiche.get(nome);
   if (!s) { s = { ok: 0, err: 0, ultimoOk: 0, ultimoErr: 0 }; statistiche.set(nome, s); }
@@ -95,6 +96,7 @@ function riepilogo() {
     erroriUltimaOra: tutti.reduce((s, x) => s + (x.ultimoErr > ora - 3600000 ? 1 : 0), 0),
     ultimoUploadOk: tutti.reduce((m, x) => Math.max(m, x.ultimoOk), 0),
     inVolo: attivi.size + inCoda.size,
+    fallimenti: fallimenti.size,
     versioni: versioniAttive()
   };
 }
@@ -115,11 +117,13 @@ async function carica(cfg, nome) {
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       nota(nome, true, Date.now());
+      fallimenti.delete(nome);
       if (!primoUploadLoggato) {
         primoUploadLoggato = true;
         console.log('Mirror Supabase: primo upload riuscito (' + nome + ') sul bucket "' + cfg.bucket + '" di ' + hostDaUrl(cfg.url));
       }
     } catch (err) {
+      fallimenti.set(nome, { buf: inCoda.get(nome) || buf, errore: err && err.message ? err.message : String(err) });
       /* Mirror best-effort: il disco resta la fonte di verita', ma un
        * fallimento silenzioso non e' accettabile in produzione: si avvisa
        * in log (throttled a una riga per file ogni 60s). */
@@ -314,10 +318,28 @@ async function idrata(dir) {
 /* Solo per i test: attende che gli upload e le cancellazioni in volo finiscano. */
 async function attesa() {
   for (;;) {
-    if (!attivi.size && !inCoda.size) return;
+    if (!attivi.size && !inCoda.size) break;
     await Promise.allSettled([...attivi.values()]);
     await new Promise((r) => setTimeout(r, 10));
   }
+  if (!config()) {
+    fallimenti.clear();
+    return { ok: true, errori: [] };
+  }
+  for (const [nome, item] of [...fallimenti.entries()]) {
+    const risultato = await caricaAspetta(nome, item.buf);
+    if (risultato.ok) {
+      fallimenti.delete(nome);
+      nota(nome, true, Date.now());
+    } else {
+      item.errore = risultato.motivo || 'upload fallito';
+      nota(nome, false, Date.now());
+    }
+  }
+  return {
+    ok: fallimenti.size === 0,
+    errori: [...fallimenti.entries()].map(([nome, item]) => ({ nome, errore: item.errore }))
+  };
 }
 
 module.exports = {

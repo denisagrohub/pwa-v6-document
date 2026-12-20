@@ -5119,6 +5119,12 @@ const mirrorAsync = (async () => {
     mirror: { attesa: async () => { throw new Error('upload fallito'); } }
   });
   ok(esitoErroreArresto === 1 && chiusoConErrore, 'persistenza: un errore di upload non blocca la chiusura');
+  let chiusoConEsitoFalso = false;
+  const esitoUploadFalso = await persistenzaMod.arrestaServer({
+    server: { close: (callback) => callback(), closeAllConnections: () => { chiusoConEsitoFalso = true; } },
+    mirror: { attesa: async () => ({ ok: false, errori: [{ nome: 'file', errore: 'fallito' }] }) }
+  });
+  ok(esitoUploadFalso === 1 && chiusoConEsitoFalso, 'persistenza: un upload fallito rende l\'arresto non riuscito');
 
   persist.salvaJsonAtomico('v6-test-mirror.json', { ciao: 'mondo' });
   ok(persist.salvaJsonCifrato('v6-test-cifrato.json', { segreto: true }), 'mirror: scrittura cifrata riuscita con chiave di test');
@@ -5126,6 +5132,18 @@ const mirrorAsync = (async () => {
   ok(oggetti.get('v6-test-mirror.json') && oggetti.get('v6-test-mirror.json').toString() === JSON.stringify({ ciao: 'mondo' }), 'mirror: il JSON scritto arriva sul bucket byte per byte');
   ok(oggetti.has('v6-test-cifrato.json'), 'mirror: il file cifrato arriva sul bucket');
   ok(!oggetti.get('v6-test-cifrato.json').toString('utf8').includes('segreto'), 'mirror: il contenuto sensibile non viaggia in chiaro sul bucket');
+
+  const percorsoFallback = path.join(dir, 'v6-test-local-failure.json');
+  fs.mkdirSync(percorsoFallback);
+  const scritturaLocaleFallita = persist.salvaJsonAtomico('v6-test-local-failure.json', { riuso: true });
+  const esitoFallbackMirror = await mirror.attesa();
+  ok(scritturaLocaleFallita === false && esitoFallbackMirror.ok
+    && oggetti.get('v6-test-local-failure.json').toString() === JSON.stringify({ riuso: true }),
+  'persist: un rename locale fallito viene comunque tentato sul mirror');
+  for (const nome of [...oggetti.keys()]) {
+    if (nome === 'v6-test-local-failure.json' || nome.startsWith('v6ver-v6-test-local-failure.json.')) oggetti.delete(nome);
+  }
+  fs.rmSync(percorsoFallback, { recursive: true, force: true });
 
   /* Simulo il redeploy Render: directory dati distrutta, il server riparte
    * vuoto e l'idratazione ricostruisce tutto dal bucket. */
@@ -5154,7 +5172,13 @@ const mirrorAsync = (async () => {
   process.env.V6_MIRROR_URL = 'http://127.0.0.1:' + portaMorta;
   const esitoMorto = await mirror.idrata(fs.mkdtempSync(path.join(os.tmpdir(), 'v6-mirror-morto-')));
   ok(esitoMorto.errori === 1 && esitoMorto.motivi.length >= 1, 'mirror: idratazione su bucket irraggiungibile conta 1 errore con motivo');
+  const scritturaRetry = persist.salvaJsonAtomico('v6-test-retry.json', { riuso: true });
+  const esitoRetryFallito = await mirror.attesa();
   process.env.V6_MIRROR_URL = urlBuona;
+  const esitoRetry = await mirror.attesa();
+  ok(scritturaRetry && esitoRetryFallito.ok === false && esitoRetry.ok === true
+    && oggetti.get('v6-test-retry.json').toString() === JSON.stringify({ riuso: true }),
+  'mirror: un upload fallito viene ritentato e recuperato');
 
   /* ---------- Versioni anti-corruzione, snapshot, integrita' ---------- */
   const backupMod = require('../server/store-backup.js');

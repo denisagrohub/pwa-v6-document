@@ -17,7 +17,11 @@ async function arrestaServer({ server, mirror }) {
   });
   await chiusa;
   try {
-    await mirror.attesa();
+    const esito = await mirror.attesa();
+    if (esito && esito.ok === false) {
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      return 1;
+    }
   } catch (_) {
     if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     return 1;
