@@ -1254,6 +1254,31 @@ function assert(cond, msg) {
   const pratRarElim = await req('DELETE', '/api/app/gestione/crediti/' + pratRar.json().pratica.id, null, tok);
   assert(pratRarElim.status === 200, 'crediti archivi: pulizia pratica di prova del RAR');
 
+  const spedRarErr = await req('POST', '/api/app/gestione/spedizioni',
+    { nome: 'rar-corrotto-sintetico', conservazione: true, tenant: 'email:cedente@e2e.it' }, tok);
+  assert(spedRarErr.status === 200 && spedRarErr.json().ok, 'crediti archivi: Dataroom per il RAR corrotto sintetico');
+  const spedRarErrId = spedRarErr.json().spedizione.id;
+  const corpoRarErr = Buffer.from('non e un archivio RAR valido');
+  const rarErrFile = await req('POST', '/api/app/gestione/spedizioni/' + spedRarErrId + '/files',
+    { nome: 'rar-corrotto.rar', dimensione: corpoRarErr.length }, tok);
+  const rarErrChunk = await spedRaw('/api/app/gestione/spedizioni/' + spedRarErrId + '/files/' + rarErrFile.json().file.id + '/0', corpoRarErr, tok);
+  assert(rarErrChunk.status === 200 && rarErrChunk.json().ok, 'crediti archivi: chunk del RAR corrotto accettato');
+  const rarErrChiudi = await req('POST', '/api/app/gestione/spedizioni/' + spedRarErrId + '/chiudi?asincrono=1', {}, tok);
+  assert(rarErrChiudi.status === 202 && rarErrChiudi.json().job, 'crediti archivi: il RAR corrotto avvia un job asincrono');
+  let jobRarErr = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const dettaglio = await req('GET', '/api/app/gestione/crediti-disamine/' + rarErrChiudi.json().job.id, null, tok);
+    if (dettaglio.status === 200 && ['completata', 'errore'].includes(dettaglio.json().job.stato)) { jobRarErr = dettaglio.json().job; break; }
+  }
+  assert(jobRarErr && jobRarErr.stato === 'errore' && /Estrazione archivio non riuscita/.test(jobRarErr.error || ''),
+    'crediti archivi: il RAR illeggibile produce un errore esplicito nel job');
+  const analisiRarErr = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);
+  assert(analisiRarErr.status === 400 && /Estrazione archivio non riuscita/.test(analisiRarErr.json().error || ''),
+    'crediti archivi: il RAR fallito non viene marcato come estratto e può essere riproviato');
+  const spedRarErrElim = await req('DELETE', '/api/app/gestione/spedizioni/' + spedRarErrId, null, tok);
+  assert(spedRarErrElim.status === 200, 'crediti archivi: pulizia Dataroom RAR corrotto');
+
   /* Impostazioni OCR dalla console V6crediti: chiave salvata e mai restituita,
    * precedenza sulla variabile d'ambiente, contatore di pagine processate. */
   const ocrImp = await req('GET', '/api/app/gestione/crediti-impostazioni', null, tok);

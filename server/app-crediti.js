@@ -267,7 +267,7 @@ function leggiZip(buffer) {
       totale += dati.length;
       if (totale > ARCHIVIO_MAX_BYTE) return { ok: false, error: 'Archivio troppo grande (oltre ' + Math.round(ARCHIVIO_MAX_BYTE / 1024 / 1024) + ' MB decompressi)' };
       entries.push({ nome, dati, sha256: crypto.createHash('sha256').update(dati).digest('hex') });
-      if (entries.length >= ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
+      if (entries.length > ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
     }
     if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
     return { ok: true, entries, fallite };
@@ -280,15 +280,20 @@ function leggiZip(buffer) {
  * unrar, nessun binario da installare sul server. Estrae tutti i file,
  * calcola lo SHA-256 per la dedup e rispetta gli stessi tetti difensivi
  * dello ZIP. I RAR multi-parte (.part1.rar con parti successive mancanti)
- * escono in fallite/error: il report segnala l'archivio come non aperto.
+ * escono in fallite/error: il job segnala l'archivio come non aperto.
  * Ogni estrazione usa un'istanza WASM propria: lo stato C++ di unrar non e'
  * rientrante (globali di libreria) e sull'istanza condivisa un'apertura
  * fallita o un archivio lasciato aperto avvelenerebbe le estrazioni
  * successive (ERAR_EREAD su archivi validi). */
 let fabbricaUnrar = null;
+function chiudiExtractorRar(extractor) {
+  if (!extractor || !extractor._archive || typeof extractor.closeArc !== 'function') return;
+  try { extractor.closeArc(); } catch (_) { return; }
+}
 function leggiRar(buffer) {
   return (async () => {
     const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+    let extractor = null;
     try {
       if (fabbricaUnrar === null) {
         try { fabbricaUnrar = require('node-unrar-js/dist/js/unrar'); } catch (_) { fabbricaUnrar = false; }
@@ -299,12 +304,14 @@ function leggiRar(buffer) {
       let estratti;
       try {
         const { ExtractorData } = require('node-unrar-js/dist/js/ExtractorData');
-        const extractor = new ExtractorData(mod, b, '');
+        extractor = new ExtractorData(mod, b, '');
         mod.extractor = extractor;
         estratti = extractor.extract();
       } catch (_) {
+        chiudiExtractorRar(extractor);
+        extractor = null;
         const api = require('node-unrar-js');
-        const extractor = await api.createExtractorFromData({ data: b });
+        extractor = await api.createExtractorFromData({ data: b });
         estratti = extractor.extract();
       }
       const entries = [];
@@ -319,12 +326,14 @@ function leggiRar(buffer) {
         totale += dati.length;
         if (totale > ARCHIVIO_MAX_BYTE) return { ok: false, error: 'Archivio troppo grande (oltre ' + Math.round(ARCHIVIO_MAX_BYTE / 1024 / 1024) + ' MB decompressi)' };
         entries.push({ nome, dati, sha256: crypto.createHash('sha256').update(dati).digest('hex') });
-        if (entries.length >= ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
+        if (entries.length > ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
       }
       if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
       return { ok: true, entries, fallite };
     } catch (err) {
       return { ok: false, error: 'Archivio RAR non leggibile: ' + err.message };
+    } finally {
+      chiudiExtractorRar(extractor);
     }
   })();
 }

@@ -238,7 +238,7 @@
       impostaCard('dataroom-stato-file', n ? 'ok' : 'neutro', n + ' file', fmtMB(byte) + ' caricati');
       impostaCard('dataroom-stato-chiusura', chiusa ? 'ok' : 'attivo', chiusa ? 'Chiuso' : 'Da chiudere', chiusa ? (s.cid || 'Certificato') + ' · ' + fmtData(s.depositatoAt) : 'Completa l’import e certifica l’arrivo');
       if (disamineNonDisponible) impostaCard('dataroom-stato-disamina', 'errore', 'Non disponibile', 'Coda disamine non raggiungibile');
-      else if (job) impostaCard('dataroom-stato-disamina', tonoJob(job), etichettaJob(job), (Number(job.avanzamento) || 0) + '% · ' + (job.faseCorrente || job.stato || 'in corso'));
+      else if (job) impostaCard('dataroom-stato-disamina', tonoJob(job), etichettaJob(job), (Number(job.avanzamento) || 0) + '% · ' + (job.faseCorrente || job.stato || 'in corso') + (job.stato === 'errore' && job.error ? ' · ' + job.error : ''));
       else if (chiusa) impostaCard('dataroom-stato-disamina', 'neutro', 'Non avviata', 'Nessun job associato a questo dataroom');
       else impostaCard('dataroom-stato-disamina', 'neutro', 'Non richiesta', 'Si avvia dopo la chiusura');
     }
@@ -257,10 +257,11 @@
       if (disamineNonDisponible) disaminaTesto = 'Non disponibile';
       else if (job) disaminaTesto = etichettaJob(job) + ' · ' + (Number(job.avanzamento) || 0) + '%';
       else disaminaTesto = aperta ? 'Non richiesta' : 'Non avviata';
+      var dettaglioJob = job && job.stato === 'errore' && job.error ? job.error : (job && job.faseCorrente ? job.faseCorrente : '');
       return '<tr><td><strong>' + esc(s.nome || 'Dataroom') + '</strong><span class="sub">' + esc(s.id) + '</span></td>' +
         '<td>' + esc(nomeCedente(s.tenant)) + '</td><td class="numero">' + n + '</td><td class="numero">' + fmtMB(dimensioneDi(s)) + '</td>' +
         '<td>' + esc(statoTesto) + (s.cid ? '<span class="sub">' + esc(s.cid) + '</span>' : '') + '</td>' +
-        '<td>' + esc(disaminaTesto) + (job && job.faseCorrente ? '<span class="sub">' + esc(job.faseCorrente) + '</span>' : '') + '</td>' +
+        '<td>' + esc(disaminaTesto) + (dettaglioJob ? '<span class="sub">' + esc(dettaglioJob) + '</span>' : '') + '</td>' +
         '<td class="azioni-tabella"><button class="btn ghost" type="button" data-dataroom="' + esc(s.id) + '">' + (aperta ? 'Gestisci' : 'Vedi stato') + '</button></td></tr>';
     }).join('');
     $('lista-aperte').querySelectorAll('[data-dataroom]').forEach(function (b) {
