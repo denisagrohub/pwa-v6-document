@@ -236,6 +236,15 @@ async function main() {
     const interno = await richiesta(port, 'GET', '/api/app/gestione/spedizioni/' + spedizione.id + '/files/' + fileId + '?entry=' + encodeURIComponent('Visura pre intervento.pdf'), null, token);
     assert.equal(interno.status, 200, JSON.stringify(interno.json()));
     assert.equal(interno.buf.toString(), '%PDF synthetic visura', 'il download interno deve leggere il file estratto da Drive');
+    const aperta = await richiesta(port, 'POST', '/api/app/gestione/spedizioni', { nome: 'Dataroom ancora aperto', conservazione: true, tenant }, token);
+    assert.equal(aperta.status, 200, JSON.stringify(aperta.json()));
+    const apertaFile = await richiesta(port, 'POST', '/api/app/gestione/spedizioni/' + aperta.json().spedizione.id + '/files', { nome: 'aperto.rar', dimensione: rar.length }, token);
+    assert.equal(apertaFile.status, 200, JSON.stringify(apertaFile.json()));
+    const apertaChunk = await richiesta(port, 'POST', '/api/app/gestione/spedizioni/' + aperta.json().spedizione.id + '/files/' + apertaFile.json().file.id + '/0', rar, token, true);
+    assert.equal(apertaChunk.status, 200, JSON.stringify(apertaChunk.json()));
+    const mirato = await richiesta(port, 'POST', '/api/app/gestione/crediti/analizza', { tenant, tutto: true, spedizioneId: aperta.json().spedizione.id }, token);
+    assert.equal(mirato.status, 400, JSON.stringify(mirato.json()));
+    assert.match(mirato.json().error, /Dataroom non chiuso/, 'il job mirato deve spiegare che il dataroom non è chiuso');
     const uploadPrima = drive.extractionUploadCount();
     const seconda = await richiesta(port, 'POST', '/api/app/gestione/crediti/analizza', { tenant, tutto: true }, token);
     assert.equal(seconda.status, 200, JSON.stringify(seconda.json()));
