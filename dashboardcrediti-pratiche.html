@@ -60,9 +60,9 @@
       <p class="dettaglio" id="dataroom-dettaglio">Seleziona un dataroom aperto.</p>
       <label>File da caricare <input type="file" id="dataroom-file" multiple></label>
       <button class="btn ghost" id="dataroom-upload" type="button">📎 Carica file</button>
-      <label>Link Drive o URL diretta <textarea id="dataroom-link" rows="4" placeholder="https://drive.google.com/file/d/…&#10;https://drive.google.com/file/d/…"></textarea></label>
-      <p class="dettaglio">Una URL per riga. I link Drive devono essere pubblicamente scaricabili; per una cartella intera prepara prima uno ZIP.</p>
-      <button class="btn ghost" id="dataroom-importa" type="button">🔗 Importa link</button>
+      <label>Link Drive (file o cartella) o URL diretta <textarea id="dataroom-link" rows="4" placeholder="https://drive.google.com/file/d/…&#10;https://drive.google.com/drive/folders/…"></textarea></label>
+      <p class="dettaglio">Una URL per riga. Le cartelle Drive usano le credenziali configurate nelle Impostazioni e vengono lette con le loro sotto-cartelle; dopo l’importazione la disamina parte automaticamente.</p>
+      <button class="btn ghost" id="dataroom-importa" type="button">🔗 Importa link o cartella</button>
       <button class="btn" id="dataroom-chiudi" type="button">✅ Chiudi e certifica</button>
     </div>
 
@@ -299,12 +299,31 @@
     if (!s) throw new Error('Seleziona prima un dataroom aperto.');
     var urls = ($('dataroom-link').value || '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
     if (!urls.length) throw new Error('Incolla almeno un link Drive o URL https.');
+    var cartellaImportata = false, nuoviFileImportati = 0, nonImportatiCartella = 0, primoDettaglio = null;
     for (var i = 0; i < urls.length; i++) {
       stato('⏳ [' + (i + 1) + '/' + urls.length + '] Importazione del link Drive o URL…');
-      await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/importa-link', { url: urls[i] });
+      var risultato = await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/importa-link', { url: urls[i] });
+      if (risultato && risultato.cartellaImportata) {
+        cartellaImportata = true;
+        nuoviFileImportati += (risultato.importati || []).length;
+        nonImportatiCartella += (risultato.saltati || []).length + (risultato.errori || []).length;
+        var dettagli = (risultato.saltati || []).concat(risultato.errori || []);
+        if (!primoDettaglio && dettagli.length) primoDettaglio = dettagli[0];
+      } else if (risultato && risultato.fileId) {
+        nuoviFileImportati += 1;
+      }
     }
     $('dataroom-link').value = '';
     await carica();
+    if (cartellaImportata) {
+      if (!nuoviFileImportati) throw new Error('Nessun nuovo file importato dalla cartella.' + (primoDettaglio ? ' Primo: ' + primoDettaglio.nome + ' — ' + primoDettaglio.error : ''));
+      await chiudiDataroom();
+      var riepilogo = '✅ Disamina avviata dopo l’importazione della cartella: ' + nuoviFileImportati + ' file importati';
+      if (nonImportatiCartella) riepilogo += '; ' + nonImportatiCartella + ' elementi non importati';
+      if (primoDettaglio) riepilogo += '. Primo: ' + primoDettaglio.nome + ' — ' + primoDettaglio.error;
+      stato(riepilogo, false);
+      return;
+    }
     stato('✅ Link importati: chiudi il dataroom per certificare l’arrivo.');
   }
   async function chiudiDataroom() {
