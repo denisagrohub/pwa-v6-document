@@ -835,7 +835,10 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     spedizioni = [];
     for (const raw of list) {
       if (!raw || typeof raw !== 'object') continue;
-      if (raw.ultimoHash) { ultimoHash = String(raw.ultimoHash); continue; }
+      if (Object.prototype.hasOwnProperty.call(raw, 'ultimoHash')) {
+        ultimoHash = String(raw.ultimoHash || '');
+        continue;
+      }
       spedizioni.push({
         id: String(raw.id || generaId()),
         cid: raw.cid ? String(raw.cid) : null,
