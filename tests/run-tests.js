@@ -2646,6 +2646,13 @@ const depositiAsync = (async () => {
   ok(cloneSped.get(spedC.spedizione.id).manifestHash === spedCh.spedizione.manifestHash
     && cloneSped.get(spedC.spedizione.id).files.length === 2 && cloneSped.stats().ultimoHash === storeSped.stats().ultimoHash,
     'spedizioni: serialize/hydrate roundtrip (manifesto, files, catena)');
+  const storeSentinella = spedizioniMod.createSpedizioniStore({ dirBase: dirSped });
+  const cloneSentinella = spedizioniMod.createSpedizioniStore({ dirBase: dirSped });
+  cloneSentinella.hydrate(JSON.parse(JSON.stringify(storeSentinella.serialize())));
+  const cloneSentinella2 = spedizioniMod.createSpedizioniStore({ dirBase: dirSped });
+  cloneSentinella2.hydrate(JSON.parse(JSON.stringify(cloneSentinella.serialize())));
+  ok(cloneSentinella.stats().totale === 0 && cloneSentinella2.stats().totale === 0 && cloneSentinella2.stats().ultimoHash === '',
+    'spedizioni: il sentinel ultimoHash vuoto non genera dataroom fittizi ai riavvii');
   const certSped = pdfLibDep ? await storeSped.certificato(spedC.spedizione.id, 't1') : null;
   if (pdfLibDep) {
     ok(Buffer.isBuffer(certSped) && certSped.subarray(0, 5).toString() === '%PDF-' && certSped.length > 10000,
