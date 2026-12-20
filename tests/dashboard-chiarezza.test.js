@@ -32,9 +32,11 @@ module.exports = function dashboardChiarezzaTests(ok) {
   ok(cssCollegato, 'dashboard: stile di navigazione collegato in tutte le pagine');
   ok(doctypeValido, 'dashboard: doctypes HTML validi');
   const pratiche = fs.readFileSync(path.join(root, 'dashboardcrediti-pratiche.html'), 'utf8');
+  const disamine = fs.readFileSync(path.join(root, 'dashboardcrediti-disamine.html'), 'utf8');
   ok(['dataroom-stato-file', 'dataroom-stato-chiusura', 'dataroom-stato-disamina'].every((id) => pratiche.includes('id="' + id + '"')), 'dashboard: riquadri di file, chiusura e disamina separati');
   ok(!pratiche.includes('Dataroom in preparazione') && !pratiche.includes('in preparazione'), 'dashboard: eliminato lo stato ambiguo in preparazione');
   ok(pratiche.includes('jobDataroom') && pratiche.includes('aggiornaDisamine'), 'dashboard: stato disamina collegato ai job persistenti');
   ok(pratiche.includes('await chiudiDataroom();') && pratiche.includes('/chiudi?asincrono=1'), 'dashboard: import cartella mantiene la catena automatica di chiusura e disamina');
   ok(!pratiche.includes('Disamina avviata dopo'), 'dashboard: nessun esito di disamina dato per certo senza il job');
+  ok(pratiche.includes("job.stato === 'errore' && job.error") && disamine.includes('j.error || j.dettaglio'), 'dashboard: gli errori di estrazione sono visibili nel job e nel dataroom');
 };

@@ -84,7 +84,7 @@
     $('job-count').textContent = jobs.length + ' job';
     $('vuoto-job').hidden = !!jobs.length;
     $('lista-job').innerHTML = jobs.map(function (j) {
-      return '<tr><td><strong>' + esc(j.id.slice(0, 10)) + '</strong><span class="sub">' + esc(fmt(j.createdAt)) + '</span></td><td>' + esc(nomeTenant(j.tenant)) + '</td><td>' + esc(j.stato) + '</td><td><progress max="100" value="' + esc(j.avanzamento || 0) + '"></progress><span class="sub">' + esc(j.avanzamento || 0) + '%</span></td><td>' + esc(j.faseCorrente || '—') + '<span class="sub">' + esc(j.dettaglio || '') + '</span></td><td><button class="btn ghost" data-job="' + esc(j.id) + '" type="button">Apri</button></td></tr>';
+      return '<tr><td><strong>' + esc(j.id.slice(0, 10)) + '</strong><span class="sub">' + esc(fmt(j.createdAt)) + '</span></td><td>' + esc(nomeTenant(j.tenant)) + '</td><td>' + esc(j.stato) + '</td><td><progress max="100" value="' + esc(j.avanzamento || 0) + '"></progress><span class="sub">' + esc(j.avanzamento || 0) + '%</span></td><td>' + esc(j.faseCorrente || '—') + '<span class="sub">' + esc(j.error || j.dettaglio || '') + '</span></td><td><button class="btn ghost" data-job="' + esc(j.id) + '" type="button">Apri</button></td></tr>';
     }).join('');
     $('lista-job').querySelectorAll('[data-job]').forEach(function (b) { b.addEventListener('click', function () { apri(b.getAttribute('data-job')); }); });
   }
@@ -92,7 +92,7 @@
     if (!selected) { $('dettaglio-sezione').hidden = true; return; }
     $('dettaglio-sezione').hidden = false;
     $('dettaglio-titolo').textContent = 'Job ' + selected.id.slice(0, 10) + ' · ' + selected.stato;
-    $('dettaglio-corpo').innerHTML = '<p><progress max="100" value="' + esc(selected.avanzamento || 0) + '"></progress> <strong>' + esc(selected.avanzamento || 0) + '%</strong></p><p class="dettaglio">' + esc(selected.dettaglio || selected.error || '') + '</p><ol>' + (selected.passi || []).map(function (p) { return '<li>' + esc(p.etichetta) + ' — ' + esc(p.stato) + '</li>'; }).join('') + '</ol><p class="dettaglio">Creato ' + esc(fmt(selected.createdAt)) + ' · aggiornato ' + esc(fmt(selected.aggiornataAt)) + '</p>';
+    $('dettaglio-corpo').innerHTML = '<p><progress max="100" value="' + esc(selected.avanzamento || 0) + '"></progress> <strong>' + esc(selected.avanzamento || 0) + '%</strong></p><p class="dettaglio">' + esc(selected.error || selected.dettaglio || '') + '</p><ol>' + (selected.passi || []).map(function (p) { return '<li>' + esc(p.etichetta) + ' — ' + esc(p.stato) + '</li>'; }).join('') + '</ol><p class="dettaglio">Creato ' + esc(fmt(selected.createdAt)) + ' · aggiornato ' + esc(fmt(selected.aggiornataAt)) + '</p>';
   }
   async function apri(id) {
     var d = await get('/api/app/gestione/crediti-disamine/' + encodeURIComponent(id)); selected = d.job; renderDettaglio(); programma();

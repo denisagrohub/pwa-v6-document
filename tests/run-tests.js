@@ -3576,6 +3576,10 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && zLetto.entries[0].sha256 === cryptoTest.createHash('sha256').update(Buffer.from('%PDF suap finto')).digest('hex'),
     'crediti zip: il lettore estrae voci stored e deflate con SHA-256 corretto');
   ok(!creditiMod.leggiZip(Buffer.from('non e un zip')).ok, 'crediti zip: buffer non-zip rifiutato senza throw');
+  const massimoVociZip = Number(process.env.V6_ARCHIVIO_MAX_VOCI) || 2000;
+  const zipMassimo = creaZip(Array.from({ length: massimoVociZip }, (_, i) => ({ nome: 'voce-' + i + '.txt', dati: Buffer.from('x'), deflate: false })));
+  const lettoZipMassimo = creditiMod.leggiZip(zipMassimo);
+  ok(lettoZipMassimo.ok && lettoZipMassimo.entries.length === massimoVociZip, 'crediti zip: il limite esatto di voci è accettato');
   const anZip = storeCr.proponiAnalisi('t1', zLetto.entries.map((e) => ({
     spedizioneId: 'sp1', spedizioneNome: 'archivio.zip', fileId: 'f11', nome: 'archivio.zip/' + e.nome, sha256: e.sha256, entry: e.nome
   })));
@@ -3634,6 +3638,21 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
     && rLetto.entries[0].dati.toString().includes('dentro rar')
     && rLetto.entries[0].sha256 === cryptoTest.createHash('sha256').update(Buffer.from('%PDF visura dentro rar')).digest('hex'),
     'crediti rar: il lettore estrae i file interni con SHA-256 corretto');
+  const massimoVoci = Number(process.env.V6_ARCHIVIO_MAX_VOCI) || 2000;
+  const rarMassimo = creaRar(Array.from({ length: massimoVoci }, (_, i) => ({ nome: 'voce-' + i + '.txt', dati: Buffer.from('x') })));
+  const lettoMassimo = await creditiMod.leggiRar(rarMassimo);
+  ok(lettoMassimo.ok && lettoMassimo.entries.length === massimoVoci, 'crediti rar: il limite esatto di voci è accettato');
+  const { ExtractorData } = require(path.join(ROOT, 'server', 'node_modules', 'node-unrar-js', 'dist', 'js', 'ExtractorData.js'));
+  const chiudiOriginale = ExtractorData.prototype.closeArc;
+  let chiusure = 0;
+  ExtractorData.prototype.closeArc = function () { if (this._archive) chiusure++; return chiudiOriginale.call(this); };
+  try {
+    const rarEccesso = creaRar(Array.from({ length: massimoVoci + 1 }, (_, i) => ({ nome: 'voce-' + i + '.txt', dati: Buffer.from('x') })));
+    const lettoEccesso = await creditiMod.leggiRar(rarEccesso);
+    ok(!lettoEccesso.ok && chiusure === 1, 'crediti rar: oltre il limite l’archivio WASM viene chiuso');
+  } finally {
+    ExtractorData.prototype.closeArc = chiudiOriginale;
+  }
   ok(!creditiMod.leggiRar(Buffer.from('non e un rar')).ok, 'crediti rar: buffer non-rar rifiutato senza throw');
   const rarSmistato = await creditiMod.leggiArchivio('archivio.rar', rarBuf);
   const zipSmistato = await creditiMod.leggiArchivio('archivio.zip', zipBuf);

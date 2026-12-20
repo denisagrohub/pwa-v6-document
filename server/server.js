@@ -6227,10 +6227,10 @@ async function analizzaCedente(tenant, opzioni) {
    * profondita' e ogni file interno entra nell'analisi come documento a se'
    * (nome = percorso dentro l'archivio, SHA-256 proprio per la dedup).
    * L'archivio esce dalla lista: le voci non sono piu' certificate da un
-   * file che non si apre. Quello che non si apre resta in lista e la voce
-   * segnala «archivio non aperto». */
+   * file che non si apre. Un archivio illeggibile blocca il job con un errore
+   * esplicito invece di segnarlo come estratto. */
   pulisciCacheArchivi();
-  const statZip = { archivi: 0, fileInterni: 0, falliti: 0, annidati: 0 };
+  const statZip = { archivi: 0, fileInterni: 0, falliti: 0, annidati: 0, errori: [] };
   const filesBaseTutti = spedizioniStore.lista()
     .filter((sp) => sp.tenant === tenant && (!soloSpedizione || sp.id === soloSpedizione))
     .flatMap((sp) => (sp.files || []).map((f) => ({
@@ -6243,13 +6243,25 @@ async function analizzaCedente(tenant, opzioni) {
   });
   const files = [];
   let archiviNuovi = 0;
+  const archiviEstrattiOk = new Set();
   const estraiArchivio = async (f, prof, dati) => {
     const buf = dati || await leggiFileDecifrato(f.spedizioneId, f.fileId, tenant, ARCHIVIO_FILE_MAX_BYTE);
     const z = buf ? await creditiStore.leggiArchivio(f.nome, buf) : null;
-    if (!z || !z.ok) { files.push(f); if (prof === 1) statZip.falliti++; return; }
+    if (!z || !z.ok) {
+      files.push(f);
+      statZip.falliti++;
+      statZip.errori.push({ nome: f.nome, error: z && z.error ? z.error : 'File non leggibile (conservazione mancante o dimensione oltre il limite)' });
+      return false;
+    }
     statZip.archivi++;
     if (prof > 1) statZip.annidati++;
-    if (creditiStore.segnaArchivioEstratto(tenant, f.sha256)) archiviNuovi++;
+    if ((z.fallite || []).length) {
+      for (const errore of z.fallite) {
+        statZip.falliti++;
+        statZip.errori.push({ nome: f.nome + '/' + errore.nome, error: errore.motivo || 'File non estratto' });
+      }
+      return false;
+    }
     let cacheDir = null;
     if (!dati && buf.length >= ARCHIVIO_CACHE_MIN_BYTE) {
       cacheDir = path.join(os.tmpdir(), 'v6-archivi', String(tenant).replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + f.spedizioneId + '-' + f.fileId);
@@ -6269,17 +6281,25 @@ async function analizzaCedente(tenant, opzioni) {
           interno.cache = percorso;
         } catch (_) { /* la cache e' un'ottimizzazione: senza si riapre l'archivio */ }
       }
-      if (ARCHIVI_RE.test(e.nome) && prof < ARCHIVI_PROF_MAX) { await estraiArchivio(interno, prof + 1, e.dati); continue; }
+      if (ARCHIVI_RE.test(e.nome) && prof < ARCHIVI_PROF_MAX) {
+        const annidataOk = await estraiArchivio(interno, prof + 1, e.dati);
+        if (!annidataOk) return false;
+        continue;
+      }
       files.push(interno);
     }
     statZip.fileInterni += z.entries.length;
-    statZip.falliti += (z.fallite || []).length;
+    if (f.sha256) archiviEstrattiOk.add(f.sha256);
+    return true;
   };
   for (const f of filesBase) {
     if (!ARCHIVI_RE.test(f.nome)) { files.push(f); continue; }
-    await estraiArchivio(f, 1, null);
+    const estratto = await estraiArchivio(f, 1, null);
+    if (!estratto) {
+      const primo = statZip.errori[0] || {};
+      return { ok: false, error: 'Estrazione archivio non riuscita' + (primo.nome ? ': ' + primo.nome + ' — ' + primo.error : ''), analisi: { zip: statZip } };
+    }
   }
-  if (archiviNuovi) salvaCrediti();
   progresso('associazioni', 20, 'Classificazione dei documenti');
   const esito = creditiStore.proponiAnalisi(tenant, files);
   if (!esito.ok) return esito;
@@ -6458,6 +6478,9 @@ async function analizzaCedente(tenant, opzioni) {
     progresso('report', 85 + Math.round(((i + 1) / Math.max(1, praticheReport.length)) * 10), 'Report ' + (i + 1) + ' su ' + praticheReport.length);
   }
   progresso('consegna', 100, 'Pratiche e report aggiornati');
+  for (const sha of archiviEstrattiOk) if (creditiStore.segnaArchivioEstratto(tenant, sha)) archiviNuovi++;
+  analisi.archiviSegnati = archiviNuovi;
+  if (archiviNuovi) salvaCrediti();
   return { ok: true, analisi };
 }
 
