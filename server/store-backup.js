@@ -16,6 +16,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const persist = require('./store-persist.js');
 const mirror = require('./store-mirror.js');
+const driveBackup = require('./app-drive-backup.js');
 
 const PREFISSO = mirror.PREFISSO_SNAPSHOT;
 const MARCATORE = 'v6-snap-ultimo.json';
@@ -64,6 +65,10 @@ async function creaSnapshot() {
   const nome = PREFISSO + 'v6-sign-' + marca() + '.json.gz';
   const up = await mirror.caricaAspetta(nome, buf);
   if (!up.ok) return { ok: false, motivo: 'upload: ' + (up.motivo || '?') };
+  if (driveBackup.attivo()) {
+    const driveUp = await driveBackup.salvaSnapshot({ nome, bytes: buf });
+    if (!driveUp.ok) return { ok: false, motivo: 'backup Drive: ' + (driveUp.motivo || '?'), nome, byte: buf.length, file: file.length };
+  }
   const sweep = await sweepSnapshot();
   return { ok: true, nome, byte: buf.length, file: file.length, rimossi: sweep.cancellati || 0 };
 }

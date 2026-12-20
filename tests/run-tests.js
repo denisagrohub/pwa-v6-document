@@ -5142,6 +5142,8 @@ const mirrorAsync = (async () => {
   ok(esitoRip.scartati === 2, 'backup: l\u2019idratazione conta i file scartati');
   fs.rmSync(dirRipristino, { recursive: true, force: true });
 
+  await require('./drive-backup.test.js')(ok);
+
   const rp = mirror.riepilogo();
   ok(rp.attivo === true && typeof rp.uploadOk === 'number' && rp.versioni === true && 'erroriUltimaOra' in rp,
     'backup: riepilogo mirror pronto per /api/health');

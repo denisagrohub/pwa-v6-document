@@ -15,6 +15,38 @@ I file sensibili (documenti firmati, inviti, envelope, impostazioni, chiavi
 partner) arrivano sul bucket **già cifrati** AES-256-GCM (`V6_DATA_ENC_KEY`):
 sul bucket non finisce mai nulla in chiaro.
 
+## Backup opzionale su Google Drive
+
+Lo snapshot giornaliero può essere copiato anche su Google Drive come secondo
+backup cifrato. La copia è disattivata di default: per attivarla servono le
+credenziali Drive già configurate in V6crediti e queste variabili:
+
+- `V6_DRIVE_BACKUP=1`: attiva la copia dopo ogni snapshot;
+- `V6_DRIVE_BACKUP_FOLDER_ID`: cartella Drive dedicata ai backup; in assenza
+  usa la cartella radice Drive configurata in V6crediti;
+- `V6_DRIVE_BACKUP_MAX`: numero di versioni conservate (default `5`);
+- `V6_DRIVE_BACKUP_RETRY_MS`: pausa base dei retry (default `250` ms);
+- `V6_DRIVE_BACKUP_MAX_MB`: limite del blob e dello snapshot ripristinato
+  (default `500` MB).
+
+Il gzip completo viene cifrato AES-256-GCM con `V6_DATA_ENC_KEY` oppure
+`APP_TOKEN_SECRET` prima dell'upload. Il nome del file è versionato e non
+contiene nomi di aziende o documenti. Se l'upload Drive fallisce, lo snapshot
+non viene marcato come completato e il controllo successivo può ritentarlo.
+Il mirror Supabase e i report Drive esistenti non vengono modificati.
+
+Per elencare i backup o ripristinarli in una directory separata, con le stesse
+credenziali e la stessa chiave di cifratura nell'ambiente:
+
+```bash
+node scripts/drive-backup.js lista
+node scripts/drive-backup.js ripristina /percorso/di/ripristino [nome-backup]
+```
+
+Il ripristino verifica decifratura, manifest, hash SHA-256, dimensione e
+nomi dei file prima di scrivere; non cancella i file esistenti nella
+directory di destinazione.
+
 ## Versioni anti-corruzione (il buco che il mirror da solo non copre)
 
 Il mirror protegge dalla *perdita* del disco ma non dalla *corruzione logica*:

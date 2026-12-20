@@ -40,6 +40,7 @@ const devlog = require('./app-devlog.js').install();
 const persist = require('./store-persist.js');
 const mirror = require('./store-mirror.js');
 const backupMod = require('./store-backup.js');
+const driveBackup = require('./app-drive-backup.js');
 
 const PORT = process.env.PORT || 8787;
 const STATIC_DIR = path.join(__dirname, '..');
@@ -4551,6 +4552,11 @@ function driveClient() {
   }
   return driveClientCache;
 }
+
+driveBackup.configura({
+  getClient: driveClient,
+  cartellaId: () => String(process.env.V6_DRIVE_BACKUP_FOLDER_ID || driveCredenziali.valori().rootFolderId || '').trim()
+});
 
 async function verificaDrive() {
   const client = driveClient();
