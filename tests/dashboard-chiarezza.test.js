@@ -12,7 +12,8 @@ module.exports = function dashboardChiarezzaTests(ok) {
     'dashboardcrediti-disamine.html',
     'dashboardcrediti-validazione.html',
     'dashboardcrediti-coerenza.html',
-    'dashboardcrediti-impostazioni.html'
+    'dashboardcrediti-impostazioni.html',
+    'dashboardcrediti-sviluppo.html'
   ];
   let unaNav = true, unaPaginaAttiva = true, cssCollegato = true, doctypeValido = true;
   for (const pagina of pagine) {

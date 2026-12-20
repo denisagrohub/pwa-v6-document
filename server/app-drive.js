@@ -272,7 +272,7 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
       do {
         const params = new URLSearchParams({
           q: `'${queryDrive(folderId)}' in parents and trashed=false`,
-          fields: 'nextPageToken,files(id,name,mimeType,size,parents)',
+          fields: 'nextPageToken,files(id,name,mimeType,size,parents,md5Checksum,description)',
           pageSize: '1000',
           supportsAllDrives: 'true',
           includeItemsFromAllDrives: 'true'
@@ -374,8 +374,8 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
     return creaCartella(nome, parentId);
   }
 
-  async function caricaFile({ nome, bytes, cartellaId, descrizione, mimeType }) {
-    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('File vuoto');
+  async function caricaFile({ nome, bytes, cartellaId, descrizione, mimeType, consentiVuoto }) {
+    if (!Buffer.isBuffer(bytes) || (!bytes.length && !consentiVuoto)) throw new Error('File vuoto');
     const tipo = String(mimeType || 'application/octet-stream').trim();
     if (!/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/.test(tipo)) throw new Error('Tipo MIME non valido');
     const access = await accessToken();

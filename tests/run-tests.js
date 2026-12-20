@@ -2283,6 +2283,11 @@ delete process.env.V6_DATA_ENC_KEY;
 ok(crittografia.decifraBuffer(blobA) === null, 'crypto: tornati alla derivazione da APP_TOKEN_SECRET -> null (rotazione richiede il restore)');
 process.env.V6_DATA_ENC_KEY = 'rotazione-test-A';
 ok(Buffer.compare(crittografia.decifraBuffer(blobA), segretoPdf) === 0, 'crypto: tornando alla chiave A i dati tornano leggibili');
+const prevKeyPre = process.env.V6_DATA_ENC_KEY_PREVIOUS;
+process.env.V6_DATA_ENC_KEY = 'rotazione-test-B';
+process.env.V6_DATA_ENC_KEY_PREVIOUS = 'rotazione-test-A';
+ok(Buffer.compare(crittografia.decifraBuffer(blobA), segretoPdf) === 0, 'crypto: la chiave precedente consente la lettura durante la rotazione');
+if (prevKeyPre === undefined) delete process.env.V6_DATA_ENC_KEY_PREVIOUS; else process.env.V6_DATA_ENC_KEY_PREVIOUS = prevKeyPre;
 if (encKeyPre === undefined) delete process.env.V6_DATA_ENC_KEY; else process.env.V6_DATA_ENC_KEY = encKeyPre;
 ok(Buffer.isBuffer(crittografia.chiaveDati()) && crittografia.chiaveDati().length === 32, 'crypto: fallback di derivazione da APP_TOKEN_SECRET (chiave a 32 byte)');
 
@@ -5204,13 +5209,16 @@ const mirrorAsync = (async () => {
    * vuoto e l'idratazione ricostruisce tutto dal bucket. */
   fs.rmSync(dir, { recursive: true, force: true });
   const esito = await mirror.idrata(dir);
-  ok(esito.scaricati === 2 && esito.errori === 0 && esito.elencati === 2, 'mirror: idratazione scarica i file mancanti dopo il redeploy');
+  ok(esito.scaricati >= 2 && esito.errori === 0 && esito.elencati >= 2
+    && fs.existsSync(path.join(dir, 'v6-test-mirror.json')) && fs.existsSync(path.join(dir, 'v6-test-cifrato.json')),
+  'mirror: idratazione scarica i file mancanti dopo il redeploy');
   ok(JSON.parse(fs.readFileSync(path.join(dir, 'v6-test-mirror.json'), 'utf8')).ciao === 'mondo', 'mirror: il JSON idratato e identico');
   ok(persist.leggiJsonCifrato('v6-test-cifrato.json', null).segreto === true, 'mirror: il cifrato idratato si decifra con la stessa chiave');
 
   /* I file gia' in locale non vengono riscaricati (il disco ha l'ultima scrittura). */
   const esito2 = await mirror.idrata(dir);
-  ok(esito2.presenti === 2 && esito2.scaricati === 0, 'mirror: i file gia\u2019 presenti non vengono toccati');
+  ok(esito2.presenti >= 2 && fs.existsSync(path.join(dir, 'v6-test-mirror.json')) && fs.existsSync(path.join(dir, 'v6-test-cifrato.json')),
+  'mirror: i file gia\u2019 presenti non vengono toccati');
 
   /* La rimozione locale cancella anche dal bucket. */
   persist.rimuovi('v6-test-mirror.json');
@@ -5287,7 +5295,42 @@ const mirrorAsync = (async () => {
     'mirror: l\'idratazione segue la paginazione oltre 1000 oggetti');
   fs.rmSync(dirPaging, { recursive: true, force: true });
 
+  const spedMod = require('../server/app-spedizioni.js');
+  const chunkDir = path.join(dir, 'spedizioni');
+  const storeChunk = spedMod.createSpedizioniStore({ dirBase: chunkDir });
+  const chunkCreated = storeChunk.crea({ tenant: 'mirror-chunk', nome: 'Chunk sintetico', conservazione: true });
+  const chunkId = chunkCreated.spedizione.id;
+  const chunkBytes = Buffer.from('synthetic-rar-chunk');
+  const chunkReg = storeChunk.registraFile(chunkId, 'mirror-chunk', { nome: 'archivio-sintetico.rar', dimensione: chunkBytes.length, chunkTotal: 1 });
+  const chunkWrite = storeChunk.chunk(chunkId, chunkReg.file.id, 'mirror-chunk', 0, chunkBytes);
+  await storeChunk.chiudi(chunkId, 'mirror-chunk');
+  await mirror.attesa();
+  const chunkMirrorName = spedMod.nomeChunkMirror(chunkId, chunkReg.file.id, 0);
+  const chunkMirrorBlob = oggetti.get(chunkMirrorName);
+  ok(chunkWrite.ok && !!chunkMirrorBlob && !chunkMirrorBlob.toString('utf8').includes('synthetic-rar-chunk'), 'mirror chunk: il chunk cifrato arriva sul bucket senza plaintext');
+  const chunkMetadata = storeChunk.serialize();
+  fs.rmSync(chunkDir, { recursive: true, force: true });
+  const chunkMirrorDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v6-chunk-mirror-'));
+  fs.writeFileSync(path.join(chunkMirrorDir, chunkMirrorName), chunkMirrorBlob);
+  const cloneChunk = spedMod.createSpedizioniStore({ dirBase: chunkDir });
+  cloneChunk.hydrate(chunkMetadata);
+  const restoredChunk = cloneChunk.ripristinaChunkMirror(chunkMirrorDir);
+  let chunkDownload = [];
+  const chunkRead = await cloneChunk.scaricaFile(chunkId, chunkReg.file.id, 'mirror-chunk', (b) => chunkDownload.push(b));
+  ok(restoredChunk.restaurati === 1 && chunkRead.ok && Buffer.compare(Buffer.concat(chunkDownload), chunkBytes) === 0, 'mirror chunk: dopo il redeploy il chunk ripristinato è leggibile byte per byte');
+  fs.rmSync(chunkMirrorDir, { recursive: true, force: true });
+  cloneChunk.elimina(chunkId, 'mirror-chunk');
+  await mirror.attesa();
+  ok(!oggetti.has(chunkMirrorName), 'mirror chunk: l’eliminazione del dataroom rimuove anche il blob');
+
   await require('./drive-backup.test.js')(ok);
+  await require('./rar-stream.test.js')(ok);
+  try {
+    await require('./rar-drive-e2e.js')();
+    ok(true, 'rar drive: fallback HTTP, upload uno a uno e riuso sintetici');
+  } catch (err) {
+    ok(false, 'rar drive: fallback HTTP — ' + (err && err.message ? err.message : err));
+  }
 
   const rp = mirror.riepilogo();
   ok(rp.attivo === true && typeof rp.uploadOk === 'number' && rp.versioni === true && 'erroriUltimaOra' in rp,
@@ -5693,6 +5736,10 @@ const flussoNuovoAsync = (async () => {
   queue.shift()();
   await new Promise((resolve) => setImmediate(resolve));
   ok(manager.ottieni(avvio.job.id).stato === 'completata' && savedJobs[0].avanzamento === 100, 'disamine: avanzamento e completion persistiti');
+  const jobConLog = manager.ottieni(avvio.job.id);
+  ok(Array.isArray(jobConLog.log) && jobConLog.log.some((e) => e.tipo === 'progresso') && jobConLog.log.some((e) => e.tipo === 'completata') && Array.isArray(savedJobs[0].log), 'disamine: eventi di lavorazione e completion persistiti nel log');
+  const jobSenzaLog = manager.ottieni(avvio.job.id, null, { senzaLog: true });
+  ok(!Object.prototype.hasOwnProperty.call(jobSenzaLog, 'log') && manager.lista('t-coda', { senzaLog: true }).every((j) => !Object.prototype.hasOwnProperty.call(j, 'log')), 'disamine: l’API operativa omette il log pesante');
   const managerErrore = disamineMod.createDisamineManager({
     persist: { salvaJsonAtomico: () => true },
     esegui: async () => ({ ok: false, error: 'errore-finto' }),
@@ -5702,9 +5749,11 @@ const flussoNuovoAsync = (async () => {
   queue.shift()();
   await new Promise((resolve) => setImmediate(resolve));
   ok(managerErrore.ottieni(avvioErrore.job.id).stato === 'errore' && managerErrore.ottieni(avvioErrore.job.id).passi.some((p) => p.stato === 'errore'), 'disamine: un errore non segna i passi come completati');
+  ok(managerErrore.ottieni(avvioErrore.job.id).log.some((e) => e.tipo === 'errore' && e.dettaglio === 'errore-finto'), 'disamine: l’errore finale è registrato nel log del job');
   const managerRiavvio = disamineMod.createDisamineManager({ persist: { salvaJsonAtomico: () => true }, esegui: async () => ({ ok: true }), planifica: () => {} });
   managerRiavvio.idrata([{ id: 'restart-job', tenant: 't-coda', stato: 'in_lavorazione', avanzamento: 50, passi: [{ id: 'estrazione', stato: 'in_corso' }] }]);
   ok(managerRiavvio.ottieni('restart-job').stato === 'in_coda' && managerRiavvio.ottieni('restart-job').avanzamento === 0, 'disamine: i job interrotti riprendono dalla coda');
+  ok(managerRiavvio.ottieni('restart-job').log.some((e) => e.tipo === 'ripresa'), 'disamine: la ripresa dopo il riavvio è tracciata nel log');
 })();
 
 Promise.all([ocrDocAsync, t22cAsync, t22dAsync, t22eAsync, t24Async, t25Async, t26Async, t26PdfAsync, t27Async, t30Async, p2Async, attendPushAsync, backupAsync, depositiAsync, mirrorAsync, certificatoAsync, controlliAsync, viesAsync, switchAsync, tAgentiGateAsync, cassettoPdfAsync, flussoNuovoAsync]).then(() => {

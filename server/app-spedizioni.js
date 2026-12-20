@@ -50,6 +50,27 @@ function pulisciNome(nome) {
   return testo.trim().slice(0, NOME_MAX) || 'documento.bin';
 }
 
+function idMirror(valor) {
+  return String(valor || '').toLowerCase().replace(/[^a-f0-9]/g, '').slice(0, 40);
+}
+
+function nomeChunkMirror(spedId, fileId, seq) {
+  return 'v6-sped-' + idMirror(spedId) + '-' + idMirror(fileId) + '-chunk-' + String(seq).padStart(6, '0') + '.enc';
+}
+
+function infoChunkMirror(nome) {
+  const m = /^v6-sped-([a-f0-9]{6,40})-([a-f0-9]{6,40})-chunk-(\d{6})\.enc$/.exec(String(nome || ''));
+  return m ? { spedId: m[1], fileId: m[2], seq: Number(m[3]) } : null;
+}
+
+function specchiaChunk(spedId, fileId, seq, blob) {
+  try { require('./store-mirror.js').specchia(nomeChunkMirror(spedId, fileId, seq), blob); } catch (_) { return; }
+}
+
+function rimuoviChunkMirror(spedId, fileId, seq) {
+  try { require('./store-mirror.js').rimuovi(nomeChunkMirror(spedId, fileId, seq)); } catch (_) { return; }
+}
+
 function erroreTesto(err) {
   return String(err && err.message || err || 'errore')
     .replace(/((?:client_secret|refresh_token|access_token)=)[^\s&]+/gi, '$1[rimosso]')
@@ -247,7 +268,9 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
   function annullaFile(spedId, fileId, tenant) {
     const rec = mio(spedId, tenant);
     if (!rec) return;
-    rec.files = rec.files.filter((f) => f.id !== fileId);
+    const f = trovaFile(rec, fileId);
+    if (f) for (let s = 0; s < f.chunkTotal; s++) rimuoviChunkMirror(spedId, f.id, s);
+    rec.files = rec.files.filter((x) => x.id !== fileId);
     try { fs.rmSync(path.join(dir(spedId), fileId), { recursive: true, force: true }); } catch (_) { void 0; }
   }
 
@@ -287,6 +310,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     if (!blob) return { ok: false, error: 'Cifratura non disponibile (chiave dati mancante)' };
     try {
       fs.writeFileSync(path.join(dir(spedId), f.id, 'chunk-' + String(s).padStart(6, '0') + '.enc'), blob);
+      specchiaChunk(spedId, f.id, s, blob);
     } catch (err) {
       return { ok: false, error: 'Scrittura su disco fallita: ' + (err.message || 'errore') };
     }
@@ -321,7 +345,38 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
   }
 
   function rimuoviBytes(spedId) {
+    const rec = get(spedId);
+    if (rec) for (const f of rec.files || []) for (let s = 0; s < f.chunkTotal; s++) rimuoviChunkMirror(spedId, f.id, s);
     try { fs.rmSync(dir(spedId), { recursive: true, force: true }); } catch (_) { /* best-effort */ }
+  }
+
+  function ripristinaChunkMirror(cartellaMirror) {
+    const radice = String(cartellaMirror || '');
+    if (!radice) return { restaurati: 0, saltati: 0 };
+    let nomi;
+    try { nomi = fs.readdirSync(radice); } catch (_) { return { restaurati: 0, saltati: 0 }; }
+    let restaurati = 0, saltati = 0;
+    for (const nome of nomi) {
+      const info = infoChunkMirror(nome);
+      if (!info) continue;
+      const origine = path.join(radice, nome);
+      const destino = path.join(dir(info.spedId), info.fileId, 'chunk-' + String(info.seq).padStart(6, '0') + '.enc');
+      try {
+        if (!fs.statSync(origine).isFile()) continue;
+        if (fs.existsSync(destino)) {
+          fs.rmSync(origine, { force: true });
+          saltati++;
+          continue;
+        }
+        fs.mkdirSync(path.dirname(destino), { recursive: true });
+        try { fs.renameSync(origine, destino); } catch (_) {
+          fs.copyFileSync(origine, destino);
+          fs.rmSync(origine, { force: true });
+        }
+        restaurati++;
+      } catch (_) { saltati++; }
+    }
+    return { restaurati, saltati };
   }
 
   async function chiudi(spedId, tenant) {
@@ -414,13 +469,59 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
       try {
         blob = fs.readFileSync(path.join(dir(spedId), f.id, 'chunk-' + String(s).padStart(6, '0') + '.enc'));
       } catch (_) {
-        return { ok: false, error: 'File non piu\u2019 conservato' };
+        return { ok: false, error: 'Chunk ' + (s + 1) + '/' + f.chunkTotal + ' mancante: i byte non sono sul disco persistente' };
       }
       const chiaro = require('./app-crypto.js').decifraBuffer(blob);
-      if (!chiaro) return { ok: false, error: 'File illeggibile (chiave dati cambiata?)' };
+      if (!chiaro) return { ok: false, error: 'Chunk ' + (s + 1) + '/' + f.chunkTotal + ' illeggibile: chiave dati diversa o chunk corrotto' };
       dest(chiaro);
     }
     return { ok: true };
+  }
+
+  function apriLetturaFile(spedId, fileId, tenant) {
+    const rec = mio(spedId, tenant);
+    if (!rec || rec.stato !== 'chiusa' || !rec.conservazione) return { ok: false, error: 'File non scaricabile (servono spedizione chiusa e modalita\u2019 conservazione)' };
+    const f = trovaFile(rec, fileId);
+    if (!f || !f.sha256) return { ok: false, error: 'File non presente' };
+    const cache = new Map();
+    function chunk(seq) {
+      if (cache.has(seq)) {
+        const valore = cache.get(seq);
+        cache.delete(seq);
+        cache.set(seq, valore);
+        return valore;
+      }
+      let blob;
+      try { blob = fs.readFileSync(path.join(dir(spedId), f.id, 'chunk-' + String(seq).padStart(6, '0') + '.enc')); } catch (err) {
+        throw new Error('Chunk ' + (seq + 1) + '/' + f.chunkTotal + ' mancante: i byte non sono sul disco persistente', { cause: err });
+      }
+      const chiaro = require('./app-crypto.js').decifraBuffer(blob);
+      if (!chiaro) throw new Error('Chunk ' + (seq + 1) + '/' + f.chunkTotal + ' illeggibile: chiave dati diversa o chunk corrotto');
+      if (cache.size >= 2) cache.delete(cache.keys().next().value);
+      cache.set(seq, chiaro);
+      return chiaro;
+    }
+    const dimensione = Number(f.dimensione) || 0;
+    return {
+      ok: true,
+      lettura: {
+        dimensione,
+        leggi(pos, lunghezza) {
+          if (!Number.isInteger(pos) || pos < 0 || pos >= dimensione || !Number.isFinite(lunghezza) || lunghezza <= 0) return Buffer.alloc(0);
+          const quanti = Math.min(Math.floor(lunghezza), 1024 * 1024, dimensione - pos);
+          const parti = [];
+          const ultimo = pos + quanti;
+          for (let seq = Math.floor(pos / CHUNK); seq <= Math.floor((ultimo - 1) / CHUNK); seq++) {
+            const dati = chunk(seq);
+            const inizio = Math.max(pos, seq * CHUNK);
+            const fine = Math.min(ultimo, (seq + 1) * CHUNK);
+            if (fine > inizio) parti.push(dati.subarray(inizio - seq * CHUNK, fine - seq * CHUNK));
+          }
+          return Buffer.concat(parti);
+        },
+        chiudi() { cache.clear(); }
+      }
+    };
   }
 
   function datiCertificato(rec) {
@@ -524,6 +625,7 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
             const blob = cifra(pezzo);
             if (!blob) return { ok: false, error: 'Cifratura non disponibile' };
             fs.writeFileSync(path.join(dir(spedId), f.id, 'chunk-' + String(seq++).padStart(6, '0') + '.enc'), blob);
+            specchiaChunk(spedId, f.id, seq - 1, blob);
             totale += pezzo.length;
           }
           if (totale + resto.length > IMPORT_BYTE_MAX) return { ok: false, error: 'Il file sul link supera il limite di import di ' + Math.round(IMPORT_BYTE_MAX / 1024 / 1024) + ' MB: carica i file con l\u2019upload diretto' };
@@ -532,17 +634,18 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
           const blob = cifra(resto);
           if (!blob) return { ok: false, error: 'Cifratura non disponibile' };
           fs.writeFileSync(path.join(dir(spedId), f.id, 'chunk-' + String(seq++).padStart(6, '0') + '.enc'), blob);
+          specchiaChunk(spedId, f.id, seq - 1, blob);
           totale += resto.length;
         }
       } catch (err) {
         try { await lettore.cancel(); } catch (_) { /* ignora */ }
         try { fs.rmSync(path.join(dir(spedId), f.id), { recursive: true, force: true }); } catch (_) { /* ignora */ }
-        rec.files = rec.files.filter((x) => x.id !== f.id);
+        annullaFile(spedId, f.id, tenant);
         return { ok: false, error: 'Download interrotto: ' + (err.message || 'errore di rete') };
       }
       if (!totale) {
         try { fs.rmSync(path.join(dir(spedId), f.id), { recursive: true, force: true }); } catch (_) { /* ignora */ }
-        rec.files = rec.files.filter((x) => x.id !== f.id);
+        annullaFile(spedId, f.id, tenant);
         return { ok: false, error: 'Il link non ha restituito contenuto' };
       }
       f.dimensione = totale;
@@ -774,6 +877,8 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
     mio,
     elimina,
     scaricaFile,
+    apriLetturaFile,
+    ripristinaChunkMirror,
     importaLink,
     importaDriveCartella,
     certificato,
@@ -796,6 +901,7 @@ module.exports = {
   validaUrlImport,
   urlDownloadDaLink,
   idCartellaDriveDaLink,
+  nomeChunkMirror,
   eIpPrivato,
   CHUNK,
   FILE_MAX,

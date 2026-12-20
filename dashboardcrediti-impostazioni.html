@@ -20,6 +20,7 @@
     <a href="/dashboardcrediti">Panoramica</a>
     <a href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
     <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="operatore-only" href="/dashboardcrediti/sviluppo">Sviluppo</a>
     <a class="operatore-only" href="/dashboardcrediti/validazione">Validazione</a>
     <a href="/dashboardcrediti/coerenza">Coerenza</a>
     <a href="/dashboardcrediti/impostazioni" aria-current="page">Impostazioni</a>
@@ -46,7 +47,7 @@
 
   <section class="sezione" id="sezione-drive">
     <div class="intestazione"><h2>Google Drive per i report</h2><span class="dettaglio">Credenziali cifrate sul server</span></div>
-    <p class="vuoto">Inserisci qui le credenziali reali quando sei in produzione. La pagina non le rilegge: client secret e refresh token restano cifrati. Il salvataggio avvia automaticamente la verifica della connessione; poi scegli la cartella radice dei report V6crediti. Per importare cartelle nel dataroom serve lo scope <code>drive.readonly</code>; per i report serve <code>drive.file</code>. Se le credenziali erano state create solo per i report, rigenera il refresh token con entrambi gli scope. Il colore di stato è nel prefisso emoji del nome cartella (🟢 validato, 🟠 in attesa/integrazione, 🔴 refuso o errore), perché l’API Drive non espone un colore nativo.</p>
+    <p class="vuoto">Inserisci qui le credenziali reali quando sei in produzione. La pagina non le rilegge: client secret e refresh token restano cifrati. Il salvataggio avvia automaticamente la verifica della connessione; poi scegli la cartella radice dei report V6crediti. Per importare cartelle nel dataroom serve lo scope <code>drive.readonly</code>; per i report e per il fallback di estrazione RAR su Drive serve <code>drive.file</code>; il fallback crea una sottocartella dedicata sotto la radice configurata. Se le credenziali erano state create solo per i report, rigenera il refresh token con entrambi gli scope. Il colore di stato è nel prefisso emoji del nome cartella (🟢 validato, 🟠 in attesa/integrazione, 🔴 refuso o errore), perché l’API Drive non espone un colore nativo.</p>
     <div class="avviso" id="drive-stato">Carico lo stato Drive…</div>
     <div class="modulo">
       <label>Client ID <input type="text" id="drive-client-id" autocomplete="off" placeholder="Lascia vuoto per conservare"></label>

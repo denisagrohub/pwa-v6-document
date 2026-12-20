@@ -15,6 +15,40 @@ I file sensibili (documenti firmati, inviti, envelope, impostazioni, chiavi
 partner) arrivano sul bucket **già cifrati** AES-256-GCM (`V6_DATA_ENC_KEY`):
 sul bucket non finisce mai nulla in chiaro.
 
+### Chunk dei dataroom V6crediti
+
+I chunk cifrati dei file caricati o importati da Drive sono specchiati con nomi
+flat deterministici (`v6-sped-...enc`). All'avvio il mirror li scarica e li
+rimette nella directory `spedizioni/<dataroom>/<file>/` senza sovrascrivere i
+chunk locali già integri. In modalità **manifesto** i byte vengono eliminati
+dopo il calcolo dell'hash: il certificato resta, ma la disamina non può più
+aprire i file. Per analizzarli serve un dataroom con **Conserva i file** attivo.
+
+Durante una rotazione della chiave, `V6_DATA_ENC_KEY` viene usata per le nuove
+scritture e `V6_DATA_ENC_KEY_PREVIOUS` può contenere la chiave precedente solo
+per leggere i chunk e i dati specchiati. Non commettare mai nessuno dei due
+valori.
+
+### Estrazione RAR e fallback su Drive
+
+I RAR vengono prima letti a chunk e estratti in un workspace temporaneo locale;
+il file temporaneo di input viene eliminato subito dopo. Se lo workspace non è
+scrivibile o lo spazio o memoria non è sufficiente, il fallback usa le
+credenziali Drive già salvate e la cartella radice configurata. Crea
+`V6crediti/estrazioni/dataroom-<id>` e carica una voce alla volta, senza
+tenere tutto l'archivio o tutte le voci in RAM. Il scope Google necessario è
+`drive.file` (già richiesto per i report).
+
+I file già presenti nella cartella vengono riusati solo se nome, dimensione e
+MD5 coincidono. In caso di errore vengono eliminati solo i nuovi upload, non
+quelli esistenti. Le associazioni e le verifiche OCR conservano `driveFileId`,
+così la lettura successiva scarica il singolo file da Drive senza riaprire il
+RAR gigante. Il dataroom chiuso non viene re-importato o ricertificato.
+`V6_RAR_TMP_DIR` cambia solo il workspace locale facoltativo. I nested archive
+Drive vengono letti uno alla volta nel limite di memoria previsto; se un nested
+archive supera quel limite, il job mostra un errore esplicito invece di
+consumare tutta la RAM.
+
 ## Backup opzionale su Google Drive
 
 Lo snapshot giornaliero può essere copiato anche su Google Drive come secondo

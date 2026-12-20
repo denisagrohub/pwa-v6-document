@@ -12,6 +12,7 @@ const FASI = [
   { id: 'consegna', etichetta: 'Aggiornamento delle pratiche' }
 ];
 const STATI = ['in_coda', 'in_lavorazione', 'completata', 'errore'];
+const LOG_MAX = 200;
 
 function copia(job) {
   return JSON.parse(JSON.stringify(job));
@@ -59,6 +60,25 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
     return FASI.map((f) => Object.assign({}, f, { stato: 'in_attesa' }));
   }
 
+  function aggiungiLog(job, tipo, fase, dettaglio) {
+    if (!Array.isArray(job.log)) job.log = [];
+    const avanzamento = Number(job.avanzamento);
+    job.log.push({
+      ts: new Date(now()).toISOString(),
+      tipo: String(tipo || 'progresso').slice(0, 40),
+      fase: fase ? String(fase).slice(0, 60) : null,
+      avanzamento: Number.isFinite(avanzamento) ? Math.max(0, Math.min(100, Math.round(avanzamento))) : 0,
+      dettaglio: String(dettaglio || '').slice(0, 500)
+    });
+    if (job.log.length > LOG_MAX) job.log.splice(0, job.log.length - LOG_MAX);
+  }
+
+  function copiaSenzaLog(job, opzioni) {
+    const out = copia(job);
+    if (opzioni && opzioni.senzaLog) delete out.log;
+    return out;
+  }
+
   function avvia(dati) {
     const tenant = String((dati && dati.tenant) || '').trim();
     if (!tenant) return { ok: false, error: 'Tenant mancante' };
@@ -79,9 +99,11 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
       startedAt: null,
       completedAt: null,
       risultato: null,
-      error: null
+      error: null,
+      log: []
     };
     jobs.push(job);
+    aggiungiLog(job, 'avvio', 'in_coda', 'Disamina accodata');
     salva(true);
     pianifica(() => { void processa(); });
     return { ok: true, job: copia(job) };
@@ -103,6 +125,7 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
     if (d.dettaglio) job.dettaglio = String(d.dettaglio).slice(0, 300);
     if (job.stato === 'in_coda') job.stato = 'in_lavorazione';
     if (!job.startedAt) job.startedAt = new Date(now()).toISOString();
+    aggiungiLog(job, 'progresso', fase ? fase.id : job.faseCorrente, d.dettaglio || (fase && fase.etichetta) || '');
     pubblica(job);
   }
 
@@ -110,6 +133,7 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
     attivo = job.id;
     job.stato = 'in_lavorazione';
     job.startedAt = new Date(now()).toISOString();
+    aggiungiLog(job, 'avvio', 'in_lavorazione', 'Esecuzione avviata');
     salva(true);
     try {
       const risultato = await esegui(job, (dati) => progresso(job.id, dati));
@@ -128,6 +152,7 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
         if (corrente) corrente.stato = 'errore';
       }
       job.completedAt = new Date(now()).toISOString();
+      aggiungiLog(job, fallito ? 'errore' : 'completata', fallito ? 'errore' : 'conclusa', fallito ? job.error : 'Disamina completata');
       salva(true);
       const attesa = attese.get(job.id);
       if (attesa) {
@@ -138,6 +163,7 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
       job.stato = 'errore';
       job.error = String(err && err.message || 'Errore inatteso').slice(0, 500);
       job.completedAt = new Date(now()).toISOString();
+      aggiungiLog(job, 'errore', 'errore', job.error);
       job.passi.forEach((p) => { if (p.stato === 'in_corso') p.stato = 'errore'; });
       salva(true);
       const attesa = attese.get(job.id);
@@ -165,19 +191,20 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
     return new Promise((resolve, reject) => attese.set(job.id, { resolve, reject }));
   }
 
-  function lista(tenant) {
-    return jobs.filter((j) => !tenant || j.tenant === tenant).map(copia).reverse();
+  function lista(tenant, opzioni) {
+    return jobs.filter((j) => !tenant || j.tenant === tenant).map((j) => copiaSenzaLog(j, opzioni)).reverse();
   }
 
-  function ottieni(id, tenant) {
+  function ottieni(id, tenant, opzioni) {
     const job = jobDi(id);
     if (!job || (tenant && job.tenant !== tenant)) return null;
-    return copia(job);
+    return copiaSenzaLog(job, opzioni);
   }
 
   function idrata(dati) {
     jobs = Array.isArray(dati) ? dati.filter((j) => j && STATI.includes(j.stato)).map((j) => Object.assign(j, {
-      passi: Array.isArray(j.passi) && j.passi.length ? j.passi : inizializzaPassed()
+      passi: Array.isArray(j.passi) && j.passi.length ? j.passi : inizializzaPassed(),
+      log: Array.isArray(j.log) ? j.log : []
     })) : [];
     jobs.forEach((j) => {
       if (j.stato === 'in_lavorazione') {
@@ -187,6 +214,7 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
         j.startedAt = null;
         j.passi.forEach((p) => { if (p.stato === 'in_corso') p.stato = 'in_attesa'; });
         j.error = 'Ripresa dopo il riavvio del server';
+        aggiungiLog(j, 'ripresa', 'in_coda', j.error);
       }
     });
     salva(true);
@@ -196,4 +224,4 @@ function createDisamineManager({ persist, clock, esegui, planifica } = {}) {
   return { avvia, attendi, lista, ottieni, idrata, progresso, aggiorna, FILE, FASI };
 }
 
-module.exports = { FILE, FASI, STATI, createDisamineManager };
+module.exports = { FILE, FASI, STATI, LOG_MAX, createDisamineManager };

@@ -290,9 +290,13 @@ function chiudiExtractorRar(extractor) {
   if (!extractor || !extractor._archive || typeof extractor.closeArc !== 'function') return;
   try { extractor.closeArc(); } catch (_) { return; }
 }
-function leggiRar(buffer) {
+function leggiRar(buffer, opzioni) {
   return (async () => {
     const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+    const notify = (evento) => {
+      if (!opzioni || typeof opzioni.onVoce !== 'function') return;
+      try { opzioni.onVoce(evento); } catch (_) { return; }
+    };
     let extractor = null;
     try {
       if (fabbricaUnrar === null) {
@@ -321,27 +325,123 @@ function leggiRar(buffer) {
         const h = item.fileHeader || {};
         const nome = String(h.name || '').replace(/\\/g, '/');
         if (!nome || nome.endsWith('/') || (h.flags && h.flags.directory)) continue;
-        if (!item.extraction) { fallite.push({ nome, motivo: 'File non estratto' }); continue; }
+        if (!item.extraction) {
+          fallite.push({ nome, motivo: 'File non estratto' });
+          notify({ voci: entries.length + fallite.length, byte: totale, errore: true });
+          continue;
+        }
         const dati = Buffer.from(item.extraction);
         totale += dati.length;
         if (totale > ARCHIVIO_MAX_BYTE) return { ok: false, error: 'Archivio troppo grande (oltre ' + Math.round(ARCHIVIO_MAX_BYTE / 1024 / 1024) + ' MB decompressi)' };
         entries.push({ nome, dati, sha256: crypto.createHash('sha256').update(dati).digest('hex') });
         if (entries.length > ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
+        notify({ voci: entries.length + fallite.length, byte: totale, errore: false });
       }
       if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
       return { ok: true, entries, fallite };
     } catch (err) {
-      return { ok: false, error: 'Archivio RAR non leggibile: ' + err.message };
+      return { ok: false, error: 'Archivio RAR non leggibile: ' + err.message, codice: err && (err.codice || err.code || err.reason) || null };
     } finally {
       chiudiExtractorRar(extractor);
     }
   })();
 }
 
+function sha256File(percorso) {
+  const fs = require('fs');
+  const hash = require('crypto').createHash('sha256');
+  const fd = fs.openSync(percorso, 'r');
+  const buffer = Buffer.alloc(1024 * 1024);
+  try {
+    for (;;) {
+      const letti = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (!letti) break;
+      hash.update(buffer.subarray(0, letti));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function leggiRarDaFile(percorso, opzioni) {
+  return (async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const targetPath = opzioni && opzioni.targetPath;
+    if (!targetPath) return { ok: false, error: 'Directory di estrazione RAR mancante' };
+    const notify = (evento) => {
+      if (!opzioni || typeof opzioni.onVoce !== 'function') return;
+      try { opzioni.onVoce(evento); } catch (_) { return; }
+    };
+    let extractor = null;
+    const trasformati = new Map();
+    let contatore = 0;
+    try {
+      if (fabbricaUnrar === null) {
+        try { fabbricaUnrar = require('node-unrar-js/dist/js/unrar'); } catch (_) { fabbricaUnrar = false; }
+      }
+      if (!fabbricaUnrar) return { ok: false, error: 'Lettore RAR non installato sul server (manca node-unrar-js)' };
+      const mod = await fabbricaUnrar();
+      const { ExtractorFile } = require('node-unrar-js/dist/js/ExtractorFile');
+      extractor = new ExtractorFile(mod, String(percorso), String(targetPath), '', (nome) => {
+        const chiave = String(nome || '').replace(/\\/g, '/');
+        const safe = 'voce-' + (contatore++) + '-' + require('crypto').createHash('sha256').update(chiave).digest('hex').slice(0, 16);
+        if (!trasformati.has(chiave)) trasformati.set(chiave, []);
+        trasformati.get(chiave).push(safe);
+        return safe;
+      });
+      mod.extractor = extractor;
+      const estratti = extractor.extract();
+      const entries = [];
+      const fallite = [];
+      let totale = 0;
+      for (const item of estratti.files) {
+        const h = item.fileHeader || {};
+        const nome = String(h.name || '').replace(/\\/g, '/');
+        if (!nome || nome.endsWith('/') || (h.flags && h.flags.directory)) continue;
+        const nomi = trasformati.get(nome) || [];
+        const safe = nomi.shift();
+        const fileEstratto = safe ? path.join(String(targetPath), safe) : null;
+        if (!fileEstratto || !fs.existsSync(fileEstratto)) {
+          fallite.push({ nome, motivo: 'File non estratto' });
+          notify({ voci: entries.length + fallite.length, byte: totale, errore: true });
+          continue;
+        }
+        const stat = fs.statSync(fileEstratto);
+        const sha256 = sha256File(fileEstratto);
+        totale += stat.size;
+        if (totale > ARCHIVIO_MAX_BYTE) return { ok: false, error: 'Archivio troppo grande (oltre ' + Math.round(ARCHIVIO_MAX_BYTE / 1024 / 1024) + ' MB decompressi)' };
+        entries.push({ nome, percorso: fileEstratto, byte: stat.size, sha256 });
+        if (entries.length > ARCHIVIO_MAX_VOCI) return { ok: false, error: 'Archivio con troppe voci (oltre ' + ARCHIVIO_MAX_VOCI + ')' };
+        notify({ voci: entries.length + fallite.length, byte: totale, errore: false });
+      }
+      if (!entries.length && !fallite.length) return { ok: false, error: 'Archivio vuoto' };
+      return { ok: true, entries, fallite };
+    } catch (err) {
+      return { ok: false, error: 'Archivio RAR non leggibile: ' + err.message, codice: err && (err.codice || err.code || err.reason) || null };
+    } finally {
+      if (extractor && extractor.fileMap) {
+        for (const fd of Object.keys(extractor.fileMap)) {
+          try { fs.closeSync(Number(fd)); } catch (_) { void 0; }
+        }
+      }
+      chiudiExtractorRar(extractor);
+    }
+  })();
+}
+
+function leggiArchivioDaFile(nome, percorso, opzioni) {
+  if (/\.rar$/i.test(String(nome || ''))) return leggiRarDaFile(percorso, opzioni);
+  try { return Promise.resolve(leggiZip(require('fs').readFileSync(percorso))); } catch (err) {
+    return Promise.resolve({ ok: false, error: 'Archivio non leggibile: ' + err.message });
+  }
+}
+
 /* Smistamento per estensione: il resto del server non deve sapere se il
  * cedente ha caricato uno .zip o un .rar (o entrambi annidati). */
-function leggiArchivio(nome, buffer) {
-  return /\.rar$/i.test(String(nome || '')) ? leggiRar(buffer) : Promise.resolve(leggiZip(buffer));
+function leggiArchivio(nome, buffer, opzioni) {
+  return /\.rar$/i.test(String(nome || '')) ? leggiRar(buffer, opzioni) : Promise.resolve(leggiZip(buffer));
 }
 
 /* Riconoscimento dal TESTO del documento (OCR): il nome puo' non dire nulla
@@ -1419,6 +1519,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       cid: file.cid, associatoAt: now()
     };
     if (entry) allegato.entry = entry;
+    if (ref && ref.driveFileId) allegato.driveFileId = String(ref.driveFileId);
     const precedente = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && (x.entry || null) === (allegato.entry || null) && x.sha256 === allegato.sha256);
     if (precedente && precedente.validazioneOperatore) allegato.validazioneOperatore = precedente.validazioneOperatore;
     if (!precedente) {
@@ -1847,6 +1948,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
           cid: f.cid, associatoAt: now()
         };
         if (entry) allegato.entry = entry;
+        if (patch.file && patch.file.driveFileId) allegato.driveFileId = String(patch.file.driveFileId);
         const giaVista = (v.files || []).find((x) => x.fileId === allegato.fileId && x.spedizioneId === allegato.spedizioneId && x.verifica);
         if (giaVista) allegato.verifica = giaVista.verifica;
         if (item.multipla) {
@@ -1984,7 +2086,25 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     return { ok: true, riconfermate, scheda: viewScheda(s) };
   }
 
-  function registraVerifica(tenant, spedizioneId, fileId, verifica) {
+  function driveFilePerEntry(tenant, spedizioneId, fileId, entry) {
+    const cerca = (voci) => {
+      for (const v of voci || []) {
+        for (const f of v.files || []) {
+          if (f.spedizioneId === String(spedizioneId) && f.fileId === String(fileId)
+            && String(f.entry || '') === String(entry || '') && f.driveFileId) return String(f.driveFileId);
+        }
+      }
+      return null;
+    };
+    for (const p of pratiche.filter((x) => x.tenant === tenant)) {
+      const trovato = cerca(p.voci);
+      if (trovato) return trovato;
+    }
+    const registro = schede.find((x) => x.tenant === tenant);
+    return registro ? cerca(registro.voci) : null;
+  }
+
+  function registraVerifica(tenant, spedizioneId, fileId, verifica, riferimento) {
     if (!tenant || !spedizioneId || !fileId) return { ok: false, error: 'Tenant, spedizione o file mancanti' };
     if (!verifica || typeof verifica !== 'object') return { ok: false, error: 'Verifica mancante' };
     const dataDoc = Array.isArray(verifica.date) && verifica.date.length
@@ -1993,7 +2113,9 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
     let toccate = 0;
     const vociToccate = [];
     const attacca = (v, giorni) => {
-      const al = (v.files || []).find((x) => x.spedizioneId === String(spedizioneId) && x.fileId === String(fileId));
+      const al = (v.files || []).find((x) => x.spedizioneId === String(spedizioneId) && x.fileId === String(fileId)
+        && (!riferimento || !riferimento.entry || x.entry === riferimento.entry)
+        && (!riferimento || !riferimento.driveFileId || x.driveFileId === String(riferimento.driveFileId)));
       if (!al) return;
       al.verifica = {
         esito: verifica.esito === 'ok' ? 'ok' : 'avviso',
@@ -3090,7 +3212,7 @@ function logoV6creditiBuf() {
         || analizzaNome(segmenti[segmenti.length - 1])
         || analizzaNome(senzaRadice)
         || analizzaNome(f.nome);
-      if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId }); continue; }
+      if (!pat) { risultato.ambigui.push({ nome: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined, driveFileId: f.driveFileId || undefined }); continue; }
       const gemelloDi = nomeBase !== f.nome ? nomeBase : null;
       if (gemelloDi && baseGiaUsato.has(normaNome(gemelloDi))) continue;
       for (const codice of pat.kyc) {
@@ -3101,9 +3223,9 @@ function logoV6creditiBuf() {
         if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
-        const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256 } });
+        const esito = voceCedente(tenant, codice, { file: { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256, driveFileId: f.driveFileId } });
         if (esito.ok && !prima) {
-          risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined });
+          risultato.kyc.push({ voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined, driveFileId: f.driveFileId || undefined });
           segnaSha(codice, f.sha256);
           baseGiaUsato.add(normaNome(nomeBase));
           break;
@@ -3123,9 +3245,9 @@ function logoV6creditiBuf() {
         if (gemelloDi && (voce.files || []).some((x) => nomeSenzaFirma(x.nome) === gemelloDi)) continue;
         const prima = (voce.files || []).some((x) => x.fileId === String(f.fileId) && x.spedizioneId === String(f.spedizioneId));
         if ((voce.files || []).length && !item.multipla) continue;
-        const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256 });
+        const esito = associaFile(p.id, tenant, codice, { spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry, sha256: f.sha256, driveFileId: f.driveFileId });
         if (esito.ok && !prima) {
-          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined });
+          risultato.associazioni.push({ pratica: p.codice, voce: codice, file: f.nome, spedizioneId: f.spedizioneId, fileId: f.fileId, entry: f.entry || undefined, driveFileId: f.driveFileId || undefined });
           segnaSha(codice, f.sha256);
           baseGiaUsato.add(normaNome(nomeBase));
           break;
@@ -4281,12 +4403,12 @@ function logoV6creditiBuf() {
     propostaNorma, listaProposteNorme, accettaPropostaNorma, scartaPropostaNorma,
     aggiungiComparabile, listaComparabili, eliminaComparabile, forbicePrezzo,
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
-    creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica,
+    creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica, driveFilePerEntry,
     shaAssociatePratiche, archiviEstratti, segnaArchivioEstratto,
     reportPdf, listaRichiestaDocumentiPdf, registraReport, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
     salvaCoerenzaStudio, coerenzaStudio, registraCoerenzaStudioExecution,
-    serialize, hydrate, stats, leggiZip, leggiArchivio
+    serialize, hydrate, stats, leggiZip, leggiArchivio, leggiRarDaFile, leggiArchivioDaFile
   };
 }
 
-module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, FLUSSI_PRATICA: flusso.FLUSSI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, leggiRar, leggiArchivio, statoVoceDi };
+module.exports = { createCreditiStore, TEMPLATES, KYC_CEDENTE, STATI_PRATICA, FLUSSI_PRATICA: flusso.FLUSSI_PRATICA, STATI_VOCE, ESITI, ESITI_CREDITO, ESITO_CREDITO_LABEL, GRAVITA_CREDITO, STATI_CASSETTO, FAMIGLIE_DOC, ARCHIVIO_MAX_BYTE, ARCHIVIO_MAX_VOCI, analizzaNome, analizzaTesto, nomeSenzaFirma, fileAperto, leggiZip, leggiRar, leggiRarDaFile, leggiArchivio, leggiArchivioDaFile, statoVoceDi };
