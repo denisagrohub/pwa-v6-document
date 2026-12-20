@@ -19,11 +19,16 @@ sul bucket non finisce mai nulla in chiaro.
 
 Lo snapshot giornaliero può essere copiato anche su Google Drive come secondo
 backup cifrato. La copia è disattivata di default: per attivarla servono le
-credenziali Drive già configurate in V6crediti e queste variabili:
+credenziali Drive già configurate in V6crediti. Il flag **Attiva backup cifrato
+degli snapshot su Drive** e la cartella backup si salvano dalle **Impostazioni**,
+in un file cifrato dedicato; quando il flag è attivo si può creare una
+nuova cartella o selezionarne una esistente. Il flag salvato ha precedenza sulle
+variabili d’ambiente, che restano il fallback per la configurazione deploy:
 
-- `V6_DRIVE_BACKUP=1`: attiva la copia dopo ogni snapshot;
-- `V6_DRIVE_BACKUP_FOLDER_ID`: cartella Drive dedicata ai backup; in assenza
-  usa la cartella radice Drive configurata in V6crediti;
+- `V6_DRIVE_BACKUP=1`: attiva la copia dopo ogni snapshot se il flag dashboard
+  non è stato salvato;
+- `V6_DRIVE_BACKUP_FOLDER_ID`: cartella Drive dedicata ai backup se non è stata
+  selezionata una cartella dal dashboard; in assenza usa la cartella radice Drive;
 - `V6_DRIVE_BACKUP_MAX`: numero di versioni conservate (default `5`);
 - `V6_DRIVE_BACKUP_RETRY_MS`: pausa base dei retry (default `250` ms);
 - `V6_DRIVE_BACKUP_MAX_MB`: limite del blob e dello snapshot ripristinato
@@ -35,8 +40,9 @@ contiene nomi di aziende o documenti. Se l'upload Drive fallisce, lo snapshot
 non viene marcato come completato e il controllo successivo può ritentarlo.
 Il mirror Supabase e i report Drive esistenti non vengono modificati.
 
-Per elencare i backup o ripristinarli in una directory separata, con le stesse
-credenziali e la stessa chiave di cifratura nell'ambiente:
+Per elencare i backup o ripristinarli in una directory separata, il comando
+usa le stesse impostazioni cifrate del dashboard o le variabili d’ambiente,
+con la stessa chiave di cifratura:
 
 ```bash
 node scripts/drive-backup.js lista

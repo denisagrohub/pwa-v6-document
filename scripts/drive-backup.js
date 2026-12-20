@@ -2,8 +2,10 @@
 'use strict';
 
 const path = require('path');
+const persist = require('../server/store-persist.js');
 const driveMod = require('../server/app-drive.js');
 const driveBackup = require('../server/app-drive-backup.js');
+const driveBackupSettingsMod = require('../server/app-drive-backup-settings.js');
 
 function usage() {
   console.log('Uso: node scripts/drive-backup.js lista');
@@ -12,17 +14,13 @@ function usage() {
 
 async function main() {
   const comando = process.argv[2] || 'lista';
-  const client = driveMod.createDriveClient({
-    credenziali: {
-      clientId: process.env.V6_DRIVE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID,
-      clientSecret: process.env.V6_DRIVE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET,
-      refreshToken: process.env.V6_DRIVE_REFRESH_TOKEN,
-      rootFolderId: process.env.V6_DRIVE_ROOT_FOLDER_ID
-    }
-  });
+  const credenziali = driveMod.createDriveCredentialsStore({ persist, env: process.env });
+  const impostazioni = driveBackupSettingsMod.createDriveBackupSettings({ persist, env: process.env });
+  const client = driveMod.createDriveClient({ credenziali: credenziali.valori() });
   driveBackup.configura({
     getClient: () => client,
-    cartellaId: () => process.env.V6_DRIVE_BACKUP_FOLDER_ID || process.env.V6_DRIVE_ROOT_FOLDER_ID || ''
+    attivo: () => impostazioni.stato(credenziali.valori().rootFolderId).backupAttivo,
+    cartellaId: () => impostazioni.valori(credenziali.valori().rootFolderId).folderId
   });
   if (comando === 'lista') {
     const esito = await driveBackup.elencaSnapshot();

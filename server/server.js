@@ -4535,8 +4535,10 @@ function salvaCrediti() {
 creditiStore.hydrate(persist.leggiJson('v6-sign-crediti.json') || {});
 
 const driveMod = require('./app-drive.js');
+const driveBackupSettingsMod = require('./app-drive-backup-settings.js');
 const disamineMod = require('./app-disamine.js');
 const driveCredenziali = driveMod.createDriveCredentialsStore({ persist });
+const driveBackupImpostazioni = driveBackupSettingsMod.createDriveBackupSettings({ persist, env: process.env });
 let disamineManager = null;
 let driveClientCache = null;
 let driveClientFingerprint = '';
@@ -4553,17 +4555,22 @@ function driveClient() {
   return driveClientCache;
 }
 
+function driveStato() {
+  return Object.assign(driveCredenziali.stato(), driveBackupImpostazioni.stato(driveCredenziali.valori().rootFolderId));
+}
+
 driveBackup.configura({
   getClient: driveClient,
-  cartellaId: () => String(process.env.V6_DRIVE_BACKUP_FOLDER_ID || driveCredenziali.valori().rootFolderId || '').trim()
+  attivo: () => driveStato().backupAttivo,
+  cartellaId: () => String(driveStato().backupFolderId || '').trim()
 });
 
 async function verificaDrive() {
   const client = driveClient();
-  if (!client) return { ok: false, error: 'Credenziali Drive incomplete', stato: driveCredenziali.stato() };
+  if (!client) return { ok: false, error: 'Credenziali Drive incomplete', stato: driveStato() };
   const esito = await client.verificaConnessione();
   const salvato = driveCredenziali.registraVerifica(esito);
-  return Object.assign({}, esito, { stato: driveCredenziali.stato(), salvataggio: salvato.ok !== false });
+  return Object.assign({}, esito, { stato: driveStato(), salvataggio: salvato.ok !== false });
 }
 
 /* Professionisti partner e richieste di revisione: persistenza durabile
@@ -5443,13 +5450,14 @@ async function handleGestioneCreditiAnalizza(req, res) {
 async function handleGestioneDrive(req, res) {
   if (!accessOk(req, res)) return;
   if (!soloOperatore(req, res)) return;
-  if (req.method === 'GET') return sendJson(res, 200, { ok: true, drive: driveCredenziali.stato() });
+  if (req.method === 'GET') return sendJson(res, 200, { ok: true, drive: driveStato() });
   if (req.method === 'DELETE') {
-    const stato = driveCredenziali.rimuovi();
+    driveBackupImpostazioni.rimuovi();
+    driveCredenziali.rimuovi();
     driveClientCache = null;
     driveClientFingerprint = '';
     audit.append('operatore', 'crediti-drive-rimosso', {});
-    return sendJson(res, 200, { ok: true, drive: stato });
+    return sendJson(res, 200, { ok: true, drive: driveStato() });
   }
   let payload;
   try { payload = await readJsonBody(req); } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
@@ -5460,7 +5468,20 @@ async function handleGestioneDrive(req, res) {
   if (!salvato.ok) return sendJson(res, salvato.stato || 400, { ok: false, error: salvato.error });
   audit.append('operatore', 'crediti-drive-salvato', { campi: salvato.campi || [] });
   const connessione = await verificaDrive();
-  return sendJson(res, 200, { ok: true, drive: driveCredenziali.stato(), connessione });
+  return sendJson(res, 200, { ok: true, drive: driveStato(), connessione });
+}
+
+async function handleGestioneDriveBackup(req, res) {
+  if (!accessOk(req, res)) return;
+  if (!soloOperatore(req, res)) return;
+  let payload;
+  try { payload = await readJsonBody(req); } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  const attivo = payload && (payload.attivo !== undefined ? payload.attivo : payload.backupAttivo);
+  if (typeof attivo !== 'boolean') return sendJson(res, 400, { ok: false, error: 'Il flag backupAttivo deve essere booleano' });
+  const salvato = driveBackupImpostazioni.aggiorna({ attivo });
+  if (!salvato.ok) return sendJson(res, salvato.stato || 400, { ok: false, error: salvato.error });
+  audit.append('operatore', 'crediti-drive-backup-salvato', { attivo });
+  return sendJson(res, 200, { ok: true, drive: driveStato() });
 }
 
 async function handleGestioneDriveVerifica(req, res) {
@@ -5483,7 +5504,13 @@ async function handleGestioneDriveCartelle(req, res) {
     const payload = await readJsonBody(req);
     const nome = String((payload && payload.nome) || '').trim();
     if (!nome) return sendJson(res, 400, { ok: false, error: 'Nome cartella mancante' });
+    const perBackup = !!(payload && payload.backup === true);
     const folder = await client.creaCartella(nome, payload && payload.parentId);
+    if (perBackup) {
+      const salvato = driveBackupImpostazioni.impostaCartella(folder.id, folder.name || nome);
+      if (!salvato.ok) return sendJson(res, 400, { ok: false, error: salvato.error });
+      return sendJson(res, 200, { ok: true, drive: driveStato(), cartella: { id: folder.id, nome: folder.name } });
+    }
     return sendJson(res, 200, { ok: true, cartella: { id: folder.id, nome: folder.name } });
   } catch (err) {
     return sendJson(res, 502, { ok: false, error: driveMod.erroreGoogle(err) });
@@ -5501,9 +5528,12 @@ async function handleGestioneDriveCartella(req, res) {
   if (!id) return sendJson(res, 400, { ok: false, error: 'Cartella mancante' });
   try {
     const folder = await client.ottieniCartella(id);
-    const salvato = driveCredenziali.impostaCartella(id, folder.name || (payload && payload.nome) || 'V6crediti');
+    const perBackup = !!(payload && payload.backup === true);
+    const salvato = perBackup
+      ? driveBackupImpostazioni.impostaCartella(id, folder.name || (payload && payload.nome) || 'Backup V6')
+      : driveCredenziali.impostaCartella(id, folder.name || (payload && payload.nome) || 'V6crediti');
     if (!salvato.ok) return sendJson(res, 400, { ok: false, error: salvato.error });
-    return sendJson(res, 200, { ok: true, drive: driveCredenziali.stato(), cartella: { id: folder.id, nome: folder.name } });
+    return sendJson(res, 200, { ok: true, drive: driveStato(), cartella: { id: folder.id, nome: folder.name } });
   } catch (err) {
     return sendJson(res, 502, { ok: false, error: driveMod.erroreGoogle(err) });
   }
@@ -9091,6 +9121,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/app/gestione/crediti-drive' && ['GET', 'POST', 'DELETE'].includes(req.method)) {
     return handleGestioneDrive(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
+  }
+  if (pathname === '/api/app/gestione/crediti-drive/backup' && req.method === 'POST') {
+    return handleGestioneDriveBackup(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (pathname === '/api/app/gestione/crediti-drive/verifica' && req.method === 'POST') {
     return handleGestioneDriveVerifica(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

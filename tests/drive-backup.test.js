@@ -117,6 +117,22 @@ module.exports = async function driveBackupTests(ok) {
     const destinationMalevola = nuovaDirectory();
     const esitoMalevolo = await driveBackup.ripristinaSnapshot({ nome: malevoloSalvato.nome, destDir: destinationMalevola });
     ok(!esitoMalevolo.ok && !fs.existsSync(path.join(path.dirname(destinationMalevola), fuori)), 'drive backup: path traversal nel manifest rifiutato');
+
+    const settingsMod = require('../server/app-drive-backup-settings.js');
+    let settingsValue = null;
+    const settingsPersist = {
+      leggiJsonCifrato: () => settingsValue ? JSON.parse(JSON.stringify(settingsValue)) : null,
+      salvaJsonCifrato: (_file, value) => { settingsValue = JSON.parse(JSON.stringify(value)); return true; },
+      rimuovi: () => { settingsValue = null; return true; }
+    };
+    const settings = settingsMod.createDriveBackupSettings({ persist: settingsPersist, env: {} });
+    const settingsLetti = settingsMod.createDriveBackupSettings({ persist: settingsPersist, env: {} });
+    ok(settings.aggiorna({ attivo: true }).ok && settings.impostaCartella('folder-ui', 'Cartella UI').ok, 'drive backup settings: salvataggio flag e cartella');
+    ok(settingsLetti.stato().backupAttivo === true && settingsLetti.stato().backupFolderId === 'folder-ui' && settingsLetti.stato().backupFolderNome === 'Cartella UI', 'drive backup settings: lettura lazy condiviso senza reload manuale');
+    ok(settingsLetti.aggiorna({ attivo: false }).ok && settings.stato().backupAttivo === false && !settingsLetti.aggiorna({ attivo: 'sì' }).ok, 'drive backup settings: flag booleano e disattivabile');
+    settingsValue = null;
+    const settingsEnv = settingsMod.createDriveBackupSettings({ persist: settingsPersist, env: { V6_DRIVE_BACKUP: '1', V6_DRIVE_BACKUP_FOLDER_ID: 'folder-env' } });
+    ok(settingsEnv.stato().backupAttivo === true && settingsEnv.stato().backupFolderId === 'folder-env' && settingsEnv.stato().backupAttivoFonte === 'ambiente', 'drive backup settings: environment resta fallback');
   } finally {
     driveBackup.configura({ getClient: null, cartellaId: null });
     for (const nome of nomiEnv) {

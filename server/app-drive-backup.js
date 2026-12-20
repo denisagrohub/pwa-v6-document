@@ -7,17 +7,19 @@ const crypto = require('crypto');
 const cryptoData = require('./app-crypto.js');
 
 const PREFISSO = 'v6-backup-';
-let configurazione = { getClient: null, cartellaId: null };
+let configurazione = { getClient: null, cartellaId: null, attivo: null };
 
 function configura(valori) {
   const v = valori || {};
   configurazione = {
     getClient: typeof v.getClient === 'function' ? v.getClient : null,
-    cartellaId: typeof v.cartellaId === 'function' ? v.cartellaId : v.cartellaId || null
+    cartellaId: typeof v.cartellaId === 'function' ? v.cartellaId : v.cartellaId || null,
+    attivo: typeof v.attivo === 'function' ? v.attivo : null
   };
 }
 
 function attivo() {
+  if (typeof configurazione.attivo === 'function') return !!configurazione.attivo();
   return String(process.env.V6_DRIVE_BACKUP || '').trim() === '1';
 }
 
@@ -36,7 +38,7 @@ function clientCorrente() {
 
 function cartellaCorrente() {
   const id = typeof configurazione.cartellaId === 'function' ? configurazione.cartellaId() : configurazione.cartellaId;
-  if (!id) throw new Error('Configura V6_DRIVE_BACKUP_FOLDER_ID o la cartella radice Drive');
+  if (!id) throw new Error('Scegli una cartella backup nelle Impostazioni o configura V6_DRIVE_BACKUP_FOLDER_ID');
   return String(id);
 }
 
