@@ -374,16 +374,18 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
     return creaCartella(nome, parentId);
   }
 
-  async function caricaPDF({ nome, bytes, cartellaId, descrizione }) {
-    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('PDF vuoto');
+  async function caricaFile({ nome, bytes, cartellaId, descrizione, mimeType }) {
+    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('File vuoto');
+    const tipo = String(mimeType || 'application/octet-stream').trim();
+    if (!/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/.test(tipo)) throw new Error('Tipo MIME non valido');
     const access = await accessToken();
     const boundary = '----V6Drive' + crypto.randomBytes(12).toString('hex');
     const metadata = Buffer.from('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify({
-      name: senzaControlli(String(nome || 'report.pdf').replace(/[\\/]/g, '_')).slice(0, 240),
+      name: senzaControlli(String(nome || 'file.bin').replace(/[\\/]/g, '_')).slice(0, 240),
       parents: [cartellaId],
       description: String(descrizione || '').slice(0, 1000)
     }) + '\r\n', 'utf8');
-    const media = Buffer.from('--' + boundary + '\r\nContent-Type: application/pdf\r\n\r\n', 'utf8');
+    const media = Buffer.from('--' + boundary + '\r\nContent-Type: ' + tipo + '\r\n\r\n', 'utf8');
     const footer = Buffer.from('\r\n--' + boundary + '--\r\n', 'utf8');
     const body = Buffer.concat([metadata, media, bytes, footer]);
     const data = await richiesta(uploadBase + '/files?' + new URLSearchParams({ uploadType: 'multipart', fields: 'id,name,webViewLink,webContentLink,parents,modifiedTime' }).toString(), {
@@ -393,6 +395,18 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
     });
     if (!data.id) throw new Error('Upload Drive non riuscito');
     return data;
+  }
+
+  async function caricaPDF(args) {
+    if (!Buffer.isBuffer(args.bytes) || !args.bytes.length) throw new Error('PDF vuoto');
+    return caricaFile(Object.assign({}, args, { nome: args.nome || 'report.pdf', mimeType: 'application/pdf' }));
+  }
+
+  async function eliminaFile(id) {
+    const fileId = idDriveValido(id);
+    if (!fileId) throw new Error('ID file Drive non valido');
+    await drive('/files/' + encodeURIComponent(fileId) + '?' + new URLSearchParams({ supportsAllDrives: 'true' }).toString(), { method: 'DELETE' });
+    return { ok: true };
   }
 
   function emojiStato(stato) {
@@ -426,7 +440,7 @@ function createDriveClient({ credenziali, env, fetchFn, clock } = {}) {
     return { ok: true, file, cartella, radice, radiceDaSalvare };
   }
 
-  return { verificaConnessione, elencaCartelle, elencaFileCartella, ottieniCartella, scaricaFile, creaCartella, aggiornaCartella, trovaOCreaCartella, caricaPDF, salvaReport, accessToken };
+  return { verificaConnessione, elencaCartelle, elencaFileCartella, ottieniCartella, scaricaFile, creaCartella, aggiornaCartella, trovaOCreaCartella, caricaFile, caricaPDF, eliminaFile, salvaReport, accessToken };
 }
 
 module.exports = { FILE, CAMPI, OBBLIGATORI, MAX_CARTELLA_FILE, MAX_CARTELLA_CARTELLE, createDriveCredentialsStore, createDriveClient, erroreGoogle };

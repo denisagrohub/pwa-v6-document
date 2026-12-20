@@ -15,12 +15,48 @@ I file sensibili (documenti firmati, inviti, envelope, impostazioni, chiavi
 partner) arrivano sul bucket **già cifrati** AES-256-GCM (`V6_DATA_ENC_KEY`):
 sul bucket non finisce mai nulla in chiaro.
 
+## Backup opzionale su Google Drive
+
+Lo snapshot giornaliero può essere copiato anche su Google Drive come secondo
+backup cifrato. La copia è disattivata di default: per attivarla servono le
+credenziali Drive già configurate in V6crediti. Il flag **Attiva backup cifrato
+degli snapshot su Drive** e la cartella backup si salvano dalle **Impostazioni**,
+in un file cifrato dedicato; quando il flag è attivo si può creare una
+nuova cartella o selezionarne una esistente. Il flag salvato ha precedenza sulle
+variabili d’ambiente, che restano il fallback per la configurazione deploy:
+
+- `V6_DRIVE_BACKUP=1`: attiva la copia dopo ogni snapshot se il flag dashboard
+  non è stato salvato;
+- `V6_DRIVE_BACKUP_FOLDER_ID`: cartella Drive dedicata ai backup se non è stata
+  selezionata una cartella dal dashboard; in assenza usa la cartella radice Drive;
+- `V6_DRIVE_BACKUP_MAX`: numero di versioni conservate (default `5`);
+- `V6_DRIVE_BACKUP_RETRY_MS`: pausa base dei retry (default `250` ms);
+- `V6_DRIVE_BACKUP_MAX_MB`: limite del blob e dello snapshot ripristinato
+  (default `500` MB).
+
+Il gzip completo viene cifrato AES-256-GCM con `V6_DATA_ENC_KEY` oppure
+`APP_TOKEN_SECRET` prima dell'upload. Il nome del file è versionato e non
+contiene nomi di aziende o documenti. Se l'upload Drive fallisce, lo snapshot
+non viene marcato come completato e il controllo successivo può ritentarlo.
+Il mirror Supabase e i report Drive esistenti non vengono modificati.
+
+Per elencare i backup o ripristinarli in una directory separata, il comando
+usa le stesse impostazioni cifrate del dashboard o le variabili d’ambiente,
+con la stessa chiave di cifratura:
+
+```bash
+node scripts/drive-backup.js lista
+node scripts/drive-backup.js ripristina /percorso/di/ripristino [nome-backup]
+```
+
+Il ripristino verifica decifratura, manifest, hash SHA-256, dimensione e
+nomi dei file prima di scrivere; non cancella i file esistenti nella
+directory di destinazione.
 ## Avvio e deploy
 
 All'avvio, se il mirror è configurato, il server attende l'idratazione completa del bucket prima di aprire la porta. Se l'idratazione restituisce errori o scarta file, l'avvio si interrompe invece di esporre il server con dati parziali. L'elenco degli oggetti è paginato, quindi anche bucket con oltre 1000 file vengono letti completamente.
 
 Durante SIGTERM/SIGINT il server smette di accettare connessioni nuove, attende il completamento delle richieste attive e degli upload del mirror, quindi termina. Le variabili `V6_MIRROR_URL` e `V6_MIRROR_KEY` devono essere configurate nell'ambiente di produzione; senza mirror attivo la durabilità dipende dal disco `V6_DATA_DIR`.
-
 ## Versioni anti-corruzione (il buco che il mirror da solo non copre)
 
 Il mirror protegge dalla *perdita* del disco ma non dalla *corruzione logica*:

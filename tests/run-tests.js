@@ -5232,6 +5232,8 @@ const mirrorAsync = (async () => {
     'mirror: l\'idratazione segue la paginazione oltre 1000 oggetti');
   fs.rmSync(dirPaging, { recursive: true, force: true });
 
+  await require('./drive-backup.test.js')(ok);
+
   const rp = mirror.riepilogo();
   ok(rp.attivo === true && typeof rp.uploadOk === 'number' && rp.versioni === true && 'erroriUltimaOra' in rp,
     'backup: riepilogo mirror pronto per /api/health');
