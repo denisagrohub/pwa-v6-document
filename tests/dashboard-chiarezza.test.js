@@ -41,4 +41,7 @@ module.exports = function dashboardChiarezzaTests(ok) {
   ok(!pratiche.includes('Disamina avviata dopo'), 'dashboard: nessun esito di disamina dato per certo senza il job');
   ok(pratiche.includes("job.stato === 'errore' && job.error") && disamine.includes('j.error || j.dettaglio'), 'dashboard: gli errori di estrazione sono visibili nel job e nel dataroom');
   ok(disamine.includes('renderRisultato') && disamine.includes('Documenti da revisione') && disamine.includes('archiviConAmbigui'), 'dashboard: il dettaglio del job mostra documenti, ambigui e archivi da rileggere');
+  const panoramica = fs.readFileSync(path.join(root, 'dashboardcrediti.html'), 'utf8');
+  ok(panoramica.includes('data-archivia') && panoramica.includes('data-ripristina') && panoramica.includes('/archivia') && panoramica.includes('/ripristina'), 'dashboard: archiviazione e ripristino pratica sono presenti nell’interfaccia');
+  ok(pratiche.includes('data-eldataroom') && pratiche.includes('window.confirm') && pratiche.includes("method: 'DELETE'"), 'dashboard: eliminazione dataroom con conferma esplicita');
 };

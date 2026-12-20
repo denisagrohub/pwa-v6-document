@@ -158,6 +158,13 @@
       </table>
     </div>
     <p class="vuoto" id="vuoto-pratiche" hidden>Nessuna pratica visibile.</p>
+    <div class="operatore-only">
+      <div class="intestazione"><h3>Pratiche archiviate</h3><span class="dettaglio">Conservate, non elaborate come attive</span></div>
+      <div class="table-wrap" id="tabella-archiviate" hidden>
+        <table><thead><tr><th>Pratica</th><th>Cedente</th><th>Archiviata</th><th>Azioni</th></tr></thead><tbody id="lista-archiviate"></tbody></table>
+      </div>
+      <p class="vuoto" id="vuoto-archiviate" hidden>Nessuna pratica archiviata.</p>
+    </div>
   </section>
   <section class="sezione">
     <div class="intestazione"><h2>Spedizioni certificate</h2><span class="dettaglio">Documenti arrivati e certificati</span></div>
@@ -187,7 +194,7 @@
   var TOKEN_KEY = 'v6-sign-access-token';
   var RUOLO_KEY = 'v6-sign-ruolo';
   var TENANT = false;
-  var pratiche = [], spedizioni = [], reportGenerici = [];
+  var pratiche = [], praticheArchiviate = [], spedizioni = [], reportGenerici = [];
   var ESITI = [
     ['completo', 'Completo', 'esito-completo'],
     ['incompleto', 'Incompleto', 'esito-incompleto'],
@@ -235,8 +242,10 @@
     el.hidden = !msg;
     el.classList.toggle('err', !!isErr);
   }
-  function richiedi(path) {
-    return fetch(path, { headers: { Authorization: 'Bearer ' + leggiToken() } }).then(function (res) {
+  function richiedi(path, opzioni) {
+    var opts = opzioni || {};
+    opts.headers = Object.assign({ Authorization: 'Bearer ' + leggiToken() }, opts.headers || {});
+    return fetch(path, opts).then(function (res) {
       if (res.status === 401) {
         cancellaSessione();
         location.replace('/myv6sign');
@@ -250,6 +259,10 @@
       if (!res.ok) throw new Error(d.error || 'Richiesta non riuscita (' + res.status + ')');
       return d;
     });
+  }
+  async function post(path, body) {
+    var res = await richiedi(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    return leggiJsonOk(res);
   }
   function esitoDi(p) {
     var e = p && p.esitoCredito && p.esitoCredito.esito;
@@ -337,13 +350,44 @@
         '<td class="numero">' + num(p.completezza) + '%<span class="sub">' + (p.mancanti || []).length + ' mancanti</span></td>' +
         '<td><span class="' + classeEsito(e) + '">' + esc(etichettaEsito(e)) + '</span>' + ((p.bloccanti || []).length ? '<span class="sub">' + p.bloccanti.length + ' critiche</span>' : '') + '</td>' +
         '<td class="numero">' + fmtEuro(imp.cedibile) + '</td>' +
-        '<td class="azioni-tabella">' + (p.reportCid ? '<button class="btn ghost" type="button" data-report="' + esc(p.id) + '" data-codice="' + esc(p.codice) + '">📄 Report</button>' : '<span class="sub">non emesso</span>') + '</td></tr>';
+        '<td class="azioni-tabella">' + (TENANT ? '' : '<button class="btn ghost" type="button" data-archivia="' + esc(p.id) + '">Archivia</button>') + (p.reportCid ? '<button class="btn ghost" type="button" data-report="' + esc(p.id) + '" data-codice="' + esc(p.codice) + '">📄 Report</button>' : '<span class="sub">non emesso</span>') + '</td></tr>';
     }).join('');
     $('tabella-pratiche').hidden = !elenco.length;
     $('vuoto-pratiche').hidden = !!elenco.length;
     $('lista-pratiche').querySelectorAll('[data-report]').forEach(function (b) {
       b.addEventListener('click', function () {
         scarica('/api/app/gestione/crediti/' + encodeURIComponent(b.getAttribute('data-report')) + '/report', 'report-' + (b.getAttribute('data-codice') || 'pratica') + '.pdf');
+      });
+    });
+    $('lista-pratiche').querySelectorAll('[data-archivia]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        var id = b.getAttribute('data-archivia');
+        var p = pratiche.find(function (x) { return x.id === id; });
+        if (!p || !window.confirm('Archiviare la pratica «' + (p.etichetta || p.codice) + '»?\n\nRimarrà conservata e potrà essere ripristinata, ma non sarà più elaborata come attiva.')) return;
+        try {
+          await post('/api/app/gestione/crediti/' + encodeURIComponent(id) + '/archivia', {});
+          await carica();
+          stato('✅ Pratica archiviata.');
+        } catch (e) { stato(e.message, true); }
+      });
+    });
+  }
+  function renderArchiviate() {
+    var elenco = TENANT ? [] : praticheArchiviate;
+    $('tabella-archiviate').hidden = !elenco.length;
+    $('vuoto-archiviate').hidden = !!elenco.length;
+    $('lista-archiviate').innerHTML = elenco.map(function (p) {
+      return '<tr><td><strong>' + esc(p.etichetta || p.codice) + '</strong><span class="sub">' + esc(p.codice) + '</span></td>' +
+        '<td>' + esc(p.azienda || p.tenant) + '</td><td>' + esc(fmtData(p.archiviataAt)) + '</td>' +
+        '<td class="azioni-tabella"><button class="btn ghost" type="button" data-ripristina="' + esc(p.id) + '">Ripristina</button></td></tr>';
+    }).join('');
+    $('lista-archiviate').querySelectorAll('[data-ripristina]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        try {
+          await post('/api/app/gestione/crediti/' + encodeURIComponent(b.getAttribute('data-ripristina')) + '/ripristina', {});
+          await carica();
+          stato('✅ Pratica ripristinata.');
+        } catch (e) { stato(e.message, true); }
       });
     });
   }
@@ -400,6 +444,7 @@
     $('aggiornato').textContent = 'Aggiornato ' + new Date().toLocaleString('it-IT');
     renderPortfolio();
     renderPratiche();
+    renderArchiviate();
     renderSpedizioni();
     renderScadenze();
     renderReportGenerici();
@@ -416,6 +461,7 @@
     Promise.all(richieste).then(function (risultati) {
       var c = risultati[0] || {}, s = risultati[1] || {};
       pratiche = TENANT ? (c.miei || []) : (c.registro || []);
+      praticheArchiviate = TENANT ? [] : (c.archiviate || []);
       spedizioni = TENANT ? (s.miei || []) : (s.registro || []);
       reportGenerici = TENANT ? [] : ((risultati[2] && risultati[2].report) || []);
       render();

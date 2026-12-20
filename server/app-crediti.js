@@ -833,6 +833,7 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       }
     : null;
   let pratiche = [];
+  let praticheArchiviate = [];
   let schede = [];
   let cedenti = [];
   let reportGenerici = [];
@@ -1128,6 +1129,8 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
       note: p.note,
       spedizioneId: p.spedizioneId,
       stato: p.stato,
+      archiviata: p.archiviata === true,
+      archiviataAt: p.archiviataAt || null,
       flussoStato: p.flussoStato,
       ambitoValidazione: p.ambitoValidazione,
       validazione: p.validazione,
@@ -1155,6 +1158,13 @@ function createCreditiStore({ clock, spedizioni, tsa: tsaFn } = {}) {
 
   function listaPratiche(tenant) {
     return pratiche
+      .filter((p) => !tenant || p.tenant === tenant)
+      .map(view)
+      .reverse();
+  }
+
+  function listaPraticheArchiviate(tenant) {
+    return praticheArchiviate
       .filter((p) => !tenant || p.tenant === tenant)
       .map(view)
       .reverse();
@@ -3087,6 +3097,30 @@ function logoV6creditiBuf() {
     return { ok: true, pratica: view(p) };
   }
 
+  function archiviaPratica(id, tenant) {
+    const i = pratiche.findIndex((p) => p.id === String(id || '') && (!tenant || p.tenant === tenant));
+    if (i < 0) return { ok: false, error: 'Pratica non trovata' };
+    const p = pratiche[i];
+    pratiche.splice(i, 1);
+    p.archiviata = true;
+    p.archiviataAt = now();
+    p.aggiornataAt = p.archiviataAt;
+    praticheArchiviate.push(p);
+    return { ok: true, pratica: view(p) };
+  }
+
+  function ripristinaPratica(id, tenant) {
+    const i = praticheArchiviate.findIndex((p) => p.id === String(id || '') && (!tenant || p.tenant === tenant));
+    if (i < 0) return { ok: false, error: 'Pratica archiviata non trovata' };
+    const p = praticheArchiviate[i];
+    praticheArchiviate.splice(i, 1);
+    delete p.archiviata;
+    delete p.archiviataAt;
+    p.aggiornataAt = now();
+    pratiche.push(p);
+    return { ok: true, pratica: view(p) };
+  }
+
   function eliminaPratica(id, tenant) {
     const i = pratiche.findIndex((p) => p.id === String(id || '') && (!tenant || p.tenant === tenant));
     if (i < 0) return false;
@@ -4353,7 +4387,7 @@ function logoV6creditiBuf() {
   }
 
   function serialize() {
-    return { pratiche, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, cassettiAzienda, reportGenerici, contatore };
+    return { pratiche, praticheArchiviate, schede, cedenti, lotti, norme, comparabili, quotazioni, proposteNorme, cassettiAzienda, reportGenerici, contatore };
   }
 
   /* Migrazione di una pratica salvata da una versione precedente: campi
@@ -4379,8 +4413,12 @@ function logoV6creditiBuf() {
 
   function hydrate(dati) {
     if (!dati || typeof dati !== 'object') return;
-    pratiche = Array.isArray(dati.pratiche) ? dati.pratiche : [];
+    const salvate = Array.isArray(dati.pratiche) ? dati.pratiche : [];
+    pratiche = salvate.filter((p) => !p.archiviata);
+    praticheArchiviate = (Array.isArray(dati.praticheArchiviate) ? dati.praticheArchiviate : []).concat(salvate.filter((p) => p.archiviata));
+    praticheArchiviate.forEach((p) => { p.archiviata = true; });
     pratiche.forEach(normalizzaPraticaSalvata);
+    praticheArchiviate.forEach(normalizzaPraticaSalvata);
     schede = Array.isArray(dati.schede) ? dati.schede : [];
     cedenti = Array.isArray(dati.cedenti) ? dati.cedenti : [];
     lotti = Array.isArray(dati.lotti) ? dati.lotti : [];
@@ -4394,11 +4432,11 @@ function logoV6creditiBuf() {
   }
 
   function stats() {
-    return { pratiche: pratiche.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, norme: norme.length, comparabili: comparabili.length, quotazioni: quotazioni.length, contatore };
+    return { pratiche: pratiche.length, praticheArchiviate: praticheArchiviate.length, schede: schede.length, cedenti: cedenti.length, lotti: lotti.length, norme: norme.length, comparabili: comparabili.length, quotazioni: quotazioni.length, contatore };
   }
 
   return {
-    template, tipologie, creaPratica, listaPratiche, mio, aggiornaPratica, impostaStato,
+    template, tipologie, creaPratica, listaPratiche, listaPraticheArchiviate, mio, aggiornaPratica, impostaStato,
     associaFile, rimuoviFile, impostaVoce, valuta,
     preparaFlussoDopoAnalisi, validaDocumento, pendingValidazione, finalizzaValidazione,
     registraReportVersione, aggiornaReportVersione, reportVersioniDi,
@@ -4416,7 +4454,7 @@ function logoV6creditiBuf() {
     aggiungiQuotazione, listaQuotazioni, eliminaQuotazione, forbiceUnitaria,
     creaCedente, listaCedenti, cedenteDa, nomeCedente, proponiAnalisi, analizzaNome, registraVerifica, driveFilePerEntry,
     shaAssociatePratiche, archiviEstratti, segnaArchivioEstratto,
-    reportPdf, listaRichiestaDocumentiPdf, registraReport, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
+    reportPdf, listaRichiestaDocumentiPdf, registraReport, archiviaPratica, ripristinaPratica, eliminaPratica, confermaTuttoPratica, credibilePerAnnoDi,
     salvaCoerenzaStudio, coerenzaStudio, registraCoerenzaStudioExecution,
     serialize, hydrate, stats, leggiZip, leggiArchivio, leggiRarDaFile, leggiArchivioDaFile
   };

@@ -156,6 +156,10 @@
     });
     return leggiJsonOk(res);
   }
+  async function del(percorso) {
+    var res = await richiedi(percorso, { method: 'DELETE' });
+    return leggiJsonOk(res);
+  }
   function fmtMB(v) { return (Number(v || 0) / 1048576).toLocaleString('it-IT', { maximumFractionDigits: 1 }) + ' MB'; }
   function fmtData(v) {
     if (!v) return '—';
@@ -263,13 +267,27 @@
         '<td>' + esc(nomeCedente(s.tenant)) + '</td><td class="numero">' + n + '</td><td class="numero">' + fmtMB(dimensioneDi(s)) + '</td>' +
         '<td>' + esc(statoTesto) + (s.cid ? '<span class="sub">' + esc(s.cid) + '</span>' : '') + '</td>' +
         '<td>' + esc(disaminaTesto) + (dettaglioJob ? '<span class="sub">' + esc(dettaglioJob) + '</span>' : '') + '</td>' +
-        '<td class="azioni-tabella"><button class="btn ghost" type="button" data-dataroom="' + esc(s.id) + '">' + (aperta ? 'Gestisci' : 'Vedi stato') + '</button></td></tr>';
+        '<td class="azioni-tabella"><button class="btn ghost" type="button" data-dataroom="' + esc(s.id) + '">' + (aperta ? 'Gestisci' : 'Vedi stato') + '</button><button class="btn ghost" type="button" data-eldataroom="' + esc(s.id) + '">Elimina</button></td></tr>';
     }).join('');
     $('lista-aperte').querySelectorAll('[data-dataroom]').forEach(function (b) {
       b.addEventListener('click', function () {
         $('dataroom-spedizione').value = b.getAttribute('data-dataroom');
         renderDettaglio();
         $('dataroom-spedizione').focus();
+      });
+    });
+    $('lista-aperte').querySelectorAll('[data-eldataroom]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        var id = b.getAttribute('data-eldataroom');
+        var s = spedizioni.find(function (x) { return x.id === id; });
+        if (!s) return;
+        var messaggio = 'Eliminare definitivamente il dataroom «' + (s.nome || s.id) + '»?\n\nFile: ' + numeroFile(s) + ' · CID: ' + (s.cid || 'non ancora certificato') + '\nI metadati e i chunk cifrati saranno rimossi. Le associazioni alle pratiche esistenti non vengono eliminate: andranno revisionate separatamente.';
+        if (!window.confirm(messaggio)) return;
+        try {
+          await del('/api/app/gestione/spedizioni/' + encodeURIComponent(id));
+          await carica();
+          stato('✅ Dataroom eliminato.');
+        } catch (e) { gestisci(e); }
       });
     });
   }

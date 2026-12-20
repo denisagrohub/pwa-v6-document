@@ -3365,6 +3365,19 @@ console.log('\n[39c] V6crediti: template tipologia, checklist certificata e sche
   ok(cloneCed.listaCedenti().length === storeCr.listaCedenti().length && cloneCed.nomeCedente('email:rossi@example.it') === 'Rossi Building Srl',
     'crediti: il registro cedenti sopravvive al roundtrip serialize/hydrate');
 
+  const archivioPratiche = creditiMod.createCreditiStore();
+  const praticaArchiviabile = archivioPratiche.creaPratica({ tenant: 't-archivio', tipologia: 'superbonus110', etichetta: 'Pratica archivabile' });
+  const archiviaz = archivioPratiche.archiviaPratica(praticaArchiviabile.pratica.id, null);
+  ok(archiviaz.ok && archiviaz.pratica.archiviata === true && archivioPratiche.listaPratiche('t-archivio').length === 0 && archivioPratiche.listaPraticheArchiviate('t-archivio').length === 1,
+    'crediti: archiviazione pratica la sposta fuori dalle pratiche attive');
+  const archivioRicaricato = creditiMod.createCreditiStore();
+  archivioRicaricato.hydrate(JSON.parse(JSON.stringify(archivioPratiche.serialize())));
+  ok(archivioRicaricato.stats().praticheArchiviate === 1 && archivioRicaricato.listaPraticheArchiviate('t-archivio').length === 1,
+    'crediti: le pratiche archiviate sopravvivono al serialize/hydrate');
+  const ripristino = archivioRicaricato.ripristinaPratica(praticaArchiviabile.pratica.id, null);
+  ok(ripristino.ok && ripristino.pratica.archiviata === false && archivioRicaricato.listaPratiche('t-archivio').length === 1 && archivioRicaricato.listaPraticheArchiviate('t-archivio').length === 0,
+    'crediti: ripristino pratica restituisce la pratica alle attive');
+
   /* Coerenza temporale: DURC (validita' 60 giorni) scaduto alla data del report */
   const kvDurc = storeCr.voceCedente('t1', 'kyc-durc', { file: { spedizioneId: 'sp1', fileId: 'd-durc' } });
   ok(kvDurc.ok, 'crediti date: DURC associato alla voce KYC');
