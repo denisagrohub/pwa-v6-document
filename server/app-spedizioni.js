@@ -647,28 +647,36 @@ function createSpedizioniStore({ clock, tsaFn, fetchFn, dnsLookup, dirBase } = {
         if (lunghezza && lunghezza !== dimensione) throw new Error('Dimensione del download non corrispondente ai metadati Drive');
         lettore = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
         if (!lettore) throw new Error('Il file Drive non restituisce un contenuto scaricabile');
-        let resto = Buffer.alloc(0);
+        const buffer = Buffer.alloc(CHUNK);
+        let riempito = 0;
         let seq = 0;
         let totale = 0;
         for (;;) {
           const passo = await lettore.read();
           if (passo.done) break;
-          if (passo.value && passo.value.length) resto = Buffer.concat([resto, Buffer.from(passo.value)]);
-          while (resto.length >= CHUNK) {
-            const pezzo = resto.subarray(0, CHUNK);
-            resto = resto.subarray(CHUNK);
-            const scritto = chunk(spedId, file.id, tenant, seq, pezzo);
-            if (!scritto.ok) throw new Error(scritto.error);
-            seq += 1;
-            totale += pezzo.length;
-            if (totale > dimensione) throw new Error('Il download supera la dimensione dichiarata da Drive');
+          if (!passo.value || !passo.value.length) continue;
+          const dato = Buffer.from(passo.value);
+          let offset = 0;
+          while (offset < dato.length) {
+            const quanti = Math.min(CHUNK - riempito, dato.length - offset);
+            dato.copy(buffer, riempito, offset, offset + quanti);
+            riempito += quanti;
+            offset += quanti;
+            if (riempito === CHUNK) {
+              const scritto = chunk(spedId, file.id, tenant, seq, buffer);
+              if (!scritto.ok) throw new Error(scritto.error);
+              seq += 1;
+              totale += CHUNK;
+              riempito = 0;
+              if (totale > dimensione) throw new Error('Il download supera la dimensione dichiarata da Drive');
+            }
           }
         }
-        if (resto.length) {
-          const scritto = chunk(spedId, file.id, tenant, seq, resto);
+        if (riempito) {
+          const scritto = chunk(spedId, file.id, tenant, seq, buffer.subarray(0, riempito));
           if (!scritto.ok) throw new Error(scritto.error);
           seq += 1;
-          totale += resto.length;
+          totale += riempito;
         }
         if (totale !== dimensione || seq !== file.chunkTotal) throw new Error('Download incompleto: attesi ' + dimensione + ' byte, ricevuti ' + totale);
         risultato.importati.push({ fileId: file.id, nome: file.nome, dimensione: totale, driveFileId: file.driveFileId });

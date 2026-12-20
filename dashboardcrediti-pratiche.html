@@ -8,20 +8,22 @@
 <meta name="theme-color" content="#1e1b4b">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/dashboardcrediti-pages.css">
+<link rel="stylesheet" href="/dashboardcrediti-nav.css">
 </head>
 <body>
 <header class="testa">
   <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Pratiche e dataroom</span></div>
-  <div class="azioni">
-    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
-    <a class="btn ghost" href="/dashboardcrediti/coerenza">☑ Coerenza</a>
-    <a class="btn ghost operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
-    <a class="btn ghost operatore-only" href="/dashboardcrediti/validazione">Da validare</a>
-    <a class="btn ghost operatore-only" id="link-impostazioni" href="/dashboardcrediti/impostazioni">Impostazioni</a>
-    <button class="btn ghost" id="esci" type="button">Esci</button>
-  </div>
+  <div class="azioni"><button class="btn ghost" id="esci" type="button">Esci</button></div>
 </header>
 <main>
+  <nav class="dashboard-nav" aria-label="Sezioni V6crediti">
+    <a href="/dashboardcrediti">Panoramica</a>
+    <a href="/dashboardcrediti/pratiche" aria-current="page">Pratiche e dataroom</a>
+    <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="operatore-only" href="/dashboardcrediti/validazione">Validazione</a>
+    <a href="/dashboardcrediti/coerenza">Coerenza</a>
+    <a class="operatore-only" id="link-impostazioni" href="/dashboardcrediti/impostazioni">Impostazioni</a>
+  </nav>
   <div class="hero">
     <div>
       <h1>Pratiche e documenti per la disamina</h1>
@@ -46,7 +48,7 @@
 
   <section class="sezione" id="sezione-dataroom">
     <div class="intestazione"><h2>Dataroom documenti</h2><span class="dettaglio">File diretti o link Drive</span></div>
-    <p class="vuoto" id="dataroom-intro">Apri un dataroom per l’azienda, carica i documenti e chiudilo per certificare l’arrivo e avviare la disamina.</p>
+    <p class="vuoto" id="dataroom-intro">Apri un dataroom, importa i file e chiudi e certifica: il riquadro mostra separatamente file, certificazione e disamina.</p>
     <div class="modulo">
       <label class="operatore-only" id="etichetta-dataroom-cedente">Cedente <select id="dataroom-cedente"></select></label>
       <label>Nome dataroom <input type="text" id="dataroom-nome" placeholder="Es. Documenti Superbonus Rossi"></label>
@@ -55,25 +57,30 @@
       <button class="btn" id="dataroom-crea" type="button">Apri dataroom</button>
     </div>
 
+    <div class="dashboard-stato-grid" aria-label="Stato del dataroom selezionato" aria-live="polite">
+      <div class="dashboard-stato-card" id="dataroom-stato-file" data-tono="neutro"><span>1 · File</span><strong>—</strong><small>Seleziona un dataroom</small></div>
+      <div class="dashboard-stato-card" id="dataroom-stato-chiusura" data-tono="neutro"><span>2 · Chiusura</span><strong>—</strong><small>Certificazione dell’arrivo</small></div>
+      <div class="dashboard-stato-card" id="dataroom-stato-disamina" data-tono="neutro"><span>3 · Disamina</span><strong>—</strong><small>Esito dell’analisi</small></div>
+    </div>
     <div class="modulo">
-      <label>Dataroom in preparazione <select id="dataroom-spedizione"></select></label>
-      <p class="dettaglio" id="dataroom-dettaglio">Seleziona un dataroom aperto.</p>
+      <label>Dataroom da gestire <select id="dataroom-spedizione"></select></label>
+      <p class="dettaglio" id="dataroom-dettaglio">Seleziona un dataroom per vedere file e stato.</p>
       <label>File da caricare <input type="file" id="dataroom-file" multiple></label>
       <button class="btn ghost" id="dataroom-upload" type="button">📎 Carica file</button>
       <label>Link Drive (file o cartella) o URL diretta <textarea id="dataroom-link" rows="4" placeholder="https://drive.google.com/file/d/…&#10;https://drive.google.com/drive/folders/…"></textarea></label>
-      <p class="dettaglio">Una URL per riga. Le cartelle Drive usano le credenziali configurate nelle Impostazioni e vengono lette con le loro sotto-cartelle; dopo l’importazione la disamina parte automaticamente.</p>
+      <p class="dettaglio">Una URL per riga. Le cartelle Drive usano le credenziali configurate nelle Impostazioni. Dopo l’importazione chiudi e certifica: lo stato della disamina apparirà qui sotto.</p>
       <button class="btn ghost" id="dataroom-importa" type="button">🔗 Importa link o cartella</button>
       <button class="btn" id="dataroom-chiudi" type="button">✅ Chiudi e certifica</button>
     </div>
 
-    <div class="intestazione"><h3>Dataroom aperti</h3><span class="dettaglio">Selezionane uno per caricare i documenti</span></div>
+    <div class="intestazione"><h3>Dataroom e stato operativo</h3><span class="dettaglio">Aperti, certificazioni e disamine</span></div>
     <div class="table-wrap" id="tabella-aperte">
       <table>
-        <thead><tr><th>Dataroom</th><th>Azienda</th><th>File</th><th>Stato</th><th>Azione</th></tr></thead>
+        <thead><tr><th>Dataroom</th><th>Azienda</th><th>File</th><th>Dimensione</th><th>Stato</th><th>Disamina</th><th>Azione</th></tr></thead>
         <tbody id="lista-aperte"></tbody>
       </table>
     </div>
-    <p class="vuoto" id="vuoto-aperte" hidden>Nessun dataroom aperto: creane uno qui sopra.</p>
+    <p class="vuoto" id="vuoto-aperte" hidden>Nessun dataroom disponibile: creane uno qui sopra.</p>
   </section>
 </main>
 <footer>V6crediti · dataroom documenti · <a href="/verifica">Verifica certificati</a></footer>
@@ -83,7 +90,7 @@
   var TOKEN_KEY = 'v6-sign-access-token';
   var RUOLO_KEY = 'v6-sign-ruolo';
   var TENANT = false;
-  var cedenti = [], tipologie = [], spedizioni = [], limiti = null;
+  var cedenti = [], tipologie = [], spedizioni = [], disamine = [], disamineNonDisponible = false, limiti = null;
 
   function $(id) { return document.getElementById(id); }
   function leggiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
@@ -172,27 +179,89 @@
   function mostraNuovaAziendaPratica() {
     $('pratica-nuova-azienda').hidden = $('pratica-cedente').value !== '__nuova__';
   }
-  function aperte() { return spedizioni.filter(function (s) { return s.stato === 'aperta'; }); }
+  function ordinati() {
+    return spedizioni.slice().sort(function (a, b) {
+      if (a.stato !== b.stato) return a.stato === 'aperta' ? -1 : 1;
+      return String(b.depositatoAt || b.at || '').localeCompare(String(a.depositatoAt || a.at || ''));
+    });
+  }
+  function numeroFile(s) {
+    if (!s) return 0;
+    var n = Number(s.fileCount);
+    return Number.isFinite(n) ? n : (Array.isArray(s.files) ? s.files.length : 0);
+  }
+  function dimensioneDi(s) {
+    if (!s) return 0;
+    var totale = Number(s.dimensioneTotale);
+    if (Number.isFinite(totale) && totale > 0) return totale;
+    return (Array.isArray(s.files) ? s.files : []).reduce(function (somma, f) { return somma + (Number(f.dimensione) || 0); }, 0);
+  }
+  function jobDataroom(s) {
+    if (!s) return null;
+    return disamine.filter(function (j) { return String(j.spedizioneId || '') === String(s.id); })
+      .sort(function (a, b) { return String(b.createdAt || '').localeCompare(String(a.createdAt || '')); })[0] || null;
+  }
+  function etichettaJob(job) {
+    return ({ in_coda: 'In coda', in_lavorazione: 'In corso', completata: 'Completata', errore: 'Errore' })[job && job.stato] || (job && job.stato) || 'Sconosciuto';
+  }
+  function tonoJob(job) {
+    if (!job) return 'neutro';
+    if (job.stato === 'completata') return 'ok';
+    if (job.stato === 'errore') return 'errore';
+    return 'attivo';
+  }
   function selezionata() {
     var id = $('dataroom-spedizione').value;
-    return spedizioni.find(function (s) { return s.id === id && s.stato === 'aperta'; }) || null;
+    return spedizioni.find(function (s) { return s.id === id; }) || null;
+  }
+  function selezionataAperta() {
+    var s = selezionata();
+    return s && s.stato === 'aperta' ? s : null;
+  }
+  function impostaCard(id, tono, titolo, dettaglio) {
+    var card = $(id);
+    if (!card) return;
+    card.setAttribute('data-tono', tono || 'neutro');
+    card.querySelector('strong').textContent = titolo;
+    card.querySelector('small').textContent = dettaglio;
   }
   function renderDettaglio() {
-    var s = selezionata();
-    $('dataroom-dettaglio').textContent = s
-      ? s.nome + ' · ' + nomeCedente(s.tenant) + ' · ' + (s.files || []).length + ' file caricati · ' + fmtMB(s.dimensioneTotale || 0)
-      : 'Seleziona un dataroom aperto.';
-    ['dataroom-file', 'dataroom-upload', 'dataroom-link', 'dataroom-importa', 'dataroom-chiudi'].forEach(function (id) { $(id).disabled = !s; });
+    var s = selezionata(), aperta = !!s && s.stato === 'aperta', job = jobDataroom(s), n = numeroFile(s), byte = dimensioneDi(s);
+    if (!s) {
+      $('dataroom-dettaglio').textContent = 'Seleziona un dataroom per vedere file e stato.';
+      impostaCard('dataroom-stato-file', 'neutro', '—', 'Seleziona un dataroom');
+      impostaCard('dataroom-stato-chiusura', 'neutro', '—', 'Certificazione dell’arrivo');
+      impostaCard('dataroom-stato-disamina', 'neutro', '—', 'Esito dell’analisi');
+    } else {
+      var chiusa = s.stato === 'chiusa';
+      $('dataroom-dettaglio').textContent = s.nome + ' · ' + nomeCedente(s.tenant) + ' · ' + n + ' file · ' + fmtMB(byte) + (s.cid ? ' · ' + s.cid : '');
+      impostaCard('dataroom-stato-file', n ? 'ok' : 'neutro', n + ' file', fmtMB(byte) + ' caricati');
+      impostaCard('dataroom-stato-chiusura', chiusa ? 'ok' : 'attivo', chiusa ? 'Chiuso' : 'Da chiudere', chiusa ? (s.cid || 'Certificato') + ' · ' + fmtData(s.depositatoAt) : 'Completa l’import e certifica l’arrivo');
+      if (disamineNonDisponible) impostaCard('dataroom-stato-disamina', 'errore', 'Non disponibile', 'Coda disamine non raggiungibile');
+      else if (job) impostaCard('dataroom-stato-disamina', tonoJob(job), etichettaJob(job), (Number(job.avanzamento) || 0) + '% · ' + (job.faseCorrente || job.stato || 'in corso'));
+      else if (chiusa) impostaCard('dataroom-stato-disamina', 'neutro', 'Non avviata', 'Nessun job associato a questo dataroom');
+      else impostaCard('dataroom-stato-disamina', 'neutro', 'Non richiesta', 'Si avvia dopo la chiusura');
+    }
+    ['dataroom-file', 'dataroom-upload', 'dataroom-link', 'dataroom-importa', 'dataroom-chiudi'].forEach(function (id) {
+      $(id).disabled = !aperta || (id === 'dataroom-chiudi' && !n);
+    });
   }
   function renderAperte() {
-    var elenco = aperte();
+    var elenco = ordinati();
     $('tabella-aperte').hidden = !elenco.length;
     $('vuoto-aperte').hidden = !!elenco.length;
     $('lista-aperte').innerHTML = elenco.map(function (s) {
+      var job = jobDataroom(s), n = numeroFile(s), aperta = s.stato === 'aperta';
+      var statoTesto = aperta ? (n ? 'Aperto · in attesa di chiusura' : 'Aperto · nessun file') : 'Chiuso';
+      var disaminaTesto;
+      if (disamineNonDisponible) disaminaTesto = 'Non disponibile';
+      else if (job) disaminaTesto = etichettaJob(job) + ' · ' + (Number(job.avanzamento) || 0) + '%';
+      else disaminaTesto = aperta ? 'Non richiesta' : 'Non avviata';
       return '<tr><td><strong>' + esc(s.nome || 'Dataroom') + '</strong><span class="sub">' + esc(s.id) + '</span></td>' +
-        '<td>' + esc(nomeCedente(s.tenant)) + '</td><td class="numero">' + (s.files || []).length + '</td>' +
-        '<td><span class="sub">in preparazione</span></td>' +
-        '<td class="azioni-tabella"><button class="btn ghost" type="button" data-dataroom="' + esc(s.id) + '">Gestisci</button></td></tr>';
+        '<td>' + esc(nomeCedente(s.tenant)) + '</td><td class="numero">' + n + '</td><td class="numero">' + fmtMB(dimensioneDi(s)) + '</td>' +
+        '<td>' + esc(statoTesto) + (s.cid ? '<span class="sub">' + esc(s.cid) + '</span>' : '') + '</td>' +
+        '<td>' + esc(disaminaTesto) + (job && job.faseCorrente ? '<span class="sub">' + esc(job.faseCorrente) + '</span>' : '') + '</td>' +
+        '<td class="azioni-tabella"><button class="btn ghost" type="button" data-dataroom="' + esc(s.id) + '">' + (aperta ? 'Gestisci' : 'Vedi stato') + '</button></td></tr>';
     }).join('');
     $('lista-aperte').querySelectorAll('[data-dataroom]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -209,9 +278,9 @@
       riempiSelect($('pratica-tipologia'), tipologie.map(function (t) { return { value: t.id, nome: t.nome || t.id }; }), function (t) { return t.nome; }, 'Scegli la tipologia');
       riempiSelect($('dataroom-cedente'), cedenti.map(function (c) { return { value: c.tenant, nome: c.azienda || c.email || c.tenant }; }), function (c) { return c.nome; }, 'Scegli il cedente');
     }
-    var dataroomAperti = aperte();
-    riempiSelect($('dataroom-spedizione'), dataroomAperti.map(function (s) { return { value: s.id, nome: s.nome, tenant: s.tenant }; }), function (s) { return s.nome + ' · ' + nomeCedente(s.tenant); }, 'Nessun dataroom aperto');
-    if (dataroomAperti.length && !$('dataroom-spedizione').value) $('dataroom-spedizione').value = String(dataroomAperti[0].id);
+    var dataroom = ordinati();
+    riempiSelect($('dataroom-spedizione'), dataroom.map(function (s) { return { value: s.id, nome: s.nome, tenant: s.tenant, stato: s.stato }; }), function (s) { return s.nome + ' · ' + nomeCedente(s.tenant) + (s.stato === 'chiusa' ? ' · chiuso' : ''); }, 'Nessun dataroom disponibile');
+    if (dataroom.length && !$('dataroom-spedizione').value) $('dataroom-spedizione').value = String(dataroom[0].id);
     renderAperte();
     renderDettaglio();
   }
@@ -220,18 +289,36 @@
     try {
       var richieste = [
         richiedi('/api/app/gestione/crediti').then(leggiJsonOk),
-        richiedi('/api/app/gestione/spedizioni').then(leggiJsonOk)
+        richiedi('/api/app/gestione/spedizioni').then(leggiJsonOk),
+        richiedi('/api/app/gestione/crediti-disamine').then(leggiJsonOk).catch(function (err) {
+          if (err.message === 'sessione scaduta') throw err;
+          return { jobs: [], nonDisponible: true };
+        })
       ];
       if (!TENANT) richieste.push(richiedi('/api/app/gestione/crediti-cedenti').then(leggiJsonOk));
       var risultati = await Promise.all(richieste);
       var c = risultati[0] || {}, s = risultati[1] || {};
       tipologie = c.tipologie || [];
       spedizioni = TENANT ? (s.miei || []) : (s.registro || []);
+      disamine = (risultati[2] && risultati[2].jobs) || [];
+      disamineNonDisponible = !!(risultati[2] && risultati[2].nonDisponible);
       limiti = s.limiti || null;
-      if (!TENANT) cedenti = (risultati[2] && risultati[2].cedenti) || [];
+      if (!TENANT) cedenti = (risultati[3] && risultati[3].cedenti) || [];
       render();
       stato('');
     } catch (err) { gestisci(err); }
+  }
+  async function aggiornaDisamine() {
+    try {
+      var d = await richiedi('/api/app/gestione/crediti-disamine').then(leggiJsonOk);
+      disamine = d.jobs || [];
+      disamineNonDisponible = false;
+    } catch (err) {
+      if (err.message === 'sessione scaduta') return;
+      disamineNonDisponible = true;
+    }
+    renderAperte();
+    renderDettaglio();
   }
   async function creaPratica() {
     var selezione = $('pratica-cedente').value, tipologia = $('pratica-tipologia').value;
@@ -277,7 +364,7 @@
     if (seq + 1 < totale) await inviaChunk(s, meta, file, seq + 1, chunkSize);
   }
   async function caricaFile() {
-    var s = selezionata();
+    var s = selezionataAperta();
     if (!s) throw new Error('Seleziona prima un dataroom aperto.');
     var files = Array.prototype.slice.call($('dataroom-file').files || []);
     if (!files.length) throw new Error('Seleziona almeno un file.');
@@ -292,10 +379,10 @@
     }
     $('dataroom-file').value = '';
     await carica();
-    stato('✅ File caricati: chiudi il dataroom per certificare l’arrivo.');
+    stato('✅ File caricati. Chiudi e certifica per avviare la disamina.');
   }
   async function importaLink() {
-    var s = selezionata();
+    var s = selezionataAperta();
     if (!s) throw new Error('Seleziona prima un dataroom aperto.');
     var urls = ($('dataroom-link').value || '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
     if (!urls.length) throw new Error('Incolla almeno un link Drive o URL https.');
@@ -318,7 +405,7 @@
     if (cartellaImportata) {
       if (!nuoviFileImportati) throw new Error('Nessun nuovo file importato dalla cartella.' + (primoDettaglio ? ' Primo: ' + primoDettaglio.nome + ' — ' + primoDettaglio.error : ''));
       await chiudiDataroom();
-      var riepilogo = '✅ Disamina avviata dopo l’importazione della cartella: ' + nuoviFileImportati + ' file importati';
+      var riepilogo = '✅ Importazione completata: ' + nuoviFileImportati + ' file importati. Controlla lo stato della disamina nel riquadro.';
       if (nonImportatiCartella) riepilogo += '; ' + nonImportatiCartella + ' elementi non importati';
       if (primoDettaglio) riepilogo += '. Primo: ' + primoDettaglio.nome + ' — ' + primoDettaglio.error;
       stato(riepilogo, false);
@@ -327,12 +414,12 @@
     stato('✅ Link importati: chiudi il dataroom per certificare l’arrivo.');
   }
   async function chiudiDataroom() {
-    var s = selezionata();
+    var s = selezionataAperta();
     if (!s) throw new Error('Seleziona prima un dataroom aperto.');
-    stato('⏳ Chiusura, hash e marca temporale… la disamina parte in background.');
+    stato('⏳ Chiusura, hash e marca temporale… attendi il risultato.');
     var d = await post('/api/app/gestione/spedizioni/' + encodeURIComponent(s.id) + '/chiudi?asincrono=1', {});
     await carica();
-    stato('✅ Dataroom chiuso' + (d.spedizione && d.spedizione.cid ? ' · ' + d.spedizione.cid : '') + '. Disamina in coda: apri la pagina Disamine per seguirla.');
+    stato('✅ Dataroom chiuso' + (d.spedizione && d.spedizione.cid ? ' · ' + d.spedizione.cid : '') + '. Controlla il riquadro Disamina per vedere se il job è in coda, in corso o completato.');
   }
 
   $('pratica-cedente').addEventListener('change', mostraNuovaAziendaPratica);
@@ -360,6 +447,7 @@
     $('dataroom-intro').textContent = 'Apri il dataroom della tua azienda, carica i documenti e chiudilo per inviarli alla disamina V6.';
   }
   carica();
+  setInterval(aggiornaDisamine, 5000);
 })();
 </script>
 </body>

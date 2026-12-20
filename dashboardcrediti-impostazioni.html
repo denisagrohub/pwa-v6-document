@@ -8,17 +8,22 @@
 <meta name="theme-color" content="#1e1b4b">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/dashboardcrediti-pages.css">
+<link rel="stylesheet" href="/dashboardcrediti-nav.css">
 </head>
 <body>
 <header class="testa">
   <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Impostazioni</span></div>
-  <div class="azioni">
-    <a class="btn ghost" href="/dashboardcrediti">← Dashboard</a>
-    <a class="btn ghost" href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
-    <button class="btn ghost" id="esci" type="button">Esci</button>
-  </div>
+  <div class="azioni"><button class="btn ghost" id="esci" type="button">Esci</button></div>
 </header>
 <main>
+  <nav class="dashboard-nav" aria-label="Sezioni V6crediti">
+    <a href="/dashboardcrediti">Panoramica</a>
+    <a href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="operatore-only" href="/dashboardcrediti/validazione">Validazione</a>
+    <a href="/dashboardcrediti/coerenza">Coerenza</a>
+    <a href="/dashboardcrediti/impostazioni" aria-current="page">Impostazioni</a>
+  </nav>
   <div class="hero">
     <div>
       <h1>Impostazioni V6crediti</h1>

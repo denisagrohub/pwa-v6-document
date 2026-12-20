@@ -108,18 +108,27 @@
     .sezione { padding: 14px; }
   }
 </style>
+<link rel="stylesheet" href="/dashboardcrediti-nav.css">
 </head>
 <body>
 <header class="testa">
   <div class="marchio"><strong>💰 V6crediti</strong><span class="badge">Dashboard</span></div>
   <div class="azioni">
-    <a class="btn ghost" href="/dashboard">← V6 Sign</a>
-    <a class="btn ghost" id="link-console" href="/crediti">Console operativa</a>
     <button class="btn ghost" id="aggiorna" type="button">↻ Aggiorna</button>
     <button class="btn ghost" id="esci" type="button">Esci</button>
   </div>
 </header>
 <main>
+  <nav class="dashboard-nav" aria-label="Sezioni V6crediti">
+    <a href="/dashboardcrediti" aria-current="page">Panoramica</a>
+    <a href="/dashboardcrediti/pratiche">Pratiche e dataroom</a>
+    <a class="operatore-only" href="/dashboardcrediti/disamine">Disamine</a>
+    <a class="operatore-only" href="/dashboardcrediti/validazione">Validazione</a>
+    <a href="/dashboardcrediti/coerenza">Coerenza</a>
+    <a id="link-impostazioni" href="/dashboardcrediti/impostazioni">Impostazioni</a>
+    <a id="link-console" href="/crediti">Console operativa</a>
+    <a href="/dashboard">V6 Sign</a>
+  </nav>
   <div class="hero">
     <div>
       <h1>Dashboard V6crediti</h1>
@@ -127,13 +136,6 @@
     </div>
     <span class="badge neutro" id="ruolo">Sessione V6 Sign</span>
   </div>
-  <nav class="azioni" aria-label="Azioni V6crediti">
-    <a class="btn" href="/dashboardcrediti/pratiche">➕ Pratiche e dataroom</a>
-    <a class="btn ghost" id="link-coerenza" href="/dashboardcrediti/coerenza">☑ Coerenza documentale</a>
-    <a class="btn ghost operatore-only" href="/dashboardcrediti/disamine">▶ Disamine</a>
-    <a class="btn ghost operatore-only" href="/dashboardcrediti/validazione">✅ Da validare</a>
-    <a class="btn ghost" id="link-impostazioni" href="/dashboardcrediti/impostazioni">⚙️ Impostazioni e cassetti</a>
-  </nav>
   <p class="stato" id="stato" role="status" aria-live="polite" hidden></p>
   <section class="kpi-grid" aria-label="Indicatori V6crediti">
     <div class="kpi"><span>Pratiche</span><strong id="kpi-pratiche">—</strong><small>visibili alla sessione</small></div>

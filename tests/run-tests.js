@@ -36,6 +36,8 @@ for (const f of ['sw.js', 'server/server.js', 'server/app-auth.js', 'server/app-
   ok(r.status === 0, f + ' sintassi valida' + (r.status !== 0 ? ' \u2014 ' + r.stderr.trim().split('\n')[0] : ''));
 }
 
+require('./dashboard-chiarezza.test.js')(ok);
+
 /* ---------- grafo dei moduli ES: ogni import risolve un export ---------- */
 
 console.log('\n[1b] grafo dei moduli ES (js/)');
@@ -2710,6 +2712,40 @@ const depositiAsync = (async () => {
   const cloneCartella = spedizioniMod.createSpedizioniStore({ dirBase: dirCartella });
   cloneCartella.hydrate(JSON.parse(JSON.stringify(storeCartella.serialize())));
   ok(cloneCartella.get(cartellaCreata.spedizione.id).files.every((f) => f.driveFileId), 'spedizioni: il Drive ID sopravvive al serialize/hydrate');
+  const cartellaGrande = storeCartella.crea({ tenant: 't1', nome: 'Download Drive a blocchi irregolari', conservazione: true });
+  const grande = Buffer.alloc(8 * 1024 * 1024 + 17);
+  for (let i = 0; i < grande.length; i++) grande[i] = i % 251;
+  const clientGrande = {
+    elencaFileCartella: async () => ({ files: [{ id: 'grande', nome: 'grande.rar', mimeType: 'application/rar', size: String(grande.length) }] }),
+    scaricaFile: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (name) => name.toLowerCase() === 'content-length' ? String(grande.length) : null },
+      body: { getReader: () => {
+        let offset = 0;
+        const dimensioni = [1, 4096, 65537, 3, 1048576, 7];
+        let passo = 0;
+        return {
+          read: async () => {
+            if (offset >= grande.length) return { done: true };
+            const quantita = Math.min(dimensioni[passo++ % dimensioni.length], grande.length - offset);
+            const value = grande.subarray(offset, offset + quantita);
+            offset += quantita;
+            return { done: false, value };
+          },
+          cancel: async () => {}
+        };
+      } }
+    })
+  };
+  const importGrande = await storeCartella.importaDriveCartella(cartellaGrande.spedizione.id, 't1', 'folder-grande', clientGrande);
+  ok(importGrande.importati.length === 1 && importGrande.errori.length === 0, 'spedizioni: import Drive a blocchi irregolari completa il file grande');
+  const chiusaGrande = await storeCartella.chiudi(cartellaGrande.spedizione.id, 't1');
+  ok(chiusaGrande.ok, 'spedizioni: il file grande importato può essere chiuso con hash completo');
+  const fileGrande = chiusaGrande.spedizione.files.find((f) => f.driveFileId === 'grande');
+  let contenutoGrande = Buffer.alloc(0);
+  await storeCartella.scaricaFile(cartellaGrande.spedizione.id, fileGrande.id, 't1', (chunk) => { contenutoGrande = Buffer.concat([contenutoGrande, chunk]); });
+  ok(Buffer.compare(contenutoGrande, grande) === 0, 'spedizioni: i byte del file grande sono conservati identici ai blocchi irregolari');
   fs.rmSync(dirCartella, { recursive: true, force: true });
 
   ok(store.elimina('inventato', 't1') === false, 'depositi: eliminazione di deposito inesistente rifiutata');
