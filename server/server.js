@@ -6427,8 +6427,13 @@ async function analizzaCedente(tenant, opzioni) {
    * esplicito invece di segnarlo come estratto. */
   pulisciCacheArchivi();
   const statZip = { archivi: 0, fileInterni: 0, falliti: 0, annidati: 0, errori: [] };
-  const filesBaseTutti = spedizioniStore.lista()
-    .filter((sp) => sp.tenant === tenant && (!soloSpedizione || sp.id === soloSpedizione))
+  const spedizioniBase = spedizioniStore.lista()
+    .filter((sp) => sp.tenant === tenant && (!soloSpedizione || sp.id === soloSpedizione));
+  if (opts.spedizioneId && spedizioniBase.some((sp) => sp.id === String(opts.spedizioneId) && sp.stato !== 'chiusa')) {
+    return { ok: false, error: 'Dataroom non chiuso: chiudi e certifica il dataroom prima di avviarne la disamina' };
+  }
+  const filesBaseTutti = spedizioniBase
+    .filter((sp) => sp.stato === 'chiusa')
     .flatMap((sp) => (sp.files || []).map((f) => ({
       spedizioneId: sp.id, spedizioneNome: sp.nome, fileId: f.id, nome: f.nome, sha256: f.sha256
     })));
