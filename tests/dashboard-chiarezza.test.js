@@ -44,4 +44,6 @@ module.exports = function dashboardChiarezzaTests(ok) {
   const panoramica = fs.readFileSync(path.join(root, 'dashboardcrediti.html'), 'utf8');
   ok(panoramica.includes('data-archivia') && panoramica.includes('data-ripristina') && panoramica.includes('/archivia') && panoramica.includes('/ripristina'), 'dashboard: archiviazione e ripristino pratica sono presenti nell’interfaccia');
   ok(pratiche.includes('data-eldataroom') && pratiche.includes('window.confirm') && pratiche.includes("method: 'DELETE'"), 'dashboard: eliminazione dataroom con conferma esplicita');
+  const sviluppo = fs.readFileSync(path.join(root, 'dashboardcrediti-sviluppo.html'), 'utf8');
+  ok(sviluppo.includes('sviluppo-copia') && sviluppo.includes('navigator.clipboard') && sviluppo.includes('copiaFallback'), 'dashboard: la pagina Sviluppo include il pulsante Copia log con fallback');
 };

@@ -47,6 +47,7 @@
     <div class="intestazione">
       <h2>Job di disamina</h2>
       <div class="azioni">
+        <button class="btn ghost" id="sviluppo-copia" type="button" disabled>📋 Copia log</button>
         <button class="btn ghost" id="sviluppo-ricarica" type="button">🔄 Aggiorna</button>
         <button class="btn ghost" id="sviluppo-pausa" type="button">⏸ Pausa</button>
       </div>
@@ -130,7 +131,32 @@
     }).join('') : '<option value="">Nessun job</option>';
     if (selectedId && jobs.some(function (j) { return j.id === selectedId; })) select.value = selectedId;
   }
+  function copiaFallback(testo) {
+    var area = document.createElement('textarea');
+    area.value = testo;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('copy non disponibile');
+  }
+  async function copiaLog() {
+    var testo = $('sviluppo-log').textContent || '';
+    if (!testo) { stato('Nessun log da copiare.', true); return; }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(testo);
+      else copiaFallback(testo);
+      stato('✅ Log copiati.');
+    } catch (_) {
+      try { copiaFallback(testo); stato('✅ Log copiati.'); }
+      catch (__) { stato('❌ Copia non disponibile: seleziona il log e copialo manualmente.', true); }
+    }
+  }
   function renderJob(job) {
+    $('sviluppo-copia').disabled = !job;
     if (!job) {
       card('sviluppo-stato-job', 'neutro', '—', 'Nessun job disponibile');
       card('sviluppo-stato-fase', 'neutro', '—', 'In attesa');
@@ -165,6 +191,7 @@
     }
   }
   $('sviluppo-job').addEventListener('change', function () { selectedId = this.value; carica(); });
+  $('sviluppo-copia').addEventListener('click', copiaLog);
   $('sviluppo-ricarica').addEventListener('click', function () { paused = false; $('sviluppo-pausa').textContent = '⏸ Pausa'; carica(); });
   $('sviluppo-pausa').addEventListener('click', function () {
     paused = !paused;
