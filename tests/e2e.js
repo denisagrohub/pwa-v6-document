@@ -1276,6 +1276,9 @@ function assert(cond, msg) {
   const entryRar = 'interno.zip/Visura pre intervento.pdf';
   assert((analisiRar.json().analisi.associazioni || []).some((a) => a.voce === 'sb-visura-pre' && a.entry === entryRar && a.pratica === pratRar.json().pratica.codice),
     'crediti archivi: il documento dentro rar>zip e\u2019 proposto sulla voce giusta con la entry composta');
+  const analisiRarInc = await req('POST', '/api/app/gestione/crediti/analizza', { tenant: 'email:cedente@e2e.it' }, tok);
+  assert(analisiRarInc.status === 200 && analisiRarInc.json().analisi.zip && analisiRarInc.json().analisi.zip.archivi >= 1,
+    'crediti archivi: anche la passata incrementale riapre il RAR già estratto');
   const dlRar = await req('GET', '/api/app/gestione/spedizioni/' + spedRarId + '/files/' + rarFile.json().file.id + '?entry=' + encodeURIComponent(entryRar), null, tok);
   assert(dlRar.status === 200 && Buffer.compare(dlRar.buf, corpoVisuraRar) === 0,
     'crediti archivi: il file dentro rar>zip si scarica identico via ?entry= (status ' + dlRar.status + ', body ' + dlRar.buf.toString('utf8').slice(0, 120) + ')');

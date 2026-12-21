@@ -6420,7 +6420,6 @@ async function analizzaCedente(tenant, opzioni) {
   };
   progresso('estrazione', 5, 'Lettura delle spedizioni e degli archivi');
   const viste = completa ? new Set() : creditiStore.shaAssociatePratiche(tenant);
-  const giaEstratti = completa ? new Set() : new Set(creditiStore.archiviEstratti(tenant));
   /* Gli ARCHIVI (.zip, .rar) non si analizzano da chiusi: si estraggono in
    * profondita' e ogni file interno entra nell'analisi come documento a se'
    * (nome = percorso dentro l'archivio, SHA-256 proprio per la dedup).
@@ -6441,7 +6440,7 @@ async function analizzaCedente(tenant, opzioni) {
     })));
   const filesBase = filesBaseTutti.filter((f) => {
     if (completa) return true;
-    if (ARCHIVI_RE.test(f.nome)) return !giaEstratti.has(f.sha256);
+    if (ARCHIVI_RE.test(f.nome)) return true;
     return !f.sha256 || !viste.has(f.sha256);
   });
   const files = [];
